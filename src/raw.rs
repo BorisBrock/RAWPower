@@ -9,9 +9,10 @@ use rawler::{
     Orientation,
     decoders::RawDecodeParams,
     imgop::develop::{Intermediate, ProcessingStep, RawDevelop},
-    rawimage::RawPhotometricInterpretation,
+    rawimage::{RawImage, RawImageData, RawPhotometricInterpretation},
     rawsource::RawSource,
 };
+use rayon::prelude::*;
 
 /// A demosaiced photo in linear sRGB, not yet rotated.
 pub struct Photo {
@@ -46,7 +47,7 @@ fn decode(path: &Path) -> Result<Photo, String> {
     let source = RawSource::new(path).map_err(|e| e.to_string())?;
     let decoder = rawler::get_decoder(&source).map_err(|e| e.to_string())?;
     let params = RawDecodeParams::default();
-    let raw = decoder
+    let mut raw = decoder
         .raw_image(&source, &params, false)
         .map_err(|e| e.to_string())?;
 
@@ -63,9 +64,13 @@ fn decode(path: &Path) -> Result<Photo, String> {
         .and_then(|metadata| metadata.exif.orientation)
         .map_or(Orientation::Normal, Orientation::from_u16);
 
+    raw.apply_scaling().map_err(|e| e.to_string())?;
+    limit_highlights(&mut raw);
+
     // Everything but the sRGB curve: the shader needs linear light.
     let mut develop = RawDevelop::default();
-    develop.steps.retain(|step| *step != ProcessingStep::SRgb);
+    let done = [ProcessingStep::Rescale, ProcessingStep::SRgb];
+    develop.steps.retain(|step| !done.contains(step));
     let image = develop
         .develop_intermediate(&raw)
         .map_err(|e| e.to_string())?;
@@ -84,4 +89,50 @@ fn decode(path: &Path) -> Result<Photo, String> {
         pixels,
         orientation,
     })
+}
+
+/// Makes overexposed areas white.
+///
+/// There, all colours have the same value, so the white balance would turn them
+/// pink. This limits each colour to what is white after the white balance.
+fn limit_highlights(raw: &mut RawImage) {
+    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return;
+    };
+    let gains = [0, 1, 2].map(|color| raw.wb_coeffs[color]);
+    if !config.cfa.is_rgb() || !gains.iter().all(|gain| *gain > 0.0) {
+        return;
+    }
+    let limits = highlight_limits(gains);
+    let width = raw.width;
+    if let RawImageData::Float(pixels) = &mut raw.data {
+        let rows = pixels.par_chunks_exact_mut(width).enumerate();
+        rows.for_each(|(y, row)| {
+            // The pattern repeats after two pixels.
+            let limits = [0, 1].map(|x| limits[config.cfa.color_at(y, x)]);
+            for (x, value) in row.iter_mut().enumerate() {
+                *value = value.min(limits[x % 2]);
+            }
+        });
+    }
+}
+
+fn highlight_limits(gains: [f32; 3]) -> [f32; 3] {
+    let lowest = gains.into_iter().fold(f32::INFINITY, f32::min);
+    gains.map(|gain| lowest / gain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overexposed_areas_are_white_after_white_balance() {
+        for gains in [[2.5, 1.0, 1.5], [0.9, 1.0, 2.0]] {
+            let limits = highlight_limits(gains);
+            let white = [0, 1, 2].map(|i| 1.07_f32.min(limits[i]) * gains[i]);
+            assert!(white.iter().all(|v| (v - white[0]).abs() < 1e-6));
+            assert!(limits.iter().all(|limit| *limit <= 1.0));
+        }
+    }
 }
