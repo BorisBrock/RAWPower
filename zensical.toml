@@ -4,7 +4,7 @@
 [project]
 site_name = "Raw Power"
 site_url = "https://borisbrock.github.io/RAWPower/"
-site_description = "Help for Raw Power, a fast, GPU-accelerated RAW photo editor"
+site_description = "Help for Raw Power: Powerful RAW development, lightning fast"
 site_author = "Boris Brock"
 copyright = "Copyright &copy; 2026 Boris Brock. Free software under the MIT License."
 repo_url = "https://github.com/BorisBrock/RAWPower"

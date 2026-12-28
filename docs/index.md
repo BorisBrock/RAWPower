@@ -9,7 +9,7 @@ hide:
 
 ![](images/icon.png){ .rp-icon width="112" height="112" }
 
-# RAW photos, developed fast
+# Powerful RAW development, lightning fast
 
 Raw Power is a free photo editor that runs on your graphics card.
 Your originals are never changed.
