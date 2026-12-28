@@ -7,6 +7,8 @@ hide:
 
 <div class="rp-hero" markdown>
 
+![](images/icon.png){ .rp-icon width="112" height="112" }
+
 # RAW photos, developed fast
 
 Raw Power is a free photo editor that runs on your graphics card.

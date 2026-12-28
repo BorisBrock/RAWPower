@@ -11,12 +11,13 @@ use std::{
 };
 
 use eframe::egui::{
-    Align, Button, Context, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modal, Modifiers,
-    RichText, ScrollArea, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    Align, Button, Context, CursorIcon, Frame, Id, Image, Key, Label, Layout, Margin, Modal,
+    Modifiers, RichText, ScrollArea, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
 };
 use serde_json::{Value, json};
 
 use crate::{
+    icon,
     theme::{self, Accent, Look, Theme},
     tools::{card, matches, search_field, soon},
 };
@@ -390,9 +391,15 @@ impl SettingsDialog {
                 }
             }
             Content::Version => {
-                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                ui.label(dim("Copyright © 2026 Boris Brock"));
-                ui.label(dim("Free software, under the MIT License"));
+                ui.horizontal(|ui| {
+                    let icon = icon::texture(ui.ctx());
+                    ui.add(Image::new(&icon).fit_to_exact_size(icon::SIZE));
+                    ui.vertical(|ui| {
+                        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                        ui.label(dim("Copyright © 2026 Boris Brock"));
+                        ui.label(dim("Free software, under the MIT License"));
+                    });
+                });
             }
             Content::Links => {
                 ui.hyperlink_to("Project on GitHub", REPOSITORY)

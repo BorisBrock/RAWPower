@@ -1,3 +1,5 @@
+<img src="docs/images/icon.png" alt="" width="128" align="right">
+
 # Raw Power
 
 A fast, GPU-accelerated RAW photo editor, written in Rust with
@@ -62,6 +64,10 @@ cargo run --release -- path/to/photos    # open a folder or photo directly
 The build downloads [ONNX Runtime](https://onnxruntime.ai), and puts the library
 `webgpu_dawn` next to the app in `target/release`. The app needs it to start, so
 copy both if you move the app somewhere else.
+
+On Linux, the help explains how to
+[add the app to the menu](https://borisbrock.github.io/RAWPower/start/install/#add-it-to-the-menu-on-linux).
+With Wayland, this is also needed for the icon of the window.
 
 So far, the app has only been tested on Linux.
 

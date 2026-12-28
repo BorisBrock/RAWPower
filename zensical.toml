@@ -39,6 +39,8 @@ nav = [
 
 [project.theme]
 language = "en"
+logo = "images/icon.png"
+favicon = "images/favicon.png"
 font = false # No requests to Google Fonts, for privacy.
 features = [
   "content.action.edit",
@@ -54,9 +56,6 @@ features = [
   "navigation.tracking",
   "search.highlight",
 ]
-
-[project.theme.icon]
-logo = "lucide/aperture"
 
 [[project.theme.palette]]
 media = "(prefers-color-scheme)"

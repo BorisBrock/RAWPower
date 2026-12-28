@@ -4,6 +4,7 @@ mod crop;
 mod denoise;
 mod gpu;
 mod histogram;
+mod icon;
 mod info;
 mod jpeg;
 mod lens;
@@ -36,7 +37,7 @@ use std::{
 use crop::{Action, Crop, CropTool};
 use denoise::Denoiser;
 use eframe::egui::{
-    self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Key,
+    self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Image, Key,
     KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
     TextEdit, TopBottomPanel, Ui, ViewportCommand, pos2, text_selection::LabelSelectionState, vec2,
 };
@@ -951,6 +952,9 @@ impl App {
             let message = if self.library.all_hidden() {
                 "All photos are hidden by the filter"
             } else {
+                let center = area.center() - vec2(0.0, 56.0);
+                let icon = icon::texture(ui.ctx());
+                Image::new(&icon).paint_at(ui, Rect::from_center_size(center, icon::SIZE));
                 "Open a folder to start"
             };
             show_message(ui, area, message, theme::text_dim(), false);
@@ -1118,6 +1122,9 @@ fn wgpu_options() -> WgpuConfiguration {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(icon::for_window())
+            // Wayland takes the icon from `raw-power.desktop` instead.
+            .with_app_id("raw-power")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([900.0, 500.0]),
         renderer: eframe::Renderer::Wgpu,
