@@ -27,6 +27,11 @@ ureq = { version = "3.3", default-features = false, features = ["native-tls"] }
 [dev-dependencies]
 egui_kittest = { version = "0.33.3", features = ["eframe", "wgpu", "snapshot"] }
 
+# A matter of taste. CI treats all other warnings as errors.
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+needless_range_loop = "allow"
+
 [profile.release]
 lto = "thin"
 
