@@ -2,7 +2,9 @@
 
 # Raw Power
 
-A fast, GPU-accelerated RAW photo editor, written in Rust with
+**Powerful RAW development, lightning fast**
+
+A GPU-accelerated RAW photo editor, written in Rust with
 [egui](https://github.com/emilk/egui) and [wgpu](https://wgpu.rs).
 
 ![Raw Power with a folder of photos, the main view and the editing tools](docs/screenshot.png)

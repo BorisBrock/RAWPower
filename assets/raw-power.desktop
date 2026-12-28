@@ -2,7 +2,7 @@
 Type=Application
 Name=Raw Power
 GenericName=RAW Photo Editor
-Comment=A fast, GPU-accelerated RAW photo editor
+Comment=Powerful RAW development, lightning fast
 Exec=raw-power %f
 Icon=raw-power
 Terminal=false
