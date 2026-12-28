@@ -4,9 +4,11 @@ mod crop;
 mod gpu;
 mod histogram;
 mod info;
+mod jpeg;
 mod library;
 mod loader;
 mod preview;
+mod profile;
 mod raw;
 mod sidecar;
 mod slider;
@@ -360,7 +362,7 @@ impl App {
             };
             ui.label(RichText::new(title).size(16.0));
             ui.add_space(4.0);
-            let text = "This includes their edits and ratings. JPEG files next to them stay. \
+            let text = "This includes their edits and ratings. JPEG copies of RAW photos stay. \
                 You can restore the photos from the trash of your system.";
             ui.label(RichText::new(text).color(theme::TEXT_DIM));
             ui.add_space(8.0);

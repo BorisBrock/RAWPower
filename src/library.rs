@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 
 use crate::{
-    file_name,
+    file_name, jpeg,
     sidecar::{self, MAX_STARS, Mark},
     theme,
     thumbnails::{Thumbnail, Thumbnails},
@@ -199,8 +199,13 @@ impl Library {
                 Ok(photos) => {
                     self.set_photos(photos);
                     let wanted = self.select_after_scan.take();
-                    self.selected =
-                        wanted.and_then(|path| self.photos.iter().position(|p| *p == path));
+                    let find =
+                        |wanted: &dyn Fn(&PathBuf) -> bool| self.photos.iter().position(wanted);
+                    self.selected = wanted.and_then(|path| {
+                        let stem = path.with_extension("");
+                        // JPEG copies are not listed; then select the RAW photo.
+                        find(&|p| *p == path).or_else(|| find(&|p| p.with_extension("") == stem))
+                    });
                     // A photo that was asked for must not be hidden.
                     self.filter.rejected = self.selected.is_some_and(|i| self.marks[i].rejected);
                     self.apply_filter();
@@ -431,7 +436,7 @@ impl Library {
                     eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
                     |ui| {
                         ui.label(count)
-                            .on_hover_text("Number of RAW photos in this folder");
+                            .on_hover_text("Number of photos in this folder");
                         if all > 0 {
                             self.filter_button(ui);
                         }
@@ -453,9 +458,9 @@ impl Library {
         } else if let Some(error) = &self.error {
             Some(error.as_str())
         } else if self.folder.is_none() {
-            Some("Open a folder to see its RAW photos")
+            Some("Open a folder to see its photos")
         } else if self.photos.is_empty() {
-            Some("No RAW photos in this folder")
+            Some("No photos in this folder")
         } else if self.all_hidden() {
             Some("All photos are hidden by the filter")
         } else {
@@ -728,13 +733,22 @@ fn scan(folder: &Path) -> Scan {
     let entries = std::fs::read_dir(folder).map_err(|e| format!("Could not open folder: {e}"))?;
     let supported = rawler::decoders::supported_extensions();
     let files: HashSet<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-    let mut photos: Vec<PathBuf> = files
-        .iter()
+    // Without hidden files, such as the ones macOS leaves on memory cards.
+    let visible = || {
+        files
+            .iter()
+            .filter(|path| !file_name(path).starts_with('.'))
+    };
+    let is_raw = |path: &Path| {
+        let extension = path.extension().and_then(|ext| ext.to_str());
+        extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
+    };
+    let raws = visible().filter(|path| is_raw(path));
+    let raw_stems: HashSet<PathBuf> = raws.map(|path| path.with_extension("")).collect();
+    let mut photos: Vec<PathBuf> = visible()
         .filter(|path| {
-            let extension = path.extension().and_then(|ext| ext.to_str());
-            extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
-                // Hidden files, such as the ones macOS leaves on memory cards.
-                && !file_name(path).starts_with('.')
+            // Cameras can save a JPEG copy next to each RAW file.
+            is_raw(path) || jpeg::is_jpeg(path) && !raw_stems.contains(&path.with_extension(""))
         })
         .cloned()
         .collect();

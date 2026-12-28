@@ -1,4 +1,4 @@
-//! Loads camera RAW files.
+//! Loads photos: camera RAW files, and JPEGs with the help of `jpeg`.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -14,17 +14,31 @@ use rawler::{
 };
 use rayon::prelude::*;
 
-/// A demosaiced photo in linear sRGB, not yet rotated.
+use crate::{
+    jpeg,
+    profile::{DEFAULT_CURVE, ToneCurve, tone_curve},
+};
+
+/// A decoded photo in linear sRGB, not yet rotated.
 pub struct Photo {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<[f32; 3]>,
     pub orientation: Orientation,
+    /// How the camera would show it.
+    pub curve: ToneCurve,
+    /// The camera has already applied the curve.
+    pub has_curve: bool,
 }
 
 pub fn load(path: &Path) -> Result<Photo, String> {
     // Some unusual files make rawler panic; that must not end the app.
-    catch_unwind(AssertUnwindSafe(|| decode(path)))
+    let decode = if jpeg::is_jpeg(path) {
+        jpeg::load
+    } else {
+        decode
+    };
+    catch_unwind(|| decode(path))
         .unwrap_or_else(|_| Err("This file could not be decoded.".to_owned()))
 }
 
@@ -58,9 +72,11 @@ fn decode(path: &Path) -> Result<Photo, String> {
     }
 
     // `raw.orientation` is always Normal in rawler 0.7, so read the metadata.
-    let orientation = decoder
-        .raw_metadata(&source, &params)
-        .ok()
+    let metadata = decoder.raw_metadata(&source, &params).ok();
+    let curve = metadata.as_ref().map_or(DEFAULT_CURVE, |metadata| {
+        tone_curve(&metadata.make, &metadata.model)
+    });
+    let orientation = metadata
         .and_then(|metadata| metadata.exif.orientation)
         .map_or(Orientation::Normal, Orientation::from_u16);
 
@@ -88,6 +104,8 @@ fn decode(path: &Path) -> Result<Photo, String> {
         height,
         pixels,
         orientation,
+        curve,
+        has_curve: false,
     })
 }
 

@@ -19,7 +19,7 @@ use crate::preview;
 
 const JPEG_QUALITY: u8 = 85;
 /// Increase when thumbnails are made differently.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// Roughly 50,000 thumbnails.
 const MAX_CACHE_BYTES: u64 = 1 << 30;
 

@@ -248,10 +248,10 @@ fn load_previews(
 ) {
     while let Some(path) = shared.wait(Queue::next_preview) {
         // Without a preview, the thumbnail is shown until the photo is loaded.
-        let Some((image, size)) = preview::large(&path) else {
+        let Some(large) = preview::large(&path) else {
             continue;
         };
-        let photo = renderer.upload_preview(&image, size);
+        let photo = renderer.upload_preview(&large.image, large.size, large.curve);
         if sender.send(Loaded::Preview(path, photo)).is_err() {
             return;
         }

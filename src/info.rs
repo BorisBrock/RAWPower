@@ -2,6 +2,7 @@
 
 use std::{
     fs,
+    io::Cursor,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::mpsc,
@@ -11,12 +12,15 @@ use std::{
 use eframe::egui::Context;
 use rawler::{
     Orientation,
-    decoders::{RawDecodeParams, RawMetadata},
+    decoders::RawDecodeParams,
     exif::{Exif, ExifGPS},
-    formats::tiff::Rational,
+    formats::tiff::{Entry, IFD, Rational, Value},
     rawimage::RawImage,
     rawsource::RawSource,
+    tags::{ExifTag, TiffCommonTag},
 };
+
+use crate::jpeg;
 
 /// A name and its value.
 pub type Row = (&'static str, String);
@@ -98,6 +102,21 @@ pub fn read(path: &Path) -> Info {
         info.file.push(("Size", format!("{size:.1} MB")));
     }
     // Some unusual files make rawler panic; that must not end the thread.
+    if jpeg::is_jpeg(path) {
+        let added = catch_unwind(|| {
+            let mut info = Info::default();
+            add_jpeg(&mut info, path);
+            info
+        });
+        if let Ok(added) = added {
+            info.file.extend(added.file);
+            return Info {
+                file: info.file,
+                ..added
+            };
+        }
+        return info;
+    }
     let decoded = catch_unwind(AssertUnwindSafe(|| {
         let source = RawSource::new(path).ok()?;
         let decoder = rawler::get_decoder(&source).ok()?;
@@ -113,7 +132,9 @@ pub fn read(path: &Path) -> Info {
             add_image(&mut info, image, orientation);
         }
         if let Some(metadata) = &metadata {
-            info.camera = camera(metadata);
+            let lens = metadata.lens.as_ref().map(|lens| lens.lens_name.as_str());
+            let lens = text(metadata.exif.lens_model.as_deref()).or(text(lens));
+            info.camera = camera(&metadata.make, &metadata.model, lens, &metadata.exif);
             if let Some(gps) = &metadata.exif.gps {
                 add_location(&mut info, gps);
             }
@@ -122,16 +143,53 @@ pub fn read(path: &Path) -> Info {
     info
 }
 
-fn add_image(info: &mut Info, image: &RawImage, orientation: Option<u16>) {
-    let area = image.crop_area.or(image.active_area).map(|area| area.d);
-    let size = area.unwrap_or(image.dim());
-    let (mut width, mut height) = (size.w, size.h);
+fn add_jpeg(info: &mut Info, path: &Path) {
+    let Some((exif, (width, height))) = jpeg::header(path) else {
+        return;
+    };
+    let directories = [ExifTag::ExifOffset.into(), ExifTag::GPSInfo.into()];
+    let root = IFD::new_root_with_correction(&mut Cursor::new(exif), 0, 0, 0, 10, &directories);
+    let root = root.ok();
+    let exif = root.as_ref().and_then(|root| Exif::new(root).ok());
+    let orientation = exif.as_ref().and_then(|exif| exif.orientation);
+    add_size(info, (width as usize, height as usize), orientation);
+    info.file.push(("Bit depth", "8 bit".to_owned()));
+    if let (Some(root), Some(exif)) = (&root, &exif) {
+        let make = ascii(root.get_entry(TiffCommonTag::Make));
+        let model = ascii(root.get_entry(TiffCommonTag::Model));
+        let details = root.get_sub_ifd(ExifTag::ExifOffset);
+        let lens = details.and_then(|ifd| ascii(ifd.get_entry(ExifTag::LensModel)));
+        let lens = text(lens);
+        let (make, model) = (make.unwrap_or_default(), model.unwrap_or_default());
+        info.camera = camera(make, model, lens, exif);
+        if let Some(gps) = &exif.gps {
+            add_location(info, gps);
+        }
+    }
+}
+
+fn ascii(entry: Option<&Entry>) -> Option<&str> {
+    match &entry?.value {
+        Value::Ascii(text) => text.strings().first().map(String::as_str),
+        _ => None,
+    }
+}
+
+/// `size` is the one before rotation.
+fn add_size(info: &mut Info, size: (usize, usize), orientation: Option<u16>) {
+    let (mut width, mut height) = size;
     if orientation.is_some_and(|o| Orientation::from_u16(o).to_flips().0) {
         (width, height) = (height, width);
     }
     let megapixels = (width * height) as f64 / 1e6;
     let resolution = format!("{width} × {height} ({megapixels:.1} MP)");
     info.file.push(("Resolution", resolution));
+}
+
+fn add_image(info: &mut Info, image: &RawImage, orientation: Option<u16>) {
+    let area = image.crop_area.or(image.active_area).map(|area| area.d);
+    let size = area.unwrap_or(image.dim());
+    add_size(info, (size.w, size.h), orientation);
     if let Some(bits) = image.whitelevel.0.iter().max().and_then(|v| bit_depth(*v)) {
         info.file.push(("Bit depth", format!("{bits} bit")));
     }
@@ -144,10 +202,7 @@ fn bit_depth(white: u32) -> Option<u32> {
     (8..=16).contains(&bits).then_some(bits)
 }
 
-fn camera(metadata: &RawMetadata) -> Vec<Row> {
-    let exif = &metadata.exif;
-    let lens = text(exif.lens_model.as_deref())
-        .or_else(|| text(metadata.lens.as_ref().map(|lens| lens.lens_name.as_str())));
+fn camera(make: &str, model: &str, lens: Option<String>, exif: &Exif) -> Vec<Row> {
     let positive = |value: &Option<Rational>| ratio(value.as_ref()?).filter(|v| *v > 0.0);
     let bias = exif.exposure_bias.as_ref();
     let bias = bias
@@ -158,10 +213,7 @@ fn camera(metadata: &RawMetadata) -> Vec<Row> {
         .as_deref()
         .or(exif.create_date.as_deref());
     [
-        (
-            "Camera",
-            text(Some(&format!("{} {}", metadata.make, metadata.model))),
-        ),
+        ("Camera", text(Some(&format!("{make} {model}")))),
         ("Lens", lens),
         ("Shutter", positive(&exif.exposure_time).map(shutter)),
         (

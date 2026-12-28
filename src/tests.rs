@@ -18,6 +18,7 @@ use crate::{
     App,
     crop::Crop,
     gpu::Renderer,
+    profile::DEFAULT_CURVE,
     raw::{self, Photo},
     theme,
     tools::{SETTINGS, Tab, ToolsPanel, Values},
@@ -541,11 +542,115 @@ fn embedded_previews_become_upright_thumbnails() {
         raw
     };
     fs::write(&file, with_size(6000, 4000)).unwrap();
-    let (preview, size) = crate::preview::large(&file).unwrap();
-    assert_eq!((preview.dimensions(), size), ((1707, 2560), [4000, 6000]));
+    let large = crate::preview::large(&file).unwrap();
+    assert_eq!(
+        (large.image.dimensions(), large.size),
+        ((1707, 2560), [4000, 6000])
+    );
     // Part of the photo is missing in the preview.
     fs::write(&file, with_size(6000, 5000)).unwrap();
     assert!(crate::preview::large(&file).is_none());
+}
+
+/// EXIF data of a camera set to Adobe RGB.
+fn adobe_rgb_exif(orientation: u8) -> Vec<u8> {
+    let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        let [tag, kind] = [tag.to_le_bytes(), kind.to_le_bytes()];
+        [&tag[..], &kind, &count.to_le_bytes(), &value].concat()
+    };
+    let directory = |entries: &[Vec<u8>]| {
+        let count = (entries.len() as u16).to_le_bytes();
+        [&count[..], &entries.concat(), &[0; 4]].concat()
+    };
+    // The directories start at 8, 62 and 92, and the lens is at 110.
+    let main = directory(&[
+        entry(0x010f, 2, 4, *b"Abc\0"),
+        entry(0x0110, 2, 3, *b"X1\0\0"),
+        entry(0x0112, 3, 1, [orientation, 0, 0, 0]),
+        entry(0x8769, 4, 1, [62, 0, 0, 0]),
+    ]);
+    let details = directory(&[
+        entry(0xa005, 4, 1, [92, 0, 0, 0]),
+        entry(0xa434, 2, 8, [110, 0, 0, 0]),
+    ]);
+    let name = directory(&[entry(1, 2, 4, *b"R03\0")]);
+    [b"II*\0\x08\0\0\0", &main[..], &details, &name, b"50mm F2\0"].concat()
+}
+
+fn write_jpeg(file: &std::path::Path, image: &image::RgbImage, exif: Vec<u8>) {
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95);
+    image::ImageEncoder::set_exif_metadata(&mut encoder, exif).unwrap();
+    image.write_with_encoder(encoder).unwrap();
+    fs::write(file, jpeg).unwrap();
+}
+
+#[test]
+fn jpegs_are_loaded_with_their_color_space_and_info() {
+    let folder = Folder::new("jpeg");
+    let file = folder.0.join("a.JPG");
+    let image = image::RgbImage::from_pixel(600, 400, image::Rgb([144, 200, 78]));
+    write_jpeg(&file, &image, adobe_rgb_exif(8));
+
+    let photo = raw::load(&file).unwrap();
+    assert_eq!((photo.width, photo.height), (600, 400));
+    assert_eq!(photo.orientation, Orientation::Rotate270);
+    assert!(photo.has_curve);
+    let [red, green, _] = photo.pixels[0];
+    assert!((green - (200.0_f32 / 255.0).powf(2.2)).abs() < 0.02);
+    // Without the conversion, this would be 0.28.
+    assert!(red < 0.18, "{red}");
+
+    let thumbnail = crate::preview::thumbnail(&file).unwrap();
+    assert_eq!(thumbnail.dimensions(), (213, 320));
+    assert!(thumbnail.get_pixel(100, 100).0[0] < 120);
+    let large = crate::preview::large(&file).unwrap();
+    assert_eq!(
+        (large.image.dimensions(), large.size),
+        ((400, 600), [400, 600])
+    );
+
+    let info = crate::info::read(&file);
+    let row = |rows: &[crate::info::Row], name| {
+        let row = rows.iter().find(|row| row.0 == name);
+        row.map(|row| row.1.clone()).unwrap_or_default()
+    };
+    assert_eq!(row(&info.camera, "Camera"), "Abc X1");
+    assert_eq!(row(&info.camera, "Lens"), "50mm F2");
+    assert_eq!(row(&info.file, "Name"), "a.JPG");
+    assert_eq!(row(&info.file, "Resolution"), "400 × 600 (0.2 MP)");
+
+    // Without any metadata, and broken.
+    image.save(&file).unwrap();
+    let red = raw::load(&file).unwrap().pixels[0][0];
+    assert!((red - 0.28).abs() < 0.02, "{red}");
+    fs::write(&file, "nonsense").unwrap();
+    assert!(raw::load(&file).is_err() && crate::preview::thumbnail(&file).is_none());
+    assert_eq!(crate::info::read(&file).file.len(), 2);
+}
+
+#[test]
+fn jpeg_copies_of_raw_photos_are_not_listed() {
+    let folder = Folder::new("pairs");
+    for name in ["a.ARW", "b.ARW"] {
+        fs::write(folder.0.join(name), fake_raw([40, 40, 200], 1)).unwrap();
+    }
+    let image = image::RgbImage::new(60, 40);
+    for name in ["b.JPG", "c.jpeg", "d.JPG", "._d.JPG"] {
+        write_jpeg(&folder.0.join(name), &image, adobe_rgb_exif(1));
+    }
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    assert_eq!(h.state().library.photo_count(), 4);
+    for name in ["a.ARW", "b.ARW", "c.jpeg", "d.JPG"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    // Opening the copy selects the RAW photo.
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.join("b.JPG"));
+    wait_until(&mut h, |app| app.current.is_some());
+    assert_eq!(current(&h), "b.ARW");
 }
 
 #[test]
@@ -921,6 +1026,8 @@ fn test_photo(orientation: Orientation) -> Photo {
         height,
         pixels,
         orientation,
+        curve: DEFAULT_CURVE,
+        has_curve: false,
     }
 }
 
@@ -982,7 +1089,7 @@ fn pixel(h: &mut Harness<'_, App>, x: f32, y: f32) -> [u8; 3] {
 
 /// The grey of `test_photo` on the screen: only the tone curve is applied.
 fn shown_grey() -> u8 {
-    let grey = 1.055 * crate::gpu::tone_curve(0.18).powf(1.0 / 2.4) - 0.055;
+    let grey = 1.055 * DEFAULT_CURVE.apply(0.18).powf(1.0 / 2.4) - 0.055;
     (grey * 255.0).round() as u8
 }
 
@@ -1025,7 +1132,9 @@ fn previews_keep_the_look_of_the_camera() {
         let [r, g, b] = colors[(x / 300 + y / 200 * 2) as usize];
         image::Rgba([r, g, b, 255])
     });
-    let photo = renderer.unwrap().upload_preview(&image, [6000, 4000]);
+    let photo = renderer
+        .unwrap()
+        .upload_preview(&image, [6000, 4000], DEFAULT_CURVE);
     h.state_mut().loader.as_mut().unwrap().insert(file, photo);
     open_photos(&mut h, &folder);
     h.run();
@@ -1035,6 +1144,62 @@ fn previews_keep_the_look_of_the_camera() {
         let same = shown.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 1);
         assert!(same, "{shown:?} {color:?}");
     }
+}
+
+#[test]
+#[ignore]
+fn jpegs_look_like_in_other_apps() {
+    let folder = Folder::new("jpeg-look");
+    let colors = [[0, 0, 0], [30, 90, 200], [240, 130, 10], [255, 255, 255]];
+    let image = image::RgbImage::from_fn(600, 400, |x, y| {
+        image::Rgb(colors[(x / 300 + y / 200 * 2) as usize])
+    });
+    image.save(folder.0.join("a.jpg")).unwrap();
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    let file = folder.0.join("a.jpg");
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&file)
+    });
+    h.run();
+    for (i, color) in colors.into_iter().enumerate() {
+        let (x, y) = ([0.4, 0.6][i % 2], [0.4, 0.6][i / 2]);
+        let shown = pixel(&mut h, x, y);
+        // JPEGs are not exact.
+        let same = shown.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 4);
+        assert!(same, "{shown:?} {color:?}");
+    }
+}
+
+/// Compares the preview in a RAW file, which the camera made, with the photo:
+/// `RAW_FILE=photo.arw cargo test preview_colors -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn preview_colors() {
+    let Some(path) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let saturation = |pixels: &mut dyn Iterator<Item = [f32; 3]>| {
+        let (mut sum, mut count) = (0.0, 0);
+        for pixel in pixels {
+            let high = pixel.into_iter().fold(0.0, f32::max);
+            let low = pixel.into_iter().fold(1.0, f32::min);
+            sum += f64::from(high - low);
+            count += 1;
+        }
+        sum / f64::from(count)
+    };
+    let photo = raw::load(path.as_ref()).unwrap();
+    let shown = |v: f32| photo.curve.apply(v).min(1.0).powf(1.0 / 2.2);
+    let mut pixels = photo.pixels.iter().step_by(97).map(|p| p.map(shown));
+    let preview = crate::preview::thumbnail(path.as_ref()).unwrap();
+    let mut preview = preview.pixels().map(|p| p.0.map(|v| f32::from(v) / 255.0));
+    println!(
+        "mean saturation: photo {:.4}, preview {:.4}",
+        saturation(&mut pixels),
+        saturation(&mut preview)
+    );
 }
 
 #[test]
@@ -1059,6 +1224,8 @@ fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
             .map(|i| [((i % 1024) as f32 / 1023.0).powf(2.2); 3])
             .collect(),
         orientation: Orientation::Normal,
+        curve: DEFAULT_CURVE,
+        has_curve: false,
     };
     let mut h = gpu_app(&photo);
     edit(h.state_mut());
@@ -1650,6 +1817,8 @@ fn screenshot() {
         height: 1600,
         pixels: landscape(2400, 1600, 0.0),
         orientation: Orientation::Normal,
+        curve: DEFAULT_CURVE,
+        has_curve: false,
     });
     let path = h.state().current.clone().unwrap();
     let loader = h.state_mut().loader.as_mut().unwrap();

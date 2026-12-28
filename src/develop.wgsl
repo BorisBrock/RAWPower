@@ -1,11 +1,13 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
     values: array<vec4f, 4>,
-    // Orientation: transpose, flip x, flip y; and 1 for previews by the camera.
+    // Orientation: transpose, flip x, flip y; and 1 if the camera has
+    // already applied its curve.
     flips: vec4f,
     // Place in the upright photo, from 0 to 1, of the viewport's top left corner,
     // and the ways from there to the top right and bottom left corners.
     corner_and_right: vec4f,
+    // The last two values are the power and middle of the tone curve.
     down: vec4f,
     // Shown outside of the photo.
     background: vec4f,
@@ -67,19 +69,18 @@ fn srgb_curve(color: vec3f) -> vec3f {
 }
 
 // Brightens the midtones and softens the highlights, like cameras do for their
-// JPEGs; fitted to those of a Sony A7 III. Black and white stay as they are.
-// Also in gpu.rs.
-const CURVE_POWER = 1.55;
-const CURVE_MIDDLE = 0.1;
-
+// JPEGs. Black and white stay as they are. Also in profile.rs, with the values
+// for each camera.
 fn tone_curve(color: vec3f) -> vec3f {
-    let c = pow(max(color, vec3f(0.0)), vec3f(CURVE_POWER));
-    return (1.0 + CURVE_MIDDLE) * c / (c + CURVE_MIDDLE);
+    let middle = params.down.w;
+    let c = pow(max(color, vec3f(0.0)), vec3f(params.down.z));
+    return (1.0 + middle) * c / (c + middle);
 }
 
 fn inverse_tone_curve(color: vec3f) -> vec3f {
+    let middle = params.down.w;
     let c = clamp(color, vec3f(0.0), vec3f(1.0));
-    return pow(CURVE_MIDDLE * c / (1.0 + CURVE_MIDDLE - c), vec3f(1.0 / CURVE_POWER));
+    return pow(middle * c / (1.0 + middle - c), vec3f(1.0 / params.down.z));
 }
 
 @fragment
@@ -94,7 +95,6 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
     var color = textureSample(photo, photo_sampler, uv).rgb;
     if params.flips.w > 0.5 {
-        // The camera has already applied its curve.
         color = inverse_tone_curve(color);
     }
 

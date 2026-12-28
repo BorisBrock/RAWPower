@@ -9,8 +9,9 @@ The project is at an early stage: there is no export yet.
 
 ## Features
 
-- **Library:** opens a folder and shows its RAW photos as thumbnails. They are
-  made from the previews inside the files, on several CPU cores, and cached.
+- **Library:** opens a folder and shows its RAW and JPEG photos as thumbnails.
+  They are made from the previews inside RAW files, on several CPU cores, and
+  cached. JPEG copies of RAW photos in the same folder are not listed.
 - **Rating:** go through a folder with the keyboard, give photos up to five
   stars or reject them, and filter the list. Rejected photos are only hidden,
   until you move them to the trash with the filter menu.
@@ -74,6 +75,19 @@ RAW files are decoded by [rawler](https://github.com/dnglab/dnglab), which
 supports many cameras from Sony, Canon, Nikon, Panasonic, Olympus, Pentax, Leica
 and others. Raw Power itself has only been tested with files from a Sony A7 III.
 Fujifilm cameras with an X-Trans sensor are not supported yet.
+
+## JPEG files
+
+JPEGs can be edited with the same tools. Unedited, they look as the camera made
+them, as its tone curve is not applied twice. They have less room for strong
+edits than RAW files, and overexposed areas cannot be recovered. The colour
+spaces sRGB, Adobe RGB and Display P3 are supported; others are shown as sRGB.
+
+## Adding cameras and colour spaces
+
+Tone curves of cameras and the known colour spaces are lists in
+[`src/profile.rs`](src/profile.rs). A curve can be for one model, or for all
+models of a manufacturer; other cameras use a default curve.
 
 ## Tests
 

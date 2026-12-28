@@ -15,6 +15,7 @@ use std::sync::{
 };
 
 use crate::{
+    profile::ToneCurve,
     raw::Photo,
     theme,
     tools::{SETTINGS, Values, shader_values},
@@ -34,15 +35,6 @@ const READBACK: [u32; 2] = [256, 192];
 const READBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Rows uploaded at once, to keep the temporary buffers small.
 const ROWS_PER_UPLOAD: usize = 512;
-
-/// The brightness on the screen for one in the photo, both linear, without any
-/// edits. The same as in the shader.
-pub fn tone_curve(value: f32) -> f32 {
-    const POWER: f32 = 1.55;
-    const MIDDLE: f32 = 0.1;
-    let value = value.max(0.0).powf(POWER);
-    (1.0 + MIDDLE) * value / (value + MIDDLE)
-}
 
 /// Creates GPU photos; can be used from any thread.
 #[derive(Clone)]
@@ -187,16 +179,17 @@ impl Renderer {
             self.write_rows(&texture, first, bytes.as_flattened());
         }
         let size = vec2(width as f32, height as f32);
-        Ok(self.finish(&texture, photo.orientation.to_flips(), size, false))
+        let curve = (photo.curve, photo.has_curve);
+        Ok(self.finish(&texture, photo.orientation.to_flips(), size, curve))
     }
 
     /// Prepares an upright preview, which is shown as if it had the `size` of
     /// the photo.
-    pub fn upload_preview(&self, image: &RgbaImage, size: [u32; 2]) -> GpuPhoto {
+    pub fn upload_preview(&self, image: &RgbaImage, size: [u32; 2], curve: ToneCurve) -> GpuPhoto {
         let texture = self.texture(image.width(), image.height(), PREVIEW_FORMAT);
         self.write_rows(&texture, 0, image.as_raw());
         let size = vec2(size[0] as f32, size[1] as f32);
-        self.finish(&texture, (false, false, false), size, true)
+        self.finish(&texture, (false, false, false), size, (curve, true))
     }
 
     /// Draws a small copy of the edited photo and sends it back from the GPU.
@@ -333,13 +326,14 @@ impl Renderer {
         self.queue.submit([]);
     }
 
-    /// `size` is the one before rotation.
+    /// `size` is the one before rotation. The curve comes with whether the camera
+    /// has already applied it.
     fn finish(
         &self,
         texture: &wgpu::Texture,
         flips: (bool, bool, bool),
         size: Vec2,
-        is_preview: bool,
+        (curve, has_curve): (ToneCurve, bool),
     ) -> GpuPhoto {
         let params = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("settings"),
@@ -358,7 +352,8 @@ impl Renderer {
             params,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             flips: [transpose, flip_x, flip_y],
-            is_preview,
+            curve,
+            has_curve,
             size: if transpose { size.yx() } else { size },
         }
     }
@@ -419,8 +414,9 @@ pub struct GpuPhoto {
     params: wgpu::Buffer,
     id: u64,
     flips: [bool; 3],
-    /// The camera has already applied a tone curve.
-    is_preview: bool,
+    curve: ToneCurve,
+    /// The camera has already applied the curve.
+    has_curve: bool,
     size: Vec2,
 }
 
@@ -462,8 +458,9 @@ impl GpuPhoto {
         params[..SETTINGS.len()].copy_from_slice(&shader_values(values));
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
-        rest[3] = f32::from(self.is_preview);
+        rest[3] = f32::from(self.has_curve);
         rest[4..10].copy_from_slice(&[corner.x, corner.y, right.x, right.y, down.x, down.y]);
+        rest[10..12].copy_from_slice(&[self.curve.power, self.curve.middle]);
         let background = theme::CANVAS.to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
         let (min, size) = (in_frame.min, in_frame.size());
