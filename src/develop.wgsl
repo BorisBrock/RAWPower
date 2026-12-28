@@ -16,8 +16,9 @@ struct Params {
     // Square roots of the colour of the haze in Rec. 2020, and how much brighter
     // the photo gets when it is removed. See local.rs.
     haze: vec4f,
-    // The first value is 1 if there is a tone curve of the user.
-    has_curves: vec4f,
+    // 1 if there is a tone curve of the user, the number of color edits, what to
+    // draw (see below), and the edit whose colours are shown.
+    extras: vec4f,
     // Between linear sRGB and the colours of the sensor. The rows are stored as
     // columns, so the colour has to come first when multiplying.
     to_camera: mat3x3f,
@@ -27,10 +28,28 @@ struct Params {
     lens: array<vec4f, LENS_KNOTS>,
     // The user's tone curves for all colours, red, green and blue. See curve.rs.
     curves: array<vec4f, CURVE_STEPS>,
+    // The color edits. See color_editor.rs.
+    color_edits: array<ColorEdit, MAX_COLOR_EDITS>,
+}
+
+struct ColorEdit {
+    // In degrees: the middle of the hues, and how far they reach from there. Then the
+    // lowest and highest saturation.
+    range: vec4f,
+    // How far the hues and the saturation fade out, and 1 to change all other colours.
+    feather: vec4f,
+    // Turn of the hue in radians, saturation and lightness.
+    change: vec4f,
 }
 
 const LENS_KNOTS = 61u;
 const CURVE_STEPS = 256u;
+const MAX_COLOR_EDITS = 30u;
+
+// What to draw instead of the photo: only the colours of one color edit, with the
+// others in grey, or the colours that the color edits get. The same as in gpu.rs.
+const SELECTION = 1.0;
+const PICKED = 2.0;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -210,7 +229,7 @@ fn curves_at(tone: f32) -> vec4f {
 
 // The curves of the user, for a colour as it is on the screen.
 fn apply_curves(color: vec3f) -> vec3f {
-    if params.has_curves.x < 0.5 {
+    if params.extras.x < 0.5 {
         return color;
     }
     // The one for all colours changes the highest and lowest part. The other one
@@ -316,6 +335,67 @@ fn mix_colors(color: vec3f) -> vec3f {
     // Grey has no reliable hue; its noise would turn into bright and dark spots.
     let colorfulness = smoothstep(0.01, 0.08, chroma / max(lab.x, 1e-5));
     return mixed * exp2(1.5 * amount.y * colorfulness);
+}
+
+// How strong a colour is, from 0 to 1 at the edge of what the screen can show. Like
+// the hue, it stays the same when the colour gets brighter.
+fn color_depth(color: vec3f) -> f32 {
+    let high = highest(color);
+    if high < 1e-6 {
+        return 0.0;
+    }
+    return 1.0 - pow(max(lowest(color), 0.0) / high, 1.0 / 2.2);
+}
+
+// Changes all colours in the ranges of the user. Each edit starts from the original
+// colour, so that they do not depend on each other. Also returns how much the colour
+// belongs to the edit that is shown.
+fn edit_colors(color: vec3f) -> vec4f {
+    let lab = to_oklab(color);
+    let chroma = length(lab.yz);
+    var hue = 0.0;
+    if chroma > 1e-5 {
+        hue = degrees(atan2(lab.z, lab.y));
+    }
+    let depth = color_depth(color);
+    // Grey has no reliable hue; its noise would turn into bright and dark spots.
+    let colorfulness = smoothstep(0.01, 0.08, chroma / max(lab.x, 1e-5));
+
+    var turn = 0.0;
+    var saturation = 0.0;
+    var light = 0.0;
+    var shown = 0.0;
+    for (var i = 0u; i < min(u32(params.extras.y), MAX_COLOR_EDITS); i++) {
+        let edit = params.color_edits[i];
+        let half = edit.range.y;
+        let away = abs(fract((hue - edit.range.x) / 360.0 + 0.5) * 360.0 - 180.0) - half;
+        let outside = max(edit.range.z - depth, depth - edit.range.w);
+        let hue_part = 1.0 - smoothstep(0.0, edit.feather.x, away);
+        let depth_part = 1.0 - smoothstep(0.0, edit.feather.y, outside);
+        // The brightness of grey only changes if the edit is for all hues.
+        let safe_part = mix(select(0.0, 1.0, half >= 179.9), hue_part, colorfulness);
+        var part = hue_part * depth_part;
+        var light_part = safe_part * depth_part;
+        if edit.feather.z > 0.5 {
+            part = 1.0 - part;
+            light_part = 1.0 - light_part;
+        }
+        turn += part * edit.change.x;
+        saturation += part * edit.change.y;
+        light += light_part * edit.change.z;
+        if f32(i) == params.extras.w {
+            shown = part;
+        }
+    }
+    if turn == 0.0 && saturation == 0.0 && light == 0.0 {
+        return vec4f(color, shown);
+    }
+    let turned = vec2f(
+        lab.y * cos(turn) - lab.z * sin(turn),
+        lab.y * sin(turn) + lab.z * cos(turn),
+    );
+    let edited = from_oklab(vec3f(lab.x, turned * max(1.0 + saturation, 0.0)));
+    return vec4f(without_negatives(edited) * exp2(1.5 * light), shown);
 }
 
 fn to_rec2020(color: vec3f) -> vec3f {
@@ -445,6 +525,17 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     // Contrast: a power curve that leaves middle grey (18 %) unchanged.
     color *= pow(luminance(color) / 0.18, exp2(0.6 * value(CONTRAST)) - 1.0);
 
+    if params.extras.z == PICKED {
+        return vec4f(color, coverage);
+    }
+    // Before the mixer, which would move colours out of the chosen ranges.
+    var selected = 1.0;
+    if params.extras.y > 0.0 {
+        let edited = edit_colors(color);
+        color = edited.rgb;
+        selected = edited.a;
+    }
+
     // Before the saturation, so that it also controls how bright each colour gets
     // in black and white.
     color = mix_colors(color);
@@ -463,6 +554,10 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
 
     // The curves come last, so that their graph has the tones seen on the screen,
     // and can also tint black and white photos.
-    let shown = apply_curves(srgb_curve(tone_curve(color)));
+    var shown = apply_curves(srgb_curve(tone_curve(color)));
+    if params.extras.z == SELECTION {
+        let grey = dot(shown, vec3f(0.2126, 0.7152, 0.0722));
+        shown = mix(vec3f(grey), shown, selected);
+    }
     return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
 }

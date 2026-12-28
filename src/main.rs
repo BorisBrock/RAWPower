@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod color_editor;
 mod crop;
 mod curve;
 mod denoise;
@@ -17,6 +18,7 @@ mod library;
 mod loader;
 mod local;
 mod navigator;
+mod picker;
 mod preview;
 mod profile;
 mod raw;
@@ -40,6 +42,7 @@ use std::{
     time::Duration,
 };
 
+use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
 use denoise::Denoiser;
 use eframe::egui::{
@@ -50,12 +53,13 @@ use eframe::egui::{
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use export::{Exporter, Job};
 use export_dialog::{Answer, ExportDialog, Scope};
-use gpu::{GpuPhoto, Renderer};
+use gpu::{GpuPhoto, Output, Renderer};
 use histogram::Histogram;
 use info::InfoLoader;
 use library::{EditsRequest, Library};
 use loader::Loader;
 use navigator::Picture;
+use picker::Picker;
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
 use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values};
@@ -74,6 +78,8 @@ const ZOOM_IN: [KeyboardShortcut; 2] = [
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
 const COMPARE: Key = Key::B;
 const CROP: Key = Key::R;
+/// Picks a color for the color editor.
+const PICK: Key = Key::P;
 const SWAP: Key = Key::X;
 /// The same key as `SWAP`, which only works while cropping.
 const REJECT: Key = Key::X;
@@ -90,6 +96,11 @@ const RATINGS: [Key; 6] = [
     Key::Num4,
     Key::Num5,
 ];
+/// The second click of a double-click is not for the photo if the first one picked a
+/// color; in seconds.
+const AFTER_PICKING: f64 = 0.5;
+/// Colors are the average of this distance around the pointer, in points.
+const PICK_REACH: f32 = 2.5;
 /// Edits are saved when nothing has changed for this many seconds.
 const SAVE_DELAY: f64 = 0.5;
 
@@ -141,6 +152,12 @@ struct App {
     copied: Option<(String, Values)>,
     /// Set while cropping. Changes go to `crop` when done.
     crop_tool: Option<CropTool>,
+    /// `None` without a GPU.
+    picker: Option<Picker>,
+    /// Whether a click on the photo picks a color.
+    picking: bool,
+    /// When that happened last.
+    last_pick: f64,
     /// Whether a text field had the focus on the previous frame.
     was_typing: bool,
     /// Edits of all photos shown so far, as last passed to `saver`.
@@ -181,7 +198,7 @@ impl App {
             exporter: Exporter::new(ctx, renderer.clone()),
             export_dialog: ExportDialog::new(None),
             confirm_close: false,
-            renderer,
+            renderer: renderer.clone(),
             denoiser: None,
             confirm_download: false,
             settings: SettingsDialog::new(None, None, None),
@@ -198,6 +215,9 @@ impl App {
             crop: None,
             copied: None,
             crop_tool: None,
+            picker: renderer.map(Picker::new),
+            picking: false,
+            last_pick: f64::NEG_INFINITY,
             was_typing: false,
             last_change: 0.0,
             undo: Vec::new(),
@@ -509,6 +529,7 @@ impl App {
                 None => Picture::Nothing,
             },
         };
+        let pick_problem = self.pick_problem();
         let mut photo = PanelPhoto {
             size: self.photo_size(),
             values: &mut self.values,
@@ -521,6 +542,8 @@ impl App {
             hidden: &mut self.hidden,
             is_open: self.current.is_some(),
             denoise,
+            picking: self.picking,
+            pick_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
         if matches!(request, Ok(Some(_))) {
@@ -529,6 +552,7 @@ impl App {
         }
         match request {
             Ok(Some(Request::Crop)) => self.toggle_crop(),
+            Ok(Some(Request::PickColor)) => self.toggle_picking(),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
             Ok(Some(Request::CancelDownload)) => {
                 if let Some(denoiser) = &self.denoiser {
@@ -545,6 +569,35 @@ impl App {
         }
         if was_cropped && self.crop.is_none() {
             self.view.fit();
+        }
+    }
+
+    /// Why no color can be picked at the moment.
+    fn pick_problem(&self) -> Option<&'static str> {
+        let (Some(current), Some(loader)) = (&self.current, &self.loader) else {
+            return Some("No photo");
+        };
+        match loader.get(current) {
+            Some(Err(_)) => Some("No photo"),
+            // The preview has other colors.
+            _ if !loader.is_complete(current) => Some("Loading…"),
+            _ if self.values.color_edits.is_full() => Some("There is no space for more edits"),
+            _ => None,
+        }
+    }
+
+    fn toggle_picking(&mut self) {
+        self.picking = !self.picking && self.pick_problem().is_none();
+    }
+
+    fn add_color_edit(&mut self, color: [f32; 3]) {
+        if let Some(index) = self.values.color_edits.add(ColorEdit::around(color)) {
+            self.tools.select_color_edit(index);
+            // Otherwise, nothing would seem to happen.
+            self.compare = false;
+        }
+        if self.values.color_edits.is_full() {
+            self.picking = false;
         }
     }
 
@@ -813,6 +866,17 @@ impl App {
         if key(CROP) {
             self.toggle_crop();
         }
+        if self.crop_tool.is_none() {
+            if self.picking && key(Key::Escape) {
+                self.picking = false;
+            }
+            if key(PICK) {
+                self.toggle_picking();
+                if self.picking {
+                    self.tools.open_color_editor();
+                }
+            }
+        }
         if let Some(tool) = &mut self.crop_tool {
             if key(SWAP) {
                 tool.swap();
@@ -884,6 +948,7 @@ impl App {
             self.finish_crop(Some(Action::Done));
         } else if let Some(size) = self.photo_size() {
             self.crop_tool = Some(CropTool::new(size, self.crop));
+            self.picking = false;
         }
     }
 
@@ -943,6 +1008,11 @@ impl App {
         self.settled = edits;
         // The view stays, to compare the same place in similar photos.
         self.current = selected;
+        self.picking = false;
+        self.tools.reset_selection();
+        if let Some(picker) = &mut self.picker {
+            picker.clear();
+        }
         self.compare = false;
         self.hidden.clear();
     }
@@ -1130,7 +1200,10 @@ impl App {
             return;
         };
         let mut action = None;
+        let mut picked = None;
         let values = self.shown_values();
+        let selection = self.tools.shown_color_edit(&values);
+        let time = ui.input(|i| i.time);
         match self.loader.as_ref().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {
                 if let Some(tool) = &mut self.crop_tool {
@@ -1138,22 +1211,52 @@ impl App {
                     let corners = [area.left_top(), area.right_top(), area.left_bottom()]
                         .map(|corner| tool.to_photo(corner, area));
                     let frame = tool.frame(area);
-                    ui.painter().add(photo.paint(area, corners, frame, &values));
+                    let output = Output::Photo;
+                    ui.painter()
+                        .add(photo.paint(area, corners, frame, &values, output));
                     tool.paint(ui, area);
                 } else {
                     let crop = self.crop.unwrap_or(Crop::WHOLE);
                     let size = crop.size(photo.size());
-                    let rect = self.view.update(ui, &response, area, size);
+                    let can_click = !self.picking && time - self.last_pick > AFTER_PICKING;
+                    let rect = self.view.update(ui, &response, area, size, can_click);
                     let (visible, uv) = viewer::visible_part(rect, area);
                     if visible.is_positive() {
                         let corners = [uv.left_top(), uv.right_top(), uv.left_bottom()]
                             .map(|corner| crop.to_photo(corner.to_vec2(), photo.size()));
+                        let output = selection.map_or(Output::Photo, Output::Selection);
                         ui.painter()
-                            .add(photo.paint(visible, corners, rect, &values));
+                            .add(photo.paint(visible, corners, rect, &values, output));
+                    }
+                    if let Some(picker) = &mut self.picker {
+                        let pointer = response.hover_pos().filter(|at| rect.contains(*at));
+                        let pointer = pointer.filter(|_| self.picking);
+                        // Also while comparing, and as it is before the color edits.
+                        let values = self.hidden.apply(&self.values);
+                        let place = pointer.map(|at| {
+                            let corners = [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)]
+                                .map(|corner| at + corner * PICK_REACH)
+                                .map(|at| (at - rect.min) / rect.size())
+                                .map(|at| crop.to_photo(at, photo.size()));
+                            (photo, corners, &values)
+                        });
+                        let clicked = pointer.is_some() && response.clicked();
+                        if clicked {
+                            self.last_pick = time;
+                            self.picking = ui.input(|i| i.modifiers.shift);
+                        }
+                        picked = picker.update(ui.ctx(), place, clicked);
+                        if let Some(at) = pointer {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                            let color = picker.color.map(color_editor::swatch);
+                            color_editor::paint_picker(ui, at, color);
+                        }
                     }
                 }
                 let message = if self.compare {
                     Some("Original".to_owned())
+                } else if selection.is_some() && self.crop_tool.is_none() {
+                    Some("Selected colors".to_owned())
                 } else {
                     self.hidden.message(&self.values)
                 };
@@ -1175,7 +1278,8 @@ impl App {
             None => {
                 // The thumbnail stands in until the photo is ready.
                 if let Some(thumbnail) = self.library.selected_thumbnail() {
-                    let rect = View::default().update(ui, &response, area, thumbnail.size_vec2());
+                    let rect =
+                        View::default().update(ui, &response, area, thumbnail.size_vec2(), true);
                     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                     ui.painter()
                         .image(thumbnail.id(), rect, uv, Color32::from_gray(200));
@@ -1184,6 +1288,9 @@ impl App {
             }
         }
         self.finish_crop(action);
+        if let Some(color) = picked {
+            self.add_color_edit(color);
+        }
     }
 }
 

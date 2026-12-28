@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use crate::{
     App,
+    color_editor::{ColorEdit, MAX_EDITS},
     crop::Crop,
     curve::Curve,
     denoise::Image,
@@ -701,6 +702,109 @@ fn tone_curve_is_changed_with_the_keyboard() {
     h.key_press(Key::Delete);
     h.run();
     assert_eq!(h.state().values, UNEDITED);
+}
+
+/// With one edit for all colors, and everything visible.
+fn color_editor_app() -> Harness<'static, App> {
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 1800.0));
+    h.run();
+    open_tab(&mut h, "Color");
+    h.get_by_label("Color editor").click();
+    h.run();
+    h.get_by_label("Add all colors").click();
+    h.run();
+    h
+}
+
+/// A place on the color wheel, for a hue in degrees and a saturation up to 100.
+fn on_wheel(h: &Harness<'_, App>, hue: f32, saturation: f32) -> Pos2 {
+    let wheel = h.get_by_label("Color wheel").rect();
+    let radius = (wheel.height() / 2.0 - 6.0) * saturation / 100.0;
+    let (sin, cos) = hue.to_radians().sin_cos();
+    wheel.center() + vec2(cos, -sin) * radius
+}
+
+#[test]
+fn color_range_is_changed_on_the_wheel() {
+    let mut h = color_editor_app();
+    let edit = |h: &Harness<'_, App>| h.state().values.color_edits.get()[0];
+    assert_eq!(edit(&h), ColorEdit::WHOLE);
+    // Both borders of the hues start opposite of the color, which is at 0 degrees.
+    let (from, to) = (on_wheel(&h, 180.0, 50.0), on_wheel(&h, 90.0, 50.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert!((edit(&h).after - 90.0).abs() < 1.0, "{:?}", edit(&h));
+    assert_eq!(edit(&h).before, 180.0);
+    let (from, to) = (on_wheel(&h, 180.0, 50.0), on_wheel(&h, 300.0, 50.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert!((edit(&h).before - 60.0).abs() < 1.0, "{:?}", edit(&h));
+    // The middle of the outer border, with a tenth of the way, and the inner one.
+    let (from, to) = (on_wheel(&h, 15.0, 100.0), on_wheel(&h, 15.0, 50.0));
+    drag(&mut h, from, to, Modifiers::SHIFT);
+    assert!((edit(&h).high - 95.0).abs() < 1.0, "{:?}", edit(&h));
+    let (from, to) = (on_wheel(&h, 15.0, 0.0), on_wheel(&h, 15.0, 30.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert!((edit(&h).low - 30.0).abs() < 1.0, "{:?}", edit(&h));
+    // The color takes the range with it.
+    let before = edit(&h);
+    let (from, to) = (on_wheel(&h, 0.0, 50.0), on_wheel(&h, 200.0, 50.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert!((edit(&h).hue - 200.0).abs() < 1.0, "{:?}", edit(&h));
+    assert_eq!(edit(&h).before, before.before);
+    // Nothing is there.
+    let (from, to) = (on_wheel(&h, 60.0, 80.0), on_wheel(&h, 90.0, 80.0));
+    let before = edit(&h);
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(edit(&h), before);
+    h.get_by_label("All saturations").click();
+    h.run();
+    assert_eq!((edit(&h).low, edit(&h).high), (0.0, 100.0));
+}
+
+#[test]
+fn color_edits_are_listed_and_can_be_undone() {
+    let folder = rating_folder("color-edits");
+    let mut h = color_editor_app();
+    open_photos(&mut h, &folder);
+    h.get_by_label("Add all colors").click();
+    h.run_steps(5);
+    let count = |h: &Harness<'_, App>| h.state().values.color_edits.get().len();
+    h.state_mut()
+        .values
+        .color_edits
+        .add(ColorEdit::around([0.02, 0.1, 0.8]));
+    h.run_steps(5);
+    h.get_by_label("Color edit: Blue").click();
+    h.run_steps(5);
+    let (from, to) = (center(&h, "Lightness"), right(&h, "Lightness"));
+    drag(&mut h, from, to, Modifiers::NONE);
+    let edits = h.state().values.color_edits;
+    assert!(edits.get()[1].lightness > 40.0, "{:?}", &edits.get()[..2]);
+    assert_eq!(edits.get()[0], ColorEdit::WHOLE);
+    h.get_by_label("Invert").click();
+    h.run_steps(5);
+    assert!(h.state().values.color_edits.get()[1].inverted);
+    h.get_by_label("Remove color edit: All colors").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values.color_edits.get().len(), 1);
+    assert!(h.query_by_label("Color edit: Not blue").is_some());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(5);
+    assert_eq!(count(&h), 2);
+
+    // The other buttons for tools work, too.
+    h.get_by_label("Hide the effect of Color editor").click();
+    h.run_steps(5);
+    let shown = h.state().shown_values();
+    assert!(shown.color_edits.get().is_empty() && count(&h) == 2);
+    h.get_by_label("Reset all of Color editor").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, UNEDITED);
+    for _ in 0..MAX_EDITS + 2 {
+        h.get_by_label("Add all colors").click();
+        h.run_steps(5);
+    }
+    assert_eq!(count(&h), MAX_EDITS);
 }
 
 #[test]
@@ -1901,6 +2005,299 @@ fn color_mixer_has_no_visible_edges() {
                 assert!(step <= 8, "{setting} {sign} at {x}: {a:?} {b:?}");
             }
         }
+    }
+}
+
+/// Exports with these color edits, and returns a function for its pixels.
+fn with_color_edits(
+    renderer: &Renderer,
+    photo: &Photo,
+    exposure: f64,
+    edits: &[ColorEdit],
+) -> impl Fn(usize, usize) -> [f32; 3] + use<> {
+    let mut values = UNEDITED;
+    values[0] = exposure;
+    for edit in edits {
+        values.color_edits.add(*edit).unwrap();
+    }
+    let photo = renderer.upload(photo).unwrap();
+    let picture = renderer.export(&photo, FULL, |at| at, &values).unwrap();
+    move |x, y| picture.pixels[y * picture.width + x]
+}
+
+/// Places in the red, green, blue and grey part of `test_photo`.
+const PARTS: [(usize, usize); 4] = [(150, 100), (450, 100), (150, 300), (450, 300)];
+
+#[test]
+#[ignore]
+fn color_edits_change_only_their_colors() {
+    let renderer = renderer();
+    let photo = test_photo(Orientation::Normal);
+    let parts = |exposure: f64, edits: &[ColorEdit]| {
+        let pixels = with_color_edits(&renderer, &photo, exposure, edits);
+        PARTS.map(|(x, y)| pixels(x, y))
+    };
+    let same = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 2e-3);
+    let blue = ColorEdit::around([0.0, 0.0, 0.5]);
+    let edits = [
+        ColorEdit {
+            hue_shift: -30.0,
+            ..blue
+        },
+        ColorEdit {
+            saturation_shift: -100.0,
+            ..blue
+        },
+        ColorEdit {
+            lightness: -100.0,
+            ..blue
+        },
+    ];
+    for exposure in [-3.0, 0.0, 2.0] {
+        let before = parts(exposure, &[]);
+        for edit in &edits {
+            let after = parts(exposure, &[*edit]);
+            for i in [0, 1, 3] {
+                assert!(same(after[i], before[i]), "{exposure} {edit:?}: {after:?}");
+            }
+            assert!(!same(after[2], before[2]), "{exposure} {edit:?}: {after:?}");
+            // The opposite.
+            let inverted = ColorEdit {
+                inverted: true,
+                ..*edit
+            };
+            let after = parts(exposure, &[inverted]);
+            assert!(same(after[2], before[2]), "{inverted:?}: {after:?}");
+            assert!(!same(after[0], before[0]), "{inverted:?}: {after:?}");
+            let off = ColorEdit {
+                enabled: false,
+                ..*edit
+            };
+            assert_eq!(parts(exposure, &[off]), before);
+        }
+    }
+
+    let before = parts(0.0, &[]);
+    let [r, g, b] = parts(0.0, &edits[..1])[2];
+    assert!(g > before[2][1] + 0.1, "towards aqua: {:?}", [r, g, b]);
+    let [r, g, b] = parts(0.0, &edits[1..2])[2];
+    assert!((r - g).abs() < 2e-3 && (g - b).abs() < 2e-3, "gray");
+    // Only an edit for all hues changes the brightness of gray.
+    let whole = ColorEdit {
+        lightness: 50.0,
+        ..ColorEdit::WHOLE
+    };
+    let after = parts(0.0, &[whole]);
+    assert!((0..4).all(|i| !same(after[i], before[i])), "{after:?}");
+
+    // They add up, in any order.
+    let red = ColorEdit {
+        hue_shift: 30.0,
+        after: 180.0,
+        ..ColorEdit::around([0.5, 0.0, 0.0])
+    };
+    let wide = ColorEdit {
+        lightness: -40.0,
+        saturation_shift: -20.0,
+        before: 180.0,
+        ..blue
+    };
+    let (a, b) = (
+        parts(0.0, &[red, wide, edits[0]]),
+        parts(0.0, &[edits[0], wide, red]),
+    );
+    assert!((0..4).all(|i| same(a[i], b[i])), "{a:?} {b:?}");
+    let halves = [ColorEdit {
+        lightness: -50.0,
+        ..blue
+    }; 2];
+    assert!(same(parts(0.0, &halves)[2], parts(0.0, &edits[2..])[2]));
+}
+
+/// All hues side by side, from pale to strong, with a strong edit in the middle.
+#[test]
+#[ignore]
+fn color_edits_have_no_visible_edges() {
+    let photo = Photo {
+        pixels: (0..600 * 400)
+            .map(|i| {
+                let (turn, depth) = ((i % 600) as f32 / 600.0, (i / 600) as f32 / 400.0);
+                [0.0, 2.0, 1.0].map(|shift| {
+                    let wave = (std::f32::consts::TAU * (turn + shift / 3.0)).cos();
+                    0.2 + 0.19 * depth * wave
+                })
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let renderer = renderer();
+    let usual = ColorEdit::around([0.4, 0.2, 0.1]);
+    let step = |edits: &[ColorEdit]| {
+        let pixels = with_color_edits(&renderer, &photo, 0.0, edits);
+        let difference = |a: [f32; 3], b: [f32; 3]| {
+            let pairs = a.into_iter().zip(b);
+            pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+        };
+        (1..599)
+            .flat_map(|x| (1..399).map(move |y| (x, y)))
+            .map(|(x, y)| {
+                let own = pixels(x, y);
+                difference(own, pixels(x + 1, y)).max(difference(own, pixels(x, y + 1)))
+            })
+            .fold(0.0, f32::max)
+    };
+    let before = step(&[]);
+    for (hue_shift, saturation_shift, lightness) in [
+        (30.0, 0.0, 0.0),
+        (-30.0, 0.0, 0.0),
+        (0.0, -100.0, 0.0),
+        (0.0, 0.0, -100.0),
+        (0.0, 0.0, 100.0),
+    ] {
+        for inverted in [false, true] {
+            let edit = ColorEdit {
+                hue_shift,
+                saturation_shift,
+                lightness,
+                inverted,
+                ..usual
+            };
+            let after = step(&[edit]);
+            assert!(after < before + 0.04, "{before} {after} {edit:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn colors_are_picked_in_the_photo() {
+    // Turned by the camera, so that red is at the top right and blue at the top left.
+    let mut h = gpu_app(&test_photo(Orientation::Rotate90));
+    let edits = |app: &App| app.values.color_edits.get().to_vec();
+    // An edit that would change the picked color must not matter.
+    h.state_mut().values[MIXER + 5 * 3] = 100.0;
+    let area = canvas(&h);
+    press(&mut h, Key::P);
+    assert!(h.state().picking && h.state().tools.tab == Tab::Color);
+    let (blue, red) = (
+        area.lerp_inside(vec2(0.45, 0.4)),
+        area.lerp_inside(vec2(0.55, 0.4)),
+    );
+    click(&mut h, blue);
+    wait_until(&mut h, |app| edits(app).len() == 1);
+    assert!(!h.state().picking);
+    let picked = edits(h.state())[0];
+    assert!((picked.hue - 264.0).abs() < 1.0, "{picked:?}");
+    assert!(picked.saturation > 99.0, "{picked:?}");
+    // The second click of a double-click does nothing.
+    click(&mut h, blue);
+    h.run();
+    assert!(h.state().view.is_fit() && edits(h.state()).len() == 1);
+
+    // Picking again finds the color as it was before the edit.
+    h.state_mut().values.color_edits.get_mut()[0].hue_shift = 30.0;
+    h.key_press(Key::P);
+    h.run_steps(3);
+    click(&mut h, blue);
+    wait_until(&mut h, |app| edits(app).len() == 2);
+    assert!((edits(h.state())[1].hue - picked.hue).abs() < 0.2);
+
+    // With Shift, it goes on until Escape.
+    h.key_press(Key::P);
+    h.run_steps(3);
+    for (place, count) in [(red, 3), (blue, 4)] {
+        h.input_mut().modifiers = Modifiers::SHIFT;
+        h.hover_at(place);
+        h.step();
+        button(&mut h, place, true, Modifiers::SHIFT);
+        button(&mut h, place, false, Modifiers::SHIFT);
+        wait_until(&mut h, |app| edits(app).len() == count);
+    }
+    h.input_mut().modifiers = Modifiers::NONE;
+    assert!(h.state().picking);
+    assert!((edits(h.state())[2].hue - 29.0).abs() < 1.0, "red");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().picking);
+
+    // Finds the right place in a crop: only the red part.
+    h.state_mut().crop = Some(Crop {
+        rect: Rect::from_min_max(pos2(0.55, 0.05), pos2(0.95, 0.45)),
+        ..Crop::WHOLE
+    });
+    h.run();
+    h.key_press(Key::P);
+    h.run_steps(3);
+    click(&mut h, area.center());
+    wait_until(&mut h, |app| edits(app).len() == 5);
+    assert!((edits(h.state())[4].hue - 29.0).abs() < 1.0, "red");
+}
+
+#[test]
+#[ignore]
+fn only_the_selected_colors_can_be_shown() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    h.set_size(vec2(SIZE.x, 1800.0));
+    h.run();
+    let area = canvas(&h).with_max_y(1800.0);
+    let part = |h: &mut Harness<'_, App>, x: f32, y: f32| {
+        let image = h.render().unwrap();
+        let at = area.lerp_inside(vec2(x, y));
+        let [r, g, b, _] = image.get_pixel(at.x as u32, at.y as u32).0;
+        [r, g, b]
+    };
+    let blue = part(&mut h, 0.4, 0.6);
+    // Neither changes nor being turned off matter for that.
+    h.state_mut().values.color_edits.add(ColorEdit {
+        enabled: false,
+        ..ColorEdit::around([0.0, 0.0, 0.5])
+    });
+    h.state_mut().tools.open_color_editor();
+    h.run();
+    h.get_by_label("Show selection").click();
+    h.run();
+    assert_eq!(part(&mut h, 0.4, 0.6), blue);
+    let [r, g, b] = part(&mut h, 0.4, 0.4);
+    assert!(r == g && g == b && r > 0, "red is gray: {:?}", [r, g, b]);
+    // It ends when its button is no longer visible.
+    open_tab(&mut h, "Light");
+    let [r, g, _] = part(&mut h, 0.4, 0.4);
+    assert!(r > g + 50);
+    open_tab(&mut h, "Color");
+    let [r, g, _] = part(&mut h, 0.4, 0.4);
+    assert!(r > g + 50);
+}
+
+/// Run with --release and --nocapture. Prints how long it takes to develop a photo
+/// with the most color edits, compared to none.
+#[test]
+#[ignore]
+fn color_edits_speed() {
+    let renderer = renderer();
+    let (width, height) = (3840, 2160);
+    let photo = Photo {
+        width,
+        height,
+        pixels: landscape(width, height, 0.0),
+        ..test_photo(Orientation::Normal)
+    };
+    let photo = renderer.upload(&photo).unwrap();
+    for count in [0, 1, 5, MAX_EDITS] {
+        let mut values = UNEDITED;
+        for i in 0..count {
+            values.color_edits.add(ColorEdit {
+                hue: 12.0 * i as f64,
+                lightness: 10.0,
+                ..ColorEdit::WHOLE
+            });
+        }
+        let time = |_| {
+            let start = Instant::now();
+            let picture = renderer.export(&photo, [3840, 2160], |at| at, &values);
+            assert!(picture.is_ok());
+            start.elapsed()
+        };
+        println!("{count} edits: {:?}", (0..5).map(time).min().unwrap());
     }
 }
 
@@ -3135,6 +3532,36 @@ fn screenshot() {
     h.run_steps(30);
     h.render().unwrap().save("target/curve.png").unwrap();
     h.state_mut().values.curves = unedited;
+    h.state_mut().tools.search.clear();
+    for (color, hue_shift, lightness) in [
+        ([0.5, 0.25, 0.1], 0.0, 12.0),
+        ([0.1, 0.2, 0.5], -14.0, -25.0),
+    ] {
+        h.state_mut().values.color_edits.add(ColorEdit {
+            hue_shift,
+            lightness,
+            ..ColorEdit::around(color)
+        });
+    }
+    h.state_mut().tools.select_color_edit(1);
+    h.state_mut().tools.open_color_editor();
+    h.run_steps(30);
+    h.render().unwrap().save("target/color-editor.png").unwrap();
+    h.set_size(vec2(SIZE.x, 1500.0));
+    h.run_steps(30);
+    h.get_by_label("Show selection").click();
+    h.key_press(Key::P);
+    h.run_steps(3);
+    let sky = pos2(420.0, 590.0);
+    h.hover_at(sky);
+    h.run_steps(60);
+    h.render()
+        .unwrap()
+        .save("target/color-selection.png")
+        .unwrap();
+    h.key_press(Key::Escape);
+    h.set_size(SIZE);
+    h.state_mut().values.color_edits = UNEDITED.color_edits;
     h.state_mut().tools.search = "color".to_owned();
     h.run_steps(30);
     h.render().unwrap().save("target/search.png").unwrap();

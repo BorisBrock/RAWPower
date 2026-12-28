@@ -142,7 +142,15 @@ impl View {
     }
 
     /// Handles mouse and touchpad input, and returns the photo's position.
-    pub fn update(&mut self, ui: &Ui, response: &Response, area: Rect, size: Vec2) -> Rect {
+    /// Clicks only zoom if `can_click`.
+    pub fn update(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        area: Rect,
+        size: Vec2,
+        can_click: bool,
+    ) -> Rect {
         let ppp = ui.pixels_per_point();
         let space = (area.size() - Vec2::splat(2.0 * MARGIN)).max(Vec2::splat(1.0)) * ppp;
         self.fit_zoom = (space.x / size.x).min(space.y / size.y);
@@ -156,7 +164,7 @@ impl View {
                     self.fit();
                 }
             }
-            if response.double_clicked() {
+            if can_click && response.double_clicked() {
                 if self.is_fit() {
                     self.zoom_at(pointer, 1.0, area, size, ppp);
                 } else {

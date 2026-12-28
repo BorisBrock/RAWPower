@@ -56,6 +56,16 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Move the selected point a little | ++arrow-left++ ++arrow-right++ ++arrow-up++ ++arrow-down++, with ++shift++ for smaller steps |
 | Remove a point | Double-click, or ++delete++ for the selected one |
 
+## Color editor
+
+| Action | Keys or mouse |
+|---|---|
+| Pick a color in the photo, or stop it | ++p++ |
+| Pick several colors | ++shift++ and click them |
+| Stop picking | ++esc++ |
+| Change the range | Drag its borders on the wheel, with ++shift++ for fine control |
+| Reset the range | Double-click it |
+
 ## Cropping
 
 | Action | Keys or mouse |

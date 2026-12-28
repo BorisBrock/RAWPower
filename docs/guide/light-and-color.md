@@ -20,6 +20,7 @@ there, work from top to bottom: first the exposure, then the rest.
 | There is a green tinge | Tint to the right |
 | Colors look pale | Vibrance to the right |
 | Only one color is wrong, such as the sky or the grass | [Color mixer](#color-mixer) |
+| Only a very specific color is wrong, such as a shirt or red skin | [Color editor](#color-editor) |
 
 You can also type the problem into the search above the tools.
 
@@ -123,6 +124,62 @@ Lightness
 
     Set the saturation in the tool "Color" to -100. The lightness in the mixer then
     controls how bright each color becomes: darker blue makes a dramatic sky.
+
+## Color editor
+
+Changes exactly the colors you choose, up to 30 different ones per photo. You find it
+in the tab "Color". For a quick change of a whole color, the
+[color mixer](#color-mixer) is enough.
+
+1.  Set the white balance first, as it changes all colors.
+2.  Click "Pick color" or press ++p++, and click a color in the photo. Hold ++shift++ to
+    pick several ones.
+3.  Drag the sliders for hue, saturation and lightness.
+4.  If too much or too little changes, adjust the range on the wheel.
+
+### Choose the range
+
+The direction on the wheel is the hue. Colors are pale in the middle and strong at the
+edge. Everything inside of the solid line changes completely. Up to the dashed line, the
+effect fades out.
+
+| To change | Do this |
+|---|---|
+| The hues | Drag the borders at the sides |
+| The saturation | Drag the inner or outer border |
+| The color, together with its range | Drag the bigger dot, or the area around it |
+| Back to the usual range | Double-click the range |
+
+Smoothness
+:   How softly the range fades out. More avoids visible edges, less is more precise.
+
+All saturations
+:   Includes everything from gray to the strongest colors.
+
+Invert
+:   Changes all colors *except* those in the range, for example all but skin.
+
+Show selection
+:   Shows all other colors in gray, to check the range. This is never exported.
+
+"Add all colors" starts with a range that contains everything, without picking.
+
+### The list
+
+Each edit is in the list below the sliders, with its color before and after. Click one to
+change it, use its checkbox to turn it off for a moment, or remove it with the cross.
+
+If ranges overlap, their changes add up. The order does not matter.
+
+!!! tip "Uneven or noisy colors"
+
+    A strong change of the hue with little smoothness can look uneven. Increase the
+    smoothness, or use a smaller change.
+
+!!! note
+
+    The tool only knows colors, not things: a blue car changes together with the blue
+    sky behind it.
 
 ## Not working yet
 

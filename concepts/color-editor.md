@@ -1,5 +1,8 @@
 # Concept: Color editor
 
+> **Implemented.** What differs from this concept: "+" is called "Add all colors",
+> each edit has ten numbers instead of nine, and a gray color gets a range of all hues.
+
 **Verdict: feasible, and a good fit.** The tool is a per-pixel operation, so it fits
 into the existing shader pass without new textures or passes. The shader already has
 Oklab, the reading back of pixels and the smooth blending it needs. The really new
@@ -46,7 +49,7 @@ random colors at 0.03× and 30× the light: the differences are rounding errors.
 **exposure, highlights, shadows and contrast never move a selection.**
 
 ```wgsl
-// Sketch, not compiled yet. `middle` and `half` describe the slice.
+// Simplified. `middle` and `half` describe the slice.
 let hue_away = max(abs(wrap(hue - middle)) - half, 0.0);      // also right across 0°
 let saturation_away = max(max(low - saturation, saturation - high), 0.0);
 var weight = (1.0 - smoothstep(0.0, feather, hue_away))

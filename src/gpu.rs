@@ -20,6 +20,7 @@ use std::{
 };
 
 use crate::{
+    color_editor::SHADER_TABLE,
     curve::{self, STEPS},
     denoise::Image,
     lens::{IDENTITY, KNOTS, Lens},
@@ -37,13 +38,13 @@ const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 44;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
-/// Orientation, visible part, background, frame, haze and whether there is a tone
-/// curve.
+/// Orientation, visible part, background, frame, haze, and what else there is to
+/// draw.
 const PLACE: usize = 28;
 /// Two matrices, whose rows are filled up to four values, and the table.
 const LENS: usize = 24 + 4 * KNOTS;
-/// All of that, the settings and the tone curves.
-const PARAMS: usize = MAX_SETTINGS + PLACE + LENS + 4 * STEPS;
+/// All of that, the settings, the tone curves and the color edits.
+const PARAMS: usize = MAX_SETTINGS + PLACE + LENS + 4 * STEPS + SHADER_TABLE;
 /// Size of the small copy that is read back for the histogram. Its rows need no
 /// filling up, see `row_bytes`.
 const READBACK: [u32; 2] = [256, 192];
@@ -56,6 +57,19 @@ const ROWS_PER_DOWNLOAD: u32 = 512;
 const EXPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// A working graphics card is much faster.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Size of the area whose average is the picked color. Its rows need no filling up.
+const PICKED: [u32; 2] = [16, 16];
+
+/// What to draw. The numbers are also in `develop.wgsl`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Output {
+    Photo,
+    /// Only the colors of this color edit, and the others in gray.
+    Selection(usize),
+    /// The colors that the color edits get, as linear light.
+    Picked,
+}
 
 /// Creates GPU photos; can be used from any thread.
 #[derive(Clone)]
@@ -315,7 +329,7 @@ impl Renderer {
         values: &Values,
     ) -> (Readback, mpsc::Receiver<bool>) {
         let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let params = photo.params(corners, whole, values);
+        let params = photo.params(corners, whole, values, Output::Photo);
         self.draw(
             photo,
             &self.develop_small,
@@ -323,6 +337,18 @@ impl Renderer {
             READBACK,
             params,
         )
+    }
+
+    /// The same for the colors before the color edits, in a small part of the photo.
+    pub fn pick(
+        &self,
+        photo: &GpuPhoto,
+        corners: [Vec2; 3],
+        values: &Values,
+    ) -> (Readback, mpsc::Receiver<bool>) {
+        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
+        let params = photo.params(corners, whole, values, Output::Picked);
+        self.draw(photo, &self.develop_exact, EXPORT_FORMAT, PICKED, params)
     }
 
     /// Develops a photo of this size in pixels, and waits for the result.
@@ -342,7 +368,7 @@ impl Renderer {
             let (top, bottom) = (part(first), part(first + rows));
             let corners = [vec2(0.0, top), vec2(1.0, top), vec2(0.0, bottom)].map(&to_photo);
             let in_frame = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
-            let params = photo.params(corners, in_frame, values);
+            let params = photo.params(corners, in_frame, values, Output::Photo);
             let (pipeline, size) = (&self.develop_exact, [width, rows]);
             let (readback, done) = self.draw(photo, pipeline, EXPORT_FORMAT, size, params);
             let start = Instant::now();
@@ -606,7 +632,7 @@ fn row_bytes(width: u32, format: wgpu::TextureFormat) -> u32 {
 pub struct Readback(wgpu::Buffer);
 
 impl Readback {
-    /// Red, green, blue and alpha; only once they have arrived.
+    /// Red, green, blue and alpha as bytes; only once they have arrived.
     pub fn pixels(&self) -> Vec<u8> {
         self.0.get_mapped_range(..).to_vec()
     }
@@ -700,8 +726,9 @@ impl GpuPhoto {
         corners: [Vec2; 3],
         frame: Rect,
         values: &Values,
+        output: Output,
     ) -> PaintCallback {
-        self.paint_to(&self.main, rect, corners, frame, values)
+        self.paint_to(&self.main, rect, corners, frame, values, output)
     }
 
     /// The same for the navigator, which is visible together with the main view.
@@ -712,7 +739,7 @@ impl GpuPhoto {
         frame: Rect,
         values: &Values,
     ) -> PaintCallback {
-        self.paint_to(&self.small, rect, corners, frame, values)
+        self.paint_to(&self.small, rect, corners, frame, values, Output::Photo)
     }
 
     fn paint_to(
@@ -722,12 +749,13 @@ impl GpuPhoto {
         corners: [Vec2; 3],
         frame: Rect,
         values: &Values,
+        output: Output,
     ) -> PaintCallback {
         let in_frame = Rect::from_min_size(
             ((rect.min - frame.min) / frame.size()).to_pos2(),
             rect.size() / frame.size(),
         );
-        let params = self.params(corners, in_frame, values);
+        let params = self.params(corners, in_frame, values, output);
         let paint = PaintPhoto {
             pipeline: self.pipeline.clone(),
             target: target.clone(),
@@ -737,7 +765,13 @@ impl GpuPhoto {
     }
 
     /// `in_frame` is the painted part of the cropped photo, which is 0 to 1.
-    fn params(&self, corners: [Vec2; 3], in_frame: Rect, values: &Values) -> [f32; PARAMS] {
+    fn params(
+        &self,
+        corners: [Vec2; 3],
+        in_frame: Rect,
+        values: &Values,
+        output: Output,
+    ) -> [f32; PARAMS] {
         let [corner, right, down] = corners;
         let (right, down) = (right - corner, down - corner);
         let mut params = [0.0; PARAMS];
@@ -759,12 +793,26 @@ impl GpuPhoto {
         rest[20..23].copy_from_slice(&self.haze.color);
         rest[23] = self.haze.gain(dehaze);
         let (place, tables) = rest.split_at_mut(PLACE);
-        let (lens, curves) = tables.split_at_mut(LENS);
+        let (lens, tables) = tables.split_at_mut(LENS);
+        let (curves, color_edits) = tables.split_at_mut(4 * STEPS);
         lens.copy_from_slice(&*self.lens_params);
         if values.curves != curve::UNEDITED {
             place[24] = 1.0;
             curves.copy_from_slice(&curve::shader_table(&values.curves));
         }
+        let selection = match output {
+            Output::Selection(index) => Some(index),
+            _ => None,
+        };
+        let (table, count, selection) = values.color_edits.shader_table(selection);
+        color_edits.copy_from_slice(&table);
+        place[25] = count as f32;
+        place[26] = match output {
+            Output::Photo => 0.0,
+            Output::Selection(_) => 1.0,
+            Output::Picked => 2.0,
+        };
+        place[27] = selection.map_or(-1.0, |index| index as f32);
         params
     }
 }

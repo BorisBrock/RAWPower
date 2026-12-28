@@ -19,6 +19,7 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
+    color_editor::{self, ColorEdits},
     crop::Crop,
     curve::{self, Curve, Curves},
     denoise::Status,
@@ -360,11 +361,13 @@ pub struct Values {
     /// One value per setting; zero changes nothing.
     pub settings: [f64; SETTINGS.len()],
     pub curves: Curves,
+    pub color_edits: ColorEdits,
 }
 
 pub const UNEDITED: Values = Values {
     settings: [0.0; SETTINGS.len()],
     curves: curve::UNEDITED,
+    color_edits: ColorEdits::NONE,
 };
 
 impl<I: SliceIndex<[f64]>> Index<I> for Values {
@@ -452,6 +455,7 @@ enum Content {
     Denoise(&'static [usize]),
     Mixer(&'static [usize]),
     Curve,
+    ColorEditor,
     Crop,
     Camera,
     File,
@@ -507,14 +511,17 @@ impl Tool {
     fn is_same(&self, a: &Values, b: &Values) -> bool {
         match self.content {
             Content::Curve => a.curves == b.curves,
+            Content::ColorEditor => a.color_edits == b.color_edits,
             _ => self.settings().iter().all(|i| a[*i] == b[*i]),
         }
     }
 
     /// Removes the edits of this tool.
     fn clear(&self, values: &mut Values) {
-        if matches!(self.content, Content::Curve) {
-            values.curves = curve::UNEDITED;
+        match self.content {
+            Content::Curve => values.curves = curve::UNEDITED,
+            Content::ColorEditor => values.color_edits = ColorEdits::NONE,
+            _ => {}
         }
         for i in self.settings() {
             values[*i] = 0.0;
@@ -557,7 +564,9 @@ enum Shown {
     Only(Vec<usize>),
 }
 
-const TOOLS: [Tool; 15] = [
+const COLOR_EDITOR: &str = "Color editor";
+
+const TOOLS: [Tool; 16] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -596,6 +605,13 @@ const TOOLS: [Tool; 15] = [
         // Not the names of the colors, to find just their sliders.
         "colour hsl hue saturation lightness luminance",
         Content::Mixer(&MIXER_SETTINGS),
+    ),
+    Tool::new(
+        COLOR_EDITOR,
+        Tab::Color,
+        false,
+        "colour range pick picker eyedropper pipette wheel replace selective advanced",
+        Content::ColorEditor,
     ),
     Tool::new(
         "Clarity & haze",
@@ -686,12 +702,18 @@ pub struct PanelPhoto<'a> {
     /// Whether there is a photo at all.
     pub is_open: bool,
     pub denoise: Status,
+    /// Whether the user is picking a color in the photo.
+    pub picking: bool,
+    /// Why that is not possible at the moment.
+    pub pick_problem: Option<&'static str>,
 }
 
 /// Something the user wants, which the panel cannot do itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Request {
     Crop,
+    /// Start or stop picking a color in the photo.
+    PickColor,
     /// Needs a download first, which the user has to agree to.
     DownloadModel,
     CancelDownload,
@@ -705,6 +727,12 @@ pub struct ToolsPanel {
     mixer_color: usize,
     /// Selected in the tone curve, as an index in `CURVE_COLORS`.
     curve_color: usize,
+    /// Selected in the color editor.
+    color_edit: usize,
+    /// Whether the photo should show the colors of that edit.
+    show_selection: bool,
+    /// Set until the color editor has been scrolled to.
+    reveal_color_editor: bool,
     layout: PanelLayout,
     /// Where the layout is saved.
     file: Option<PathBuf>,
@@ -772,6 +800,9 @@ impl Default for ToolsPanel {
             search: String::new(),
             mixer_color: 0,
             curve_color: 0,
+            color_edit: 0,
+            show_selection: false,
+            reveal_color_editor: false,
             layout: PanelLayout::default(),
             file: None,
         }
@@ -789,6 +820,30 @@ impl ToolsPanel {
             file: Some(file),
             ..Self::default()
         }
+    }
+
+    /// Shows the color editor, wherever the user is.
+    pub fn open_color_editor(&mut self) {
+        self.reveal_color_editor = true;
+        self.search.clear();
+        self.tab = Tab::Color;
+        self.layout.open.insert(COLOR_EDITOR.to_owned(), true);
+    }
+
+    pub fn select_color_edit(&mut self, index: usize) {
+        self.color_edit = index;
+    }
+
+    /// For another photo.
+    pub fn reset_selection(&mut self) {
+        self.color_edit = 0;
+        self.show_selection = false;
+    }
+
+    /// The color edit whose colors the photo should show.
+    pub fn shown_color_edit(&self, values: &Values) -> Option<usize> {
+        let exists = self.color_edit < values.color_edits.get().len();
+        (self.show_selection && exists).then_some(self.color_edit)
     }
 
     fn save(&self) -> io::Result<()> {
@@ -840,6 +895,8 @@ impl ToolsPanel {
         }
 
         let mut request = None;
+        // Only while there is a button to turn it off.
+        let show_selection = std::mem::take(&mut self.show_selection);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let mut found = false;
             for tool in &TOOLS {
@@ -856,6 +913,11 @@ impl ToolsPanel {
                     found = true;
                     card(ui, |ui| {
                         ui.push_id(tool.name, |ui| {
+                            if matches!(tool.content, Content::ColorEditor)
+                                && (searching || self.layout.is_open(tool))
+                            {
+                                self.show_selection = show_selection;
+                            }
                             let wanted = self.tool(ui, tool, &shown, searching, photo);
                             request = request.or(wanted);
                         });
@@ -972,6 +1034,19 @@ impl ToolsPanel {
             (Content::Curve, Shown::All) => {
                 curve_content(ui, &mut photo.values.curves, &mut self.curve_color);
             }
+            (Content::ColorEditor, Shown::All) => {
+                let editor = color_editor::Tool {
+                    edits: &mut photo.values.color_edits,
+                    selected: &mut self.color_edit,
+                    show_selection: &mut self.show_selection,
+                    picking: photo.picking,
+                    problem: photo.pick_problem,
+                    names: &MIXER_COLORS,
+                };
+                if editor.ui(ui) {
+                    return Some(Request::PickColor);
+                }
+            }
             (Content::Lens(_), Shown::All) => lens_content(ui, photo),
             (Content::Denoise(_), Shown::All) => return denoise_content(ui, photo),
             (Content::Crop, Shown::All) => {
@@ -1013,6 +1088,11 @@ impl ToolsPanel {
     ) {
         let arrow = (!searching).then_some(open);
         let (rect, response) = header(ui, tool.name, arrow);
+        if matches!(tool.content, Content::ColorEditor)
+            && std::mem::take(&mut self.reveal_color_editor)
+        {
+            response.scroll_to_me(Some(Align::TOP));
+        }
         if response.clicked() && !searching {
             self.layout.open.insert(tool.name.to_owned(), !open);
         }
