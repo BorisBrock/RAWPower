@@ -27,6 +27,21 @@ pub fn load(path: &Path) -> Result<Photo, String> {
         .unwrap_or_else(|_| Err("This file could not be decoded.".to_owned()))
 }
 
+/// Width and height that `load` will return, without decoding the photo.
+pub fn size(path: &Path) -> Option<(usize, usize)> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let source = RawSource::new(path).ok()?;
+        let decoder = rawler::get_decoder(&source).ok()?;
+        let params = RawDecodeParams::default();
+        let raw = decoder.raw_image(&source, &params, true).ok()?;
+        let area = raw.crop_area.or(raw.active_area).map(|area| area.d);
+        let size = area.unwrap_or(raw.dim());
+        Some((size.w, size.h))
+    }))
+    .ok()
+    .flatten()
+}
+
 fn decode(path: &Path) -> Result<Photo, String> {
     let source = RawSource::new(path).map_err(|e| e.to_string())?;
     let decoder = rawler::get_decoder(&source).map_err(|e| e.to_string())?;

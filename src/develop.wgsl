@@ -1,7 +1,7 @@
 struct Params {
     // One value per tool, in the order of `TOOLS` in tools.rs.
     values: array<vec4f, 4>,
-    // Orientation: transpose, flip x, flip y.
+    // Orientation: transpose, flip x, flip y; and 1 for previews by the camera.
     flips: vec4f,
     // Place in the upright photo, from 0 to 1, of the viewport's top left corner,
     // and the ways from there to the top right and bottom left corners.
@@ -56,6 +56,22 @@ fn srgb_curve(color: vec3f) -> vec3f {
     return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308));
 }
 
+// Brightens the midtones and softens the highlights, like cameras do for their
+// JPEGs; fitted to those of a Sony A7 III. Black and white stay as they are.
+// Also in gpu.rs.
+const CURVE_POWER = 1.55;
+const CURVE_MIDDLE = 0.1;
+
+fn tone_curve(color: vec3f) -> vec3f {
+    let c = pow(max(color, vec3f(0.0)), vec3f(CURVE_POWER));
+    return (1.0 + CURVE_MIDDLE) * c / (c + CURVE_MIDDLE);
+}
+
+fn inverse_tone_curve(color: vec3f) -> vec3f {
+    let c = clamp(color, vec3f(0.0), vec3f(1.0));
+    return pow(CURVE_MIDDLE * c / (1.0 + CURVE_MIDDLE - c), vec3f(1.0 / CURVE_POWER));
+}
+
 @fragment
 fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let position = params.corner_and_right.xy
@@ -67,6 +83,10 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     var uv = select(position, position.yx, params.flips.x > 0.5);
     uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
     var color = textureSample(photo, photo_sampler, uv).rgb;
+    if params.flips.w > 0.5 {
+        // The camera has already applied its curve.
+        color = inverse_tone_curve(color);
+    }
 
     // White balance; dividing by the luminance keeps grey equally bright.
     let warmth = 0.4 * value(TEMPERATURE);
@@ -76,8 +96,9 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     // The light tools scale the whole colour, which keeps its hue.
     color *= exp2(value(EXPOSURE));
 
-    // Highlights and shadows: up to 1.5 stops, on their part of the tones only.
-    let tone = pow(luminance(color), 1.0 / 2.2);
+    // Highlights and shadows: up to 1.5 stops, on their part of the tones only,
+    // as they appear on the screen.
+    let tone = pow(tone_curve(vec3f(luminance(color))).x, 1.0 / 2.2);
     let highlight_mask = smoothstep(0.4, 1.0, tone);
     let shadow_mask = 1.0 - smoothstep(0.0, 0.6, tone);
     color *= exp2(1.5 * (value(HIGHLIGHTS) * highlight_mask + value(SHADOWS) * shadow_mask));
@@ -95,5 +116,5 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
     color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
 
-    return vec4f(mix(params.background.rgb, srgb_curve(color), coverage), 1.0);
+    return vec4f(mix(params.background.rgb, srgb_curve(tone_curve(color)), coverage), 1.0);
 }

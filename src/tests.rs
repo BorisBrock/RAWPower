@@ -358,6 +358,30 @@ fn embedded_previews_become_upright_thumbnails() {
     assert_eq!(image.dimensions(), (213, 320));
     fs::write(&file, "nonsense").unwrap();
     assert!(crate::preview::thumbnail(&file).is_none());
+
+    // Large previews are limited, upright, and know the size of the photo.
+    let image = image::RgbImage::new(3000, 2000);
+    let with_size = |width: u32, height: u32| {
+        let mut raw = fake_raw_with(&image, 8);
+        // The EXIF data goes to the end, linked in place of the next directory.
+        let exif = raw.len() as u32;
+        raw[8 + 2 + 3 * 12..][..4].copy_from_slice(&exif.to_le_bytes());
+        raw.extend(2_u16.to_le_bytes());
+        for (tag, value) in [(0xa002_u16, width), (0xa003, height)] {
+            raw.extend(tag.to_le_bytes());
+            raw.extend(4_u16.to_le_bytes());
+            raw.extend(1_u32.to_le_bytes());
+            raw.extend(value.to_le_bytes());
+        }
+        raw.extend([0; 4]);
+        raw
+    };
+    fs::write(&file, with_size(6000, 4000)).unwrap();
+    let (preview, size) = crate::preview::large(&file).unwrap();
+    assert_eq!((preview.dimensions(), size), ((1707, 2560), [4000, 6000]));
+    // Part of the photo is missing in the preview.
+    fs::write(&file, with_size(6000, 5000)).unwrap();
+    assert!(crate::preview::large(&file).is_none());
 }
 
 #[test]
@@ -477,6 +501,162 @@ fn failing_to_save_shows_a_warning() {
     assert_eq!(h.state().values[0], 1.0);
 }
 
+fn open_photos(h: &mut Harness<'_, App>, folder: &Folder) {
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.clone());
+    wait_until(h, |app| !app.library.is_scanning() && app.current.is_some());
+}
+
+fn press(h: &mut Harness<'_, App>, key: Key) {
+    h.key_press(key);
+    h.run_steps(3);
+}
+
+fn current(h: &Harness<'_, App>) -> String {
+    let current = h.state().current.as_ref();
+    current.map_or_else(String::new, |path| crate::file_name(path))
+}
+
+fn rating_folder(name: &str) -> Folder {
+    let folder = Folder::new(name);
+    for name in ["a.ARW", "b.ARW", "c.ARW", "d.ARW"] {
+        fs::write(folder.0.join(name), fake_raw([40, 40, 200], 1)).unwrap();
+    }
+    folder
+}
+
+#[test]
+fn keys_rate_reject_advance_and_undo() {
+    let folder = rating_folder("rating");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+
+    // A slider that was used before must not keep the arrow keys.
+    let slider = center(&h, "Exposure");
+    click(&mut h, slider);
+    press(&mut h, Key::Num4);
+    assert_eq!(current(&h), "b.ARW");
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(current(&h), "a.ARW");
+    press(&mut h, Key::ArrowRight);
+
+    // Rejected photos disappear, and undo brings them back.
+    press(&mut h, Key::X);
+    assert_eq!(current(&h), "c.ARW");
+    assert_eq!(h.state().library.shown_count(), 3);
+    assert!(h.query_by_label("3 of 4").is_some());
+    assert!(h.query_by_label("b.ARW").is_none());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(current(&h), "b.ARW");
+    assert_eq!(h.state().library.shown_count(), 4);
+
+    // A key that is held down counts once.
+    for pressed in [true, true, true, false] {
+        // egui itself finds out which events are repeated.
+        h.event(Event::Key {
+            key: Key::X,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    assert_eq!(h.state().library.shown_count(), 3);
+
+    // The last photo has no next one.
+    h.get_by_label("d.ARW").click();
+    h.run_steps(3);
+    press(&mut h, Key::Num2);
+    assert_eq!(current(&h), "d.ARW");
+    press(&mut h, Key::X);
+    assert_eq!(current(&h), "c.ARW");
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+
+    let mark = |name: &str| crate::sidecar::load_mark(&folder.0.join(name));
+    assert_eq!((mark("a.ARW").stars, mark("a.ARW").rejected), (4, false));
+    assert_eq!((mark("b.ARW").stars, mark("b.ARW").rejected), (0, true));
+    assert_eq!((mark("d.ARW").stars, mark("d.ARW").rejected), (2, true));
+
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    assert_eq!(h.state().library.shown_count(), 2);
+    // Asking for a rejected photo shows it.
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.join("b.ARW"));
+    wait_until(&mut h, |app| {
+        !app.library.is_scanning() && app.current.is_some()
+    });
+    assert_eq!(current(&h), "b.ARW");
+}
+
+#[test]
+fn digits_typed_into_a_field_do_not_rate() {
+    let folder = rating_folder("digits");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    let field = field(&h, "Exposure");
+    click(&mut h, field);
+    h.run_steps(3);
+    h.event(Event::Text("3".to_owned()));
+    press(&mut h, Key::Num3);
+    press(&mut h, Key::Enter);
+    assert_eq!(current(&h), "a.ARW");
+    assert_eq!(h.state().values[0], 3.0);
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+    assert_eq!(crate::sidecar::load_mark(&folder.0.join("a.ARW")).stars, 0);
+}
+
+#[test]
+fn filter_and_context_menu() {
+    let folder = rating_folder("filter");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    for key in [Key::Num1, Key::Num3, Key::Num5] {
+        press(&mut h, key);
+    }
+    assert_eq!(current(&h), "d.ARW");
+
+    let choose = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    choose(&mut h, "Filter");
+    choose(&mut h, "★★★");
+    assert_eq!(h.state().library.shown_count(), 2);
+    assert_eq!(current(&h), "c.ARW");
+    choose(&mut h, "Or more stars");
+    assert_eq!(h.state().library.shown_count(), 1);
+    assert_eq!(current(&h), "b.ARW");
+    choose(&mut h, "★★");
+    assert_eq!(h.state().library.shown_count(), 0);
+    assert_eq!(current(&h), "");
+    choose(&mut h, "Unrated");
+    assert_eq!(current(&h), "d.ARW");
+    choose(&mut h, "All photos");
+    choose(&mut h, "Next photo after rating");
+    press(&mut h, Key::Escape);
+
+    // Without automatic advance, the photo stays selected.
+    choose(&mut h, "a.ARW");
+    press(&mut h, Key::Num2);
+    assert_eq!(current(&h), "a.ARW");
+
+    h.get_by_label("c.ARW").click_secondary();
+    h.run_steps(3);
+    assert_eq!(current(&h), "c.ARW");
+    h.get_by_label_contains("Reject").click();
+    h.run_steps(3);
+    assert_eq!(h.state().library.shown_count(), 3);
+    assert_eq!(current(&h), "d.ARW");
+    choose(&mut h, "Filter");
+    choose(&mut h, "Show rejected (1)");
+    assert_eq!(h.state().library.shown_count(), 4);
+}
+
 /// A photo with a differently coloured quarter in each corner:
 /// red, green / blue, 18 % grey.
 fn test_photo(orientation: Orientation) -> Photo {
@@ -531,7 +711,7 @@ fn gpu_app(photo: &Photo) -> Harness<'static, App> {
     let photo = renderer.unwrap().upload(photo).unwrap();
     let ctx = h.ctx.clone();
     let loader = h.state_mut().loader.as_mut().unwrap();
-    loader.insert(file, Ok(photo));
+    loader.insert(file, photo);
     h.state_mut().open(&ctx, folder.0.clone());
     wait_until(&mut h, |app| app.library.loaded_count() == 1);
     h.run();
@@ -553,20 +733,61 @@ fn pixel(h: &mut Harness<'_, App>, x: f32, y: f32) -> [u8; 3] {
     [at[0], at[1], at[2]]
 }
 
+/// The grey of `test_photo` on the screen: only the tone curve is applied.
+fn shown_grey() -> u8 {
+    let grey = 1.055 * crate::gpu::tone_curve(0.18).powf(1.0 / 2.4) - 0.055;
+    (grey * 255.0).round() as u8
+}
+
 /// Needs a GPU, like the tests below: `cargo test -- --ignored`
 #[test]
 #[ignore]
 fn neutral_photo_is_shown_unchanged_and_upright() {
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     let [r, g, b] = pixel(&mut h, 0.6, 0.6);
-    // 18 % linear grey is 118 in sRGB.
+    let grey = shown_grey();
+    assert!((160..190).contains(&grey));
     assert!(
-        [r, g, b].iter().all(|c| c.abs_diff(118) <= 1),
+        [r, g, b].iter().all(|c| c.abs_diff(grey) <= 1),
         "{r} {g} {b}"
     );
     assert!(pixel(&mut h, 0.4, 0.4)[0] > 150);
     assert!(pixel(&mut h, 0.6, 0.4)[1] > 150);
     assert!(pixel(&mut h, 0.4, 0.6)[2] > 150);
+}
+
+#[test]
+#[ignore]
+fn previews_keep_the_look_of_the_camera() {
+    let mut renderer = None;
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(120)
+        .wgpu()
+        .build_eframe(|cc| {
+            theme::apply(&cc.egui_ctx);
+            renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
+            App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), None)
+        });
+    let folder = Folder::new("preview-look");
+    let file = folder.0.join("a.ARW");
+    fs::write(&file, fake_raw([0; 3], 1)).unwrap();
+    let colors = [[0, 0, 0], [30, 90, 200], [240, 130, 10], [255, 255, 255]];
+    let image = image::RgbaImage::from_fn(600, 400, |x, y| {
+        let [r, g, b] = colors[(x / 300 + y / 200 * 2) as usize];
+        image::Rgba([r, g, b, 255])
+    });
+    let photo = renderer.unwrap().upload_preview(&image, [6000, 4000]);
+    h.state_mut().loader.as_mut().unwrap().insert(file, photo);
+    open_photos(&mut h, &folder);
+    h.run();
+    for (i, color) in colors.into_iter().enumerate() {
+        let (x, y) = ([0.4, 0.6][i % 2], [0.4, 0.6][i / 2]);
+        let shown = pixel(&mut h, x, y);
+        let same = shown.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(same, "{shown:?} {color:?}");
+    }
 }
 
 #[test]
@@ -659,13 +880,13 @@ fn color_tools_change_colors_but_not_brightness_of_grey() {
     let [r, g, b] = pixel(&mut h, 0.4, 0.4);
     assert!(r.abs_diff(g) <= 1 && r.abs_diff(b) <= 1, "{r} {g} {b}");
     let [r, g, b] = pixel(&mut h, 0.6, 0.6);
-    assert!([r, g, b].iter().all(|c| c.abs_diff(118) <= 1));
+    assert!([r, g, b].iter().all(|c| c.abs_diff(shown_grey()) <= 1));
 
     h.state_mut().values = Values::default();
     h.state_mut().values[5] = 50.0;
     h.run();
     let [r, _, b] = pixel(&mut h, 0.6, 0.6);
-    assert!(r > 118 && b < 118, "warmer: {r} {b}");
+    assert!(r > shown_grey() && b < shown_grey(), "warmer: {r} {b}");
 }
 
 #[test]
@@ -674,16 +895,16 @@ fn compare_shows_the_original() {
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     h.state_mut().values[0] = 1.0;
     h.run();
-    assert!(pixel(&mut h, 0.6, 0.6)[0] > 150);
+    assert!(pixel(&mut h, 0.6, 0.6)[0] > shown_grey() + 20);
     // Works by key even though the slider has the focus.
     let center = center(&h, "Contrast");
     click(&mut h, center);
     h.key_press(Key::B);
     h.run();
-    assert!(pixel(&mut h, 0.6, 0.6)[0].abs_diff(118) <= 1);
+    assert!(pixel(&mut h, 0.6, 0.6)[0].abs_diff(shown_grey()) <= 1);
     h.get_by_label("Compare").click();
     h.run();
-    assert!(pixel(&mut h, 0.6, 0.6)[0] > 150);
+    assert!(pixel(&mut h, 0.6, 0.6)[0] > shown_grey() + 20);
     h.get_by_label("Reset all").click();
     h.run();
     assert_eq!(h.state().values, Values::default());
@@ -846,7 +1067,7 @@ fn crop_is_kept_when_switching_photos_and_restarting() {
     }
     let path = h.state().current.clone().unwrap();
     let loader = h.state_mut().loader.as_mut().unwrap();
-    let photo = loader.get(&path).unwrap().clone();
+    let photo = loader.get(&path).unwrap().unwrap().clone();
     loader.insert(folder.0.join("a.ARW"), photo);
     let ctx = h.ctx.clone();
     h.state_mut().open(&ctx, folder.0.clone());
@@ -869,6 +1090,107 @@ fn crop_is_kept_when_switching_photos_and_restarting() {
     wait_until(&mut h, |app| app.current.as_ref() == Some(&a));
     let size = h.state().crop.unwrap().size(vec2(600.0, 400.0));
     assert!((size - vec2(400.0, 400.0)).length() < 0.1);
+}
+
+#[test]
+#[ignore]
+fn zoom_is_kept_when_switching_photos() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let folder = Folder::new("zoom-switch");
+    let path = h.state().current.clone().unwrap();
+    let loader = h.state_mut().loader.as_mut().unwrap();
+    let photo = loader.get(&path).unwrap().unwrap().clone();
+    for name in ["a.ARW", "b.ARW"] {
+        let file = folder.0.join(name);
+        fs::write(&file, fake_raw([40, 40, 200], 1)).unwrap();
+        loader.insert(file, photo.clone());
+    }
+    open_photos(&mut h, &folder);
+    h.run();
+    let area = canvas(&h);
+    // Into the green corner.
+    h.hover_at(area.lerp_inside(vec2(0.75, 0.35)));
+    h.step();
+    for _ in 0..10 {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run();
+    let view = h.state().view;
+    assert!(!view.is_fit());
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(current(&h), "b.ARW");
+    assert_eq!(h.state().view, view);
+    let [r, g, _] = pixel(&mut h, 0.4, 0.6);
+    assert!(g > 150 && r < 50, "{r} {g}");
+    // Another folder starts with the whole photo.
+    open_photos(&mut h, &folder);
+    assert!(h.state().view.is_fit());
+}
+
+/// `RAW_FOLDER=photos cargo test --release browsing -- --ignored --nocapture`
+///
+/// Needs at least 8 photos.
+#[test]
+#[ignore]
+fn browsing_real_photos() {
+    let Some(folder) = std::env::var_os("RAW_FOLDER") else {
+        println!("RAW_FOLDER not set, skipped");
+        return;
+    };
+    let mut h = gpu_harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.into());
+    let visible = |app: &App| app.photo_size().is_some();
+    let complete = |app: &App| {
+        let path = app.current.as_ref();
+        path.is_some_and(|path| app.loader.as_ref().unwrap().is_complete(path))
+    };
+    let start = Instant::now();
+    wait_until(&mut h, visible);
+    let preview = start.elapsed();
+    let size = h.state().photo_size();
+    let was_preview = !complete(h.state());
+    wait_until(&mut h, complete);
+    println!(
+        "first photo: visible {preview:?}, complete {:?}",
+        start.elapsed()
+    );
+    // Otherwise the photo would jump when it replaces the preview.
+    assert!(was_preview);
+    assert_eq!(h.state().photo_size(), size);
+
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_secs(1));
+        h.step();
+        let start = Instant::now();
+        h.key_press(Key::ArrowRight);
+        h.step();
+        wait_until(&mut h, complete);
+        println!("next photo: complete {:?}", start.elapsed());
+    }
+
+    // Holding the arrow key down.
+    let (mut count, mut on_time) = (0, 0);
+    while h.state().library.nearby_paths().len() > 2 {
+        h.key_press(Key::ArrowRight);
+        h.step();
+        std::thread::sleep(Duration::from_millis(33));
+        h.step();
+        count += 1;
+        on_time += usize::from(visible(h.state()));
+    }
+    println!("holding the key: {on_time} of {count} visible within 33 ms");
+    let start = Instant::now();
+    wait_until(&mut h, complete);
+    println!("  complete {:?} after stopping", start.elapsed());
+    let loader = h.state().loader.as_ref().unwrap();
+    println!("kept: {:?}", loader.counts());
+    assert!(loader.counts().0 <= 3 && loader.counts().1 <= 6);
 }
 
 /// `RAW_FILE=photo.arw cargo test real_raw -- --ignored --nocapture`
@@ -1019,7 +1341,7 @@ fn screenshot() {
     });
     let path = h.state().current.clone().unwrap();
     let loader = h.state_mut().loader.as_mut().unwrap();
-    let photo = loader.get(&path).unwrap().clone();
+    let photo = loader.get(&path).unwrap().unwrap().clone();
     loader.insert(folder.join("DSC00412.ARW"), photo);
     let ctx = h.ctx.clone();
     h.state_mut().open(&ctx, folder);

@@ -1,18 +1,22 @@
 //! The panel with the opened folder and its grid of thumbnails.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
 };
 
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Button, Color32, Context, FontId, Popup, PopupCloseBehavior, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo,
+    WidgetType, pos2, vec2,
 };
 
 use crate::{
-    file_name, theme,
+    file_name,
+    sidecar::{self, MAX_STARS, Mark},
+    theme,
     thumbnails::{Thumbnail, Thumbnails},
 };
 
@@ -32,19 +36,68 @@ enum Cell {
     Failed,
 }
 
-type Scan = Result<Vec<PathBuf>, String>;
+type Scan = Result<Vec<(PathBuf, Mark)>, String>;
+
+/// Which photos are shown.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Filter {
+    /// `None` for all photos, 0 for those without a rating.
+    stars: Option<u8>,
+    /// Hides photos with more stars, too.
+    exact: bool,
+    rejected: bool,
+}
+
+impl Filter {
+    fn shows(self, mark: Mark) -> bool {
+        let stars = match self.stars {
+            None => true,
+            Some(stars) if stars == 0 || self.exact => mark.stars == stars,
+            Some(stars) => mark.stars >= stars,
+        };
+        stars && (self.rejected || !mark.rejected)
+    }
+
+    fn name(self) -> String {
+        match self.stars {
+            None => "Filter".to_owned(),
+            Some(0) => "Unrated".to_owned(),
+            Some(stars) if self.exact || stars == MAX_STARS => format!("★ {stars}"),
+            Some(stars) => format!("★ {stars}+"),
+        }
+    }
+}
+
+/// What the user did with a photo in the grid.
+enum Clicked {
+    Select,
+    Mark(Mark),
+}
 
 pub struct Library {
     folder: Option<PathBuf>,
     folder_id: u64,
     photos: Arc<Vec<PathBuf>>,
+    /// Ratings of all photos.
+    marks: Vec<Mark>,
+    /// The photos that pass the filter, in ascending order.
+    shown: Vec<usize>,
+    filter: Filter,
+    /// Whether rating a photo with the keyboard moves on to the next one.
+    advance: bool,
+    /// Photos with their previous ratings, the latest change last.
+    undo: Vec<(usize, Mark)>,
+    /// Ratings changed since the start. Files may not be up to date yet.
+    changed: HashMap<PathBuf, Mark>,
+    /// Changed ratings that were not passed on for saving yet.
+    unsaved: Vec<(PathBuf, Mark)>,
     cells: Vec<Cell>,
-    /// Range of cells that may hold a texture.
-    kept: std::ops::Range<usize>,
+    /// Cells that may hold a texture, in ascending order.
+    kept: Vec<usize>,
     scan: Option<mpsc::Receiver<Scan>>,
     error: Option<String>,
     thumbnails: Thumbnails,
-    pub selected: Option<usize>,
+    selected: Option<usize>,
     /// Photo to select once the folder is read.
     select_after_scan: Option<PathBuf>,
     scroll_to_selected: bool,
@@ -57,8 +110,15 @@ impl Library {
             folder: None,
             folder_id: 0,
             photos: Arc::default(),
+            marks: Vec::new(),
+            shown: Vec::new(),
+            filter: Filter::default(),
+            advance: true,
+            undo: Vec::new(),
+            changed: HashMap::new(),
+            unsaved: Vec::new(),
             cells: Vec::new(),
-            kept: 0..0,
+            kept: Vec::new(),
             scan: None,
             error: None,
             thumbnails: Thumbnails::new(ctx, cache),
@@ -75,6 +135,15 @@ impl Library {
 
     pub fn selected_path(&self) -> Option<&Path> {
         self.photos.get(self.selected?).map(PathBuf::as_path)
+    }
+
+    /// The selected photo and those around it, the most likely next ones first.
+    pub fn nearby_paths(&self) -> Vec<PathBuf> {
+        [0, 1, -1, 2, 3, 4]
+            .into_iter()
+            .filter_map(|offset| self.neighbour(offset))
+            .map(|index| self.photos[index].clone())
+            .collect()
     }
 
     /// The thumbnail of the selected photo, if it is loaded.
@@ -100,11 +169,22 @@ impl Library {
         });
     }
 
-    fn set_photos(&mut self, photos: Vec<PathBuf>) {
+    fn set_photos(&mut self, photos: Vec<(PathBuf, Mark)>) {
         self.folder_id += 1;
+        let (photos, marks): (Vec<_>, Vec<_>) = photos
+            .into_iter()
+            .map(|(path, mark)| {
+                let mark = self.changed.get(&path).copied().unwrap_or(mark);
+                (path, mark)
+            })
+            .unzip();
         self.photos = Arc::new(photos);
+        self.marks = marks;
+        self.shown.clear();
+        self.undo.clear();
+        self.filter = Filter::default();
         self.cells = self.photos.iter().map(|_| Cell::Empty).collect();
-        self.kept = 0..0;
+        self.kept.clear();
         self.selected = None;
         self.thumbnails.open(self.folder_id, self.photos.clone());
     }
@@ -116,9 +196,11 @@ impl Library {
                 Ok(photos) => {
                     self.set_photos(photos);
                     let wanted = self.select_after_scan.take();
-                    self.selected = wanted
-                        .and_then(|path| self.photos.iter().position(|p| *p == path))
-                        .or((!self.photos.is_empty()).then_some(0));
+                    self.selected =
+                        wanted.and_then(|path| self.photos.iter().position(|p| *p == path));
+                    // A photo that was asked for must not be hidden.
+                    self.filter.rejected = self.selected.is_some_and(|i| self.marks[i].rejected);
+                    self.apply_filter();
                     self.scroll_to_selected = true;
                 }
                 Err(error) => self.error = Some(error),
@@ -137,7 +219,7 @@ impl Library {
             if folder != self.folder_id {
                 continue;
             }
-            if !self.kept.contains(&index) {
+            if self.kept.binary_search(&index).is_err() {
                 // Scrolled away in the meantime.
                 self.thumbnails.forget(index);
                 continue;
@@ -158,12 +240,100 @@ impl Library {
 
     /// Moves the selection, in photos and rows.
     pub fn move_selection(&mut self, photos: isize, rows: isize) {
-        let Some(selected) = self.selected else {
-            return;
-        };
-        let target = selected.checked_add_signed(photos + rows * self.columns as isize);
-        if let Some(target) = target.filter(|target| *target < self.photos.len()) {
-            self.selected = Some(target);
+        if let Some(target) = self.neighbour(photos + rows * self.columns as isize) {
+            self.select(target);
+        }
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = Some(index);
+        self.scroll_to_selected = true;
+    }
+
+    /// The photo this many places after the selected one.
+    fn neighbour(&self, offset: isize) -> Option<usize> {
+        let position = self.shown.binary_search(&self.selected?).ok()?;
+        let target = position.checked_add_signed(offset)?;
+        self.shown.get(target).copied()
+    }
+
+    /// Whether there are photos, but the filter hides all of them.
+    pub fn all_hidden(&self) -> bool {
+        self.shown.is_empty() && !self.photos.is_empty()
+    }
+
+    /// Rates the selected photo, and moves on to the next one.
+    pub fn rate(&mut self, stars: u8) {
+        if let Some(selected) = self.selected {
+            let mark = Mark {
+                stars,
+                ..self.marks[selected]
+            };
+            self.mark_and_advance(selected, mark);
+        }
+    }
+
+    /// Rejects the selected photo and moves on, or takes the rejection back.
+    pub fn toggle_rejected(&mut self) {
+        if let Some(selected) = self.selected {
+            let mut mark = self.marks[selected];
+            mark.rejected = !mark.rejected;
+            if mark.rejected {
+                self.mark_and_advance(selected, mark);
+            } else {
+                // The user may want to rate it now.
+                self.mark(selected, mark);
+            }
+        }
+    }
+
+    fn mark_and_advance(&mut self, index: usize, mark: Mark) {
+        let next = self.neighbour(1).filter(|_| self.advance);
+        self.mark(index, mark);
+        if let Some(next) = next {
+            self.select(next);
+        }
+    }
+
+    fn mark(&mut self, index: usize, mark: Mark) {
+        let old = self.marks[index];
+        if mark != old {
+            self.undo.push((index, old));
+            self.set_mark(index, mark);
+        }
+    }
+
+    /// Takes back the last rating or rejection, and returns to its photo.
+    pub fn undo(&mut self) {
+        if let Some((index, mark)) = self.undo.pop() {
+            self.select(index);
+            self.set_mark(index, mark);
+        }
+    }
+
+    fn set_mark(&mut self, index: usize, mark: Mark) {
+        self.marks[index] = mark;
+        let path = &self.photos[index];
+        self.changed.insert(path.clone(), mark);
+        self.unsaved.push((path.clone(), mark));
+        self.apply_filter();
+    }
+
+    /// Ratings that must be saved.
+    pub fn take_unsaved(&mut self) -> Vec<(PathBuf, Mark)> {
+        std::mem::take(&mut self.unsaved)
+    }
+
+    /// If this hides the selected photo, the one after it is selected.
+    fn apply_filter(&mut self) {
+        self.shown = (0..self.photos.len())
+            .filter(|index| self.filter.shows(self.marks[*index]))
+            .collect();
+        let wanted = self.selected.unwrap_or(0);
+        let position = self.shown.partition_point(|index| *index < wanted);
+        let nearest = self.shown.get(position).or(self.shown.last()).copied();
+        if nearest != self.selected {
+            self.selected = nearest;
             self.scroll_to_selected = true;
         }
     }
@@ -181,15 +351,26 @@ impl Library {
             })
             .inner;
 
-        if let Some(folder) = &self.folder {
+        if let Some(folder) = self.folder.clone() {
             ui.horizontal(|ui| {
-                let count = RichText::new(self.photos.len().to_string()).color(theme::TEXT_DIM);
+                // The height of the button, which the count is centred on.
+                ui.set_min_height(26.0);
+                let (shown, all) = (self.shown.len(), self.photos.len());
+                let count = if shown == all {
+                    all.to_string()
+                } else {
+                    format!("{shown} of {all}")
+                };
+                let count = RichText::new(count).color(theme::TEXT_DIM);
                 ui.with_layout(
                     eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
                     |ui| {
                         ui.label(count)
                             .on_hover_text("Number of RAW photos in this folder");
-                        let name = RichText::new(file_name(folder)).size(14.0);
+                        if all > 0 {
+                            self.filter_button(ui);
+                        }
+                        let name = RichText::new(file_name(&folder)).size(14.0);
                         ui.with_layout(
                             eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
                             |ui| {
@@ -210,6 +391,8 @@ impl Library {
             Some("Open a folder to see its RAW photos")
         } else if self.photos.is_empty() {
             Some("No RAW photos in this folder")
+        } else if self.all_hidden() {
+            Some("All photos are hidden by the filter")
         } else {
             None
         };
@@ -226,6 +409,39 @@ impl Library {
         open
     }
 
+    fn filter_button(&mut self, ui: &mut Ui) {
+        let active = self.filter != Filter::default();
+        let button = ui
+            .add(Button::new(self.filter.name()).selected(active))
+            .on_hover_text("Choose which photos are shown");
+        let mut filter = self.filter;
+        Popup::menu(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.radio_value(&mut filter.stars, None, "All photos");
+                ui.radio_value(&mut filter.stars, Some(0), "Unrated");
+                for stars in 1..=MAX_STARS {
+                    ui.radio_value(&mut filter.stars, Some(stars), star_text(stars));
+                }
+                let mut higher = !filter.exact;
+                ui.add_enabled_ui(filter.stars.is_some_and(|stars| stars > 0), |ui| {
+                    ui.checkbox(&mut higher, "Or more stars");
+                });
+                filter.exact = !higher;
+                ui.separator();
+                let rejected = self.marks.iter().filter(|mark| mark.rejected).count();
+                ui.checkbox(&mut filter.rejected, format!("Show rejected ({rejected})"));
+                ui.separator();
+                ui.checkbox(&mut self.advance, "Next photo after rating")
+                    .on_hover_text("When rating or rejecting photos with the keyboard");
+            });
+        if filter != self.filter {
+            self.filter = filter;
+            self.apply_filter();
+            self.scroll_to_selected = true;
+        }
+    }
+
     fn grid(&mut self, ui: &mut Ui) {
         // Room for the scroll bar.
         let width = ui.available_width() - 10.0;
@@ -234,7 +450,7 @@ impl Library {
         let image_height = (cell_width * 0.75).round();
         let row_height = image_height + NAME_HEIGHT + GAP;
         let columns = self.columns;
-        let rows = self.photos.len().div_ceil(columns);
+        let rows = self.shown.len().div_ceil(columns);
 
         ScrollArea::vertical()
             .auto_shrink(false)
@@ -242,9 +458,9 @@ impl Library {
                 ui.set_height(rows as f32 * row_height);
                 ui.set_width(width);
                 let origin = ui.min_rect().min;
-                let cell_rect = |index: usize| {
-                    let column = (index % columns) as f32;
-                    let row = (index / columns) as f32;
+                let cell_rect = |position: usize| {
+                    let column = (position % columns) as f32;
+                    let row = (position / columns) as f32;
                     Rect::from_min_size(
                         origin + vec2(column * (cell_width + GAP), row * row_height),
                         vec2(cell_width, image_height + NAME_HEIGHT),
@@ -253,24 +469,29 @@ impl Library {
 
                 if std::mem::take(&mut self.scroll_to_selected)
                     && let Some(selected) = self.selected
+                    && let Ok(position) = self.shown.binary_search(&selected)
                 {
-                    ui.scroll_to_rect(cell_rect(selected).expand(GAP), None);
+                    ui.scroll_to_rect(cell_rect(position).expand(GAP), None);
                 }
 
                 // Only what is on screen is drawn, however large the folder is.
                 let first = (viewport.top().max(0.0) / row_height) as usize * columns;
                 let last = (viewport.bottom().max(0.0) / row_height).ceil() as usize * columns;
-                let visible = first.min(self.photos.len())..last.min(self.photos.len());
+                let visible = first.min(self.shown.len())..last.min(self.shown.len());
                 self.update_requests(visible.clone());
 
                 let mut clicked = None;
-                for index in visible {
-                    if self.cell(ui, index, cell_rect(index), image_height) {
-                        clicked = Some(index);
+                for position in visible {
+                    let index = self.shown[position];
+                    if let Some(action) = self.cell(ui, index, cell_rect(position), image_height) {
+                        clicked = Some((index, action));
                     }
                 }
-                if clicked.is_some() {
-                    self.selected = clicked;
+                if let Some((index, action)) = clicked {
+                    self.selected = Some(index);
+                    if let Clicked::Mark(mark) = action {
+                        self.mark(index, mark);
+                    }
                     // So that the arrow keys move through the photos.
                     ui.memory_mut(|m| {
                         if let Some(id) = m.focused() {
@@ -282,23 +503,31 @@ impl Library {
     }
 
     /// Requests thumbnails around the visible ones, and drops distant ones.
+    /// The range is one of positions in `shown`.
     fn update_requests(&mut self, visible: std::ops::Range<usize>) {
         let around = |screens: usize| {
             let margin = visible.len() * screens;
-            visible.start.saturating_sub(margin)..(visible.end + margin).min(self.photos.len())
+            visible.start.saturating_sub(margin)..(visible.end + margin).min(self.shown.len())
         };
-        let (nearby, kept) = (around(LOAD_SCREENS), around(KEEP_SCREENS));
-        for index in std::mem::replace(&mut self.kept, kept.clone()) {
-            if !kept.contains(&index) && !matches!(self.cells[index], Cell::Empty) {
+        let kept = self.shown[around(KEEP_SCREENS)].to_vec();
+        let wanted = [visible.clone(), around(LOAD_SCREENS)]
+            .into_iter()
+            .flat_map(|range| &self.shown[range])
+            .copied()
+            .collect();
+        for index in std::mem::replace(&mut self.kept, kept) {
+            if self.kept.binary_search(&index).is_err() && !matches!(self.cells[index], Cell::Empty)
+            {
                 self.cells[index] = Cell::Empty;
                 self.thumbnails.forget(index);
             }
         }
-        self.thumbnails.request(visible, nearby);
+        self.thumbnails.request(wanted);
     }
 
-    /// Draws one photo; returns true if it was clicked.
-    fn cell(&self, ui: &Ui, index: usize, rect: Rect, image_height: f32) -> bool {
+    /// Draws one photo; returns what the user did with it.
+    fn cell(&self, ui: &Ui, index: usize, rect: Rect, image_height: f32) -> Option<Clicked> {
+        let mark = self.marks[index];
         let name = file_name(&self.photos[index]);
         let selected = self.selected == Some(index);
         let response = ui.interact(rect, ui.id().with(index), Sense::click());
@@ -321,7 +550,8 @@ impl Library {
                 let scale = (space.x / size.x).min(space.y / size.y);
                 let image = Rect::from_center_size(frame.center(), size * scale);
                 let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                painter.image(texture.id(), image, uv, Color32::WHITE);
+                let tint = if mark.rejected { 70 } else { 255 };
+                painter.image(texture.id(), image, uv, Color32::from_gray(tint));
             }
             Cell::Failed => {
                 painter.text(
@@ -333,6 +563,21 @@ impl Library {
                 );
             }
             Cell::Empty => {}
+        }
+        // On a dark background, to be readable on any photo.
+        let badge = |text: String, align: Align2, color: Color32| {
+            let font = FontId::proportional(12.0);
+            let galley = painter.layout_no_wrap(text, font, color);
+            let space =
+                align.align_size_within_rect(galley.size() + vec2(8.0, 2.0), frame.shrink(5.0));
+            painter.rect_filled(space, 4.0, Color32::from_black_alpha(190));
+            painter.galley(space.min + vec2(4.0, 1.0), galley, color);
+        };
+        if mark.stars > 0 {
+            badge(star_text(mark.stars), Align2::LEFT_BOTTOM, theme::ACCENT);
+        }
+        if mark.rejected {
+            badge("Rejected".to_owned(), Align2::LEFT_TOP, theme::TEXT);
         }
         if selected {
             let stroke = Stroke::new(2.0, theme::ACCENT);
@@ -356,7 +601,30 @@ impl Library {
             frame.bottom() + 3.0,
         );
         painter.galley(position, galley, color);
-        response.clicked()
+
+        let mut action =
+            (response.clicked() || response.secondary_clicked()).then_some(Clicked::Select);
+        response.context_menu(|ui| {
+            for stars in (0..=MAX_STARS).rev() {
+                let text = match stars {
+                    0 => "No rating".to_owned(),
+                    _ => star_text(stars),
+                };
+                let button = Button::new(text)
+                    .selected(mark.stars == stars)
+                    .shortcut_text(stars.to_string());
+                if ui.add(button).clicked() {
+                    action = Some(Clicked::Mark(Mark { stars, ..mark }));
+                }
+            }
+            ui.separator();
+            let text = if mark.rejected { "Take back" } else { "Reject" };
+            if ui.add(Button::new(text).shortcut_text("X")).clicked() {
+                let rejected = !mark.rejected;
+                action = Some(Clicked::Mark(Mark { rejected, ..mark }));
+            }
+        });
+        action
     }
 
     #[cfg(test)]
@@ -369,6 +637,11 @@ impl Library {
         self.photos.len()
     }
 
+    #[cfg(test)]
+    pub fn shown_count(&self) -> usize {
+        self.shown.len()
+    }
+
     /// Number of thumbnails on the GPU.
     #[cfg(test)]
     pub fn loaded_count(&self) -> usize {
@@ -377,19 +650,33 @@ impl Library {
     }
 }
 
+fn star_text(stars: u8) -> String {
+    "★".repeat(stars.into())
+}
+
 fn scan(folder: &Path) -> Scan {
     let entries = std::fs::read_dir(folder).map_err(|e| format!("Could not open folder: {e}"))?;
     let supported = rawler::decoders::supported_extensions();
-    let mut photos: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
+    let files: HashSet<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    let mut photos: Vec<PathBuf> = files
+        .iter()
         .filter(|path| {
             let extension = path.extension().and_then(|ext| ext.to_str());
             extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
                 // Hidden files, such as the ones macOS leaves on memory cards.
                 && !file_name(path).starts_with('.')
         })
+        .cloned()
         .collect();
-    photos.sort_by_cached_key(|path| file_name(path).to_lowercase());
-    Ok(photos)
+    // The names themselves decide between those that differ only in case.
+    photos.sort_by_cached_key(|path| (file_name(path).to_lowercase(), path.clone()));
+    let with_mark = |path: PathBuf| {
+        let mark = if files.contains(&sidecar::sidecar(&path)) {
+            sidecar::load_mark(&path)
+        } else {
+            Mark::default()
+        };
+        (path, mark)
+    };
+    Ok(photos.into_iter().map(with_mark).collect())
 }

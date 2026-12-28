@@ -6,7 +6,6 @@
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
     thread,
@@ -20,7 +19,7 @@ use crate::preview;
 
 const JPEG_QUALITY: u8 = 85;
 /// Increase when thumbnails are made differently.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// Roughly 50,000 thumbnails.
 const MAX_CACHE_BYTES: u64 = 1 << 30;
 
@@ -40,8 +39,8 @@ struct Queue {
     sent: Vec<bool>,
     /// Photos known to be in the disk cache, or that cannot be.
     cached: Vec<bool>,
-    visible: Range<usize>,
-    nearby: Range<usize>,
+    /// Photos to show, the most urgent ones first.
+    wanted: Vec<usize>,
     /// Everything before this is cached or being worked on.
     next_uncached: usize,
     closed: bool,
@@ -54,8 +53,7 @@ enum Job {
 
 impl Queue {
     fn next_job(&mut self) -> Option<Job> {
-        let wanted = self.visible.clone().chain(self.nearby.clone());
-        for index in wanted {
+        for &index in &self.wanted {
             if self.sent.get(index) == Some(&false) {
                 self.sent[index] = true;
                 self.cached[index] = true;
@@ -123,11 +121,9 @@ impl Thumbnails {
         };
     }
 
-    /// Tells which photos are on screen, and which might be soon.
-    pub fn request(&self, visible: Range<usize>, nearby: Range<usize>) {
-        let mut queue = self.shared.lock();
-        queue.visible = visible;
-        queue.nearby = nearby;
+    /// Tells which photos are on screen, followed by those that might be soon.
+    pub fn request(&self, wanted: Vec<usize>) {
+        self.shared.lock().wanted = wanted;
         self.shared.wake.notify_all();
     }
 
@@ -273,8 +269,7 @@ mod tests {
     #[test]
     fn visible_photos_come_first_and_each_job_runs_once() {
         let mut queue = queue(10);
-        queue.visible = 4..6;
-        queue.nearby = 3..7;
+        queue.wanted = vec![4, 5, 3, 4, 5, 6];
         let mut jobs = Vec::new();
         while let Some(job) = queue.next_job() {
             jobs.push(match job {

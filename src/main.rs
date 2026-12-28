@@ -49,6 +49,18 @@ const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key
 const COMPARE: Key = Key::B;
 const CROP: Key = Key::R;
 const SWAP: Key = Key::X;
+/// The same key as `SWAP`, which only works while cropping.
+const REJECT: Key = Key::X;
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+/// The number of stars is the position.
+const RATINGS: [Key; 6] = [
+    Key::Num0,
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+];
 /// Edits are saved when nothing has changed for this many seconds.
 const SAVE_DELAY: f64 = 0.5;
 
@@ -112,6 +124,7 @@ impl App {
     /// Opens a folder, or the folder of a photo.
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
+        self.view.fit();
         match path.parent() {
             Some(folder) if path.is_file() => {
                 self.library.open(ctx, folder.to_owned(), Some(path));
@@ -171,6 +184,12 @@ impl App {
                 open |= self.library.ui(ui, can_open, &ctx.format_shortcut(&OPEN));
             });
         self.update_current(ctx);
+        // While a folder is being read, the last photos are kept.
+        if let Some(loader) = &mut self.loader
+            && self.current.is_some()
+        {
+            loader.request(self.library.nearby_paths());
+        }
         SidePanel::right("tools")
             .resizable(true)
             .default_width(330.0)
@@ -239,7 +258,10 @@ impl App {
             } else if key(Key::Escape) {
                 self.finish_crop(Some(Action::Cancel));
             }
-        } else if focused.is_none() {
+        } else if !typing && !egui::Popup::is_any_open(ctx) {
+            self.rating_keys(ctx);
+        }
+        if self.crop_tool.is_none() && focused.is_none() {
             // A focused slider uses the arrow keys itself.
             for (key, photos, rows) in [
                 (Key::ArrowLeft, -1, 0),
@@ -255,10 +277,32 @@ impl App {
         pressed(&OPEN)
     }
 
+    fn rating_keys(&mut self, ctx: &egui::Context) {
+        let stars = RATINGS.iter().position(|key| pressed_once(ctx, *key));
+        let reject = pressed_once(ctx, REJECT);
+        let undo = ctx.input_mut(|i| i.consume_shortcut(&UNDO));
+        if let Some(stars) = stars {
+            self.library.rate(stars as u8);
+        } else if reject {
+            self.library.toggle_rejected();
+        } else if undo {
+            self.library.undo();
+        } else {
+            return;
+        }
+        // The arrow keys should move through the photos now, not change the
+        // slider that was used last.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+
     /// Size of the current photo, once it is loaded.
-    fn photo_size(&mut self) -> Option<egui::Vec2> {
-        let photo = self.loader.as_mut()?.get(self.current.as_ref()?)?;
-        photo.as_ref().ok().map(GpuPhoto::size)
+    fn photo_size(&self) -> Option<egui::Vec2> {
+        let photo = self.loader.as_ref()?.get(self.current.as_ref()?)?;
+        photo.ok().map(GpuPhoto::size)
     }
 
     fn toggle_crop(&mut self) {
@@ -273,12 +317,12 @@ impl App {
         if action.is_none() {
             return;
         }
-        if let Some(tool) = self.crop_tool.take()
-            && action == Some(Action::Done)
-        {
-            self.crop = tool.crop();
+        if let Some(tool) = self.crop_tool.take() {
+            if action == Some(Action::Done) {
+                self.crop = tool.crop();
+            }
+            self.view.fit();
         }
-        self.view.fit();
     }
 
     fn current_edits(&self) -> Edits {
@@ -321,8 +365,8 @@ impl App {
             crop: self.crop,
         } = edits;
         self.last_edits = edits;
+        // The view stays, to compare the same place in similar photos.
         self.current = selected;
-        self.view.fit();
         self.compare = false;
     }
 
@@ -339,6 +383,9 @@ impl App {
 
     /// Saves shortly after the last change, not on every step of a drag.
     fn autosave(&mut self, ctx: &egui::Context) {
+        for (path, mark) in self.library.take_unsaved() {
+            self.saver.save_mark(path, mark);
+        }
         while let Some((path, result)) = self.saver.result() {
             if self.current.as_ref() == Some(&path) {
                 self.warning = result.err();
@@ -436,14 +483,17 @@ impl App {
         let inner = area.shrink2(vec2(grab, 0.0));
         let response = ui.interact(inner, ui.id().with("canvas"), Sense::click_and_drag());
         let Some(current) = &self.current else {
-            let message = "Open a folder to start";
+            let message = if self.library.all_hidden() {
+                "All photos are hidden by the filter"
+            } else {
+                "Open a folder to start"
+            };
             show_message(ui, area, message, theme::TEXT_DIM, false);
             return;
         };
         let mut action = None;
-        match self.loader.as_mut().and_then(|loader| loader.get(current)) {
+        match self.loader.as_ref().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {
-                let photo: &GpuPhoto = photo;
                 let original = Values::default();
                 let values = if self.compare {
                     &original
@@ -476,6 +526,12 @@ impl App {
                     let badge = area.with_max_y(area.top() + 56.0);
                     show_message(ui, badge, "Original", theme::TEXT, true);
                 }
+                let complete = |loader: &Loader| loader.is_complete(current);
+                if !self.loader.as_ref().is_some_and(complete) {
+                    // So far, this is only the preview.
+                    let corner = area.right_bottom() - vec2(28.0, 28.0);
+                    show_spinner(ui, corner, 14.0);
+                }
             }
             Some(Err(error)) => {
                 let message = format!("Could not open {}\n{error}", file_name(current));
@@ -489,14 +545,17 @@ impl App {
                     ui.painter()
                         .image(thumbnail.id(), rect, uv, Color32::from_gray(200));
                 }
-                let center = area.center();
-                ui.painter().circle_filled(center, 24.0, theme::PANEL);
-                let spinner = Spinner::new().color(theme::ACCENT);
-                spinner.paint_at(ui, Rect::from_center_size(center, vec2(24.0, 24.0)));
+                show_spinner(ui, area.center(), 24.0);
             }
         }
         self.finish_crop(action);
     }
+}
+
+fn show_spinner(ui: &Ui, center: egui::Pos2, radius: f32) {
+    ui.painter().circle_filled(center, radius, theme::PANEL);
+    let spinner = Spinner::new().color(theme::ACCENT);
+    spinner.paint_at(ui, Rect::from_center_size(center, vec2(radius, radius)));
 }
 
 fn show_message(ui: &Ui, area: Rect, message: &str, color: Color32, card: bool) {
@@ -509,6 +568,28 @@ fn show_message(ui: &Ui, area: Rect, message: &str, color: Color32, card: bool) 
         painter.rect_filled(rect.expand2(vec2(12.0, 6.0)), 8.0, theme::PANEL);
     }
     painter.galley(rect.min, galley, color);
+}
+
+/// Ignores the repeated events of a key that is held down, which would
+/// otherwise rate one photo after the other.
+fn pressed_once(ctx: &egui::Context, wanted: Key) -> bool {
+    ctx.input_mut(|i| {
+        let mut pressed = false;
+        i.events.retain(|event| match event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } if *key == wanted && modifiers.is_none() => {
+                pressed |= !repeat;
+                false
+            }
+            _ => true,
+        });
+        pressed
+    })
 }
 
 fn is_typing(ctx: &egui::Context) -> bool {

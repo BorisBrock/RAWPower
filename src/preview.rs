@@ -1,4 +1,4 @@
-//! Makes thumbnails from the JPEG previews inside RAW files.
+//! Makes thumbnails and larger previews from the JPEGs inside RAW files.
 //!
 //! Only the preview itself is read, typically a few hundred kilobytes of a
 //! 50 MB file, which makes this very fast.
@@ -10,36 +10,73 @@ use std::{
 };
 
 use image::{
-    DynamicImage, ImageDecoder, RgbImage, codecs::jpeg::JpegDecoder, metadata::Orientation,
+    DynamicImage, ImageDecoder, RgbImage, RgbaImage, buffer::ConvertBuffer,
+    codecs::jpeg::JpegDecoder, metadata::Orientation,
 };
 use rawler::{decoders::RawDecodeParams, rawsource::RawSource};
 
-use crate::raw;
+use crate::{gpu::tone_curve, raw};
 
 /// Longest side of a thumbnail in pixels.
 pub const THUMBNAIL_SIZE: u32 = 320;
+/// Longest side of a large preview. Smaller ones would look blurred, and larger
+/// ones only cost time and memory, as the photo itself is loaded soon.
+const LARGE_MIN: u32 = 1600;
+const LARGE_MAX: u32 = 2560;
 /// Limits the work on broken files.
 const MAX_DIRECTORIES: usize = 32;
 const MAX_JPEG_BYTES: u64 = 64 << 20;
 
 pub fn thumbnail(path: &Path) -> Option<RgbImage> {
     std::panic::catch_unwind(|| {
-        embedded(path)
-            .or_else(|| from_rawler(path))
+        embedded(path, THUMBNAIL_SIZE)
+            .or_else(|| from_rawler(path, 0))
+            .map(|found| shrink(found.image, found.orientation, THUMBNAIL_SIZE))
             .or_else(|| developed(path))
     })
     .ok()
     .flatten()
 }
 
-fn shrink(image: DynamicImage, orientation: Orientation) -> RgbImage {
-    let mut small = image.thumbnail(THUMBNAIL_SIZE, THUMBNAIL_SIZE);
+/// An upright preview for the main view, and the size of the photo itself.
+pub fn large(path: &Path) -> Option<(RgbaImage, [u32; 2])> {
+    std::panic::catch_unwind(|| {
+        let found = embedded(path, LARGE_MIN).or_else(|| from_rawler(path, LARGE_MIN))?;
+        // Asking the decoder is slow, as it reads the whole file.
+        let slow = || raw::size(path).map(|(width, height)| [width as u32, height as u32]);
+        let mut size = found.photo_size.or_else(slow)?;
+        let image = shrink(found.image, found.orientation, LARGE_MAX).convert();
+        if (size[0] > size[1]) != (image.width() > image.height()) {
+            size.reverse();
+        }
+        // Some previews have black bars, or show only a part of the photo.
+        let aspect = |width: u32, height: u32| width as f32 / height as f32;
+        let ratio = aspect(image.width(), image.height()) / aspect(size[0], size[1]);
+        ((ratio - 1.0).abs() < 0.01).then_some((image, size))
+    })
+    .ok()
+    .flatten()
+}
+
+struct Embedded {
+    image: DynamicImage,
+    orientation: Orientation,
+    /// Size of the photo itself before rotation, if the file tells.
+    photo_size: Option<[u32; 2]>,
+}
+
+fn shrink(image: DynamicImage, orientation: Orientation, longest: u32) -> RgbImage {
+    let mut small = if image.width().max(image.height()) > longest {
+        image.thumbnail(longest, longest)
+    } else {
+        image
+    };
     small.apply_orientation(orientation);
     small.into_rgb8()
 }
 
 /// Fast path: finds the smallest sufficient preview and reads only that.
-fn embedded(path: &Path) -> Option<RgbImage> {
+fn embedded(path: &Path, min_size: u32) -> Option<Embedded> {
     let mut file = File::open(path).ok()?;
     let mut found = find_previews(&mut file).ok()?;
     found.jpegs.retain(|&(_, length)| length <= MAX_JPEG_BYTES);
@@ -54,7 +91,7 @@ fn embedded(path: &Path) -> Option<RgbImage> {
             continue;
         };
         let (width, height) = decoder.dimensions();
-        if width.max(height) < THUMBNAIL_SIZE {
+        if width.max(height) < min_size {
             continue;
         }
         let orientation = found
@@ -62,7 +99,15 @@ fn embedded(path: &Path) -> Option<RgbImage> {
             .or_else(|| decoder.orientation().ok())
             .unwrap_or(Orientation::NoTransforms);
         if let Ok(image) = DynamicImage::from_decoder(decoder) {
-            return Some(shrink(image, orientation));
+            // Anything smaller than its own preview makes no sense.
+            let photo_size = found
+                .photo_size
+                .filter(|size| size[0] >= width && size[1] >= height);
+            return Some(Embedded {
+                image,
+                orientation,
+                photo_size,
+            });
         }
     }
     None
@@ -71,6 +116,7 @@ fn embedded(path: &Path) -> Option<RgbImage> {
 #[derive(Default)]
 struct Previews {
     orientation: Option<Orientation>,
+    photo_size: Option<[u32; 2]>,
     /// Offset and length of each candidate.
     jpegs: Vec<(u64, u64)>,
 }
@@ -127,6 +173,7 @@ fn find_previews(file: &mut File) -> io::Result<Previews> {
         let (mut jpeg_offset, mut jpeg_length) = (None, None);
         let (mut strip_offset, mut strip_length) = (None, None);
         let mut compression = 0;
+        let (mut photo_width, mut photo_height) = (None, None);
         for entry in entries.chunks_exact(12) {
             let kind = u16_at(&entry[2..]);
             let count = u32_at(&entry[4..]);
@@ -146,7 +193,10 @@ fn find_previews(file: &mut File) -> io::Result<Previews> {
                 }
                 0x0201 => jpeg_offset = single,
                 0x0202 => jpeg_length = single,
-                // Sub-directories.
+                0xa002 => photo_width = Some(value),
+                0xa003 => photo_height = Some(value),
+                // Sub-directories; the first one is the EXIF data.
+                0x8769 => directories.push(raw_value.into()),
                 0x014a if count == 1 => directories.push(raw_value.into()),
                 0x014a => {
                     for i in 0..u64::from(count.min(8)) {
@@ -160,6 +210,9 @@ fn find_previews(file: &mut File) -> io::Result<Previews> {
             }
         }
         found.jpegs.extend(jpeg_offset.zip(jpeg_length));
+        if let Some((width, height)) = photo_width.zip(photo_height) {
+            found.photo_size = Some([width, height]);
+        }
         if matches!(compression, 6 | 7) {
             found.jpegs.extend(strip_offset.zip(strip_length));
         }
@@ -173,7 +226,7 @@ fn find_previews(file: &mut File) -> io::Result<Previews> {
 }
 
 /// Slower, but knows more formats, such as Canon CR3.
-fn from_rawler(path: &Path) -> Option<RgbImage> {
+fn from_rawler(path: &Path, min_size: u32) -> Option<Embedded> {
     let source = RawSource::new(path).ok()?;
     let decoder = rawler::get_decoder(&source).ok()?;
     let params = RawDecodeParams::default();
@@ -183,14 +236,19 @@ fn from_rawler(path: &Path) -> Option<RgbImage> {
         decoder.thumbnail_image(&source, &params),
     ]
     .into_iter()
-    .find_map(|image| image.ok().flatten())?;
+    .filter_map(|image| image.ok().flatten())
+    .find(|image| image.width().max(image.height()) >= min_size)?;
     let orientation = decoder
         .raw_metadata(&source, &params)
         .ok()
         .and_then(|metadata| metadata.exif.orientation)
         .and_then(|value| Orientation::from_exif(value as u8))
         .unwrap_or(Orientation::NoTransforms);
-    Some(shrink(image, orientation))
+    Some(Embedded {
+        image,
+        orientation,
+        photo_size: None,
+    })
 }
 
 /// Last resort for files without any preview.
@@ -202,10 +260,10 @@ fn developed(path: &Path) -> Option<RgbImage> {
         (photo.height / step) as u32,
         |x, y| {
             let pixel = photo.pixels[y as usize * step * photo.width + x as usize * step];
-            image::Rgb(pixel.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8))
+            image::Rgb(pixel.map(|v| (tone_curve(v).min(1.0).powf(1.0 / 2.2) * 255.0) as u8))
         },
     );
     let orientation = Orientation::from_exif(photo.orientation.to_u16() as u8)
         .unwrap_or(Orientation::NoTransforms);
-    Some(shrink(image.into(), orientation))
+    Some(shrink(image.into(), orientation, THUMBNAIL_SIZE))
 }

@@ -6,6 +6,7 @@ use eframe::{
     wgpu,
 };
 use half::f16;
+use image::RgbaImage;
 use rayon::prelude::*;
 
 use crate::{
@@ -15,6 +16,8 @@ use crate::{
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// The shader gets linear light from this one, too.
+const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for tool values in the shader.
 const MAX_TOOLS: usize = 16;
 const _: () = assert!(TOOLS.len() <= MAX_TOOLS);
@@ -22,6 +25,15 @@ const _: () = assert!(TOOLS.len() <= MAX_TOOLS);
 const PARAMS: usize = MAX_TOOLS + 16;
 /// Rows uploaded at once, to keep the temporary buffers small.
 const ROWS_PER_UPLOAD: usize = 512;
+
+/// The brightness on the screen for one in the photo, both linear, without any
+/// edits. The same as in the shader.
+pub fn tone_curve(value: f32) -> f32 {
+    const POWER: f32 = 1.55;
+    const MIDDLE: f32 = 0.1;
+    let value = value.max(0.0).powf(POWER);
+    (1.0 + MIDDLE) * value / (value + MIDDLE)
+}
 
 /// Creates GPU photos; can be used from any thread.
 #[derive(Clone)]
@@ -32,6 +44,7 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     develop: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
+    downsample_preview: wgpu::RenderPipeline,
 }
 
 impl Renderer {
@@ -102,6 +115,7 @@ impl Renderer {
             // format without one wherever it can.
             develop: pipeline("fs_develop", state.target_format),
             downsample: pipeline("fs_downsample", FORMAT),
+            downsample_preview: pipeline("fs_downsample", PREVIEW_FORMAT),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -144,25 +158,7 @@ impl Renderer {
             ));
         }
 
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        };
-        let levels = size.max_mips(wgpu::TextureDimension::D2);
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("photo"),
-            size,
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-
+        let texture = self.texture(width, height, FORMAT);
         for (i, rows) in photo
             .pixels
             .chunks(photo.width * ROWS_PER_UPLOAD)
@@ -176,53 +172,106 @@ impl Renderer {
                     [r[0], r[1], g[0], g[1], b[0], b[1], a[0], a[1]]
                 })
                 .collect();
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: (i * ROWS_PER_UPLOAD) as u32,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                bytes.as_flattened(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 8),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    height: (rows.len() / photo.width) as u32,
-                    ..size
-                },
-            );
-            self.queue.submit([]);
+            let first = (i * ROWS_PER_UPLOAD) as u32;
+            self.write_rows(&texture, first, bytes.as_flattened());
         }
+        let size = vec2(width as f32, height as f32);
+        Ok(self.finish(&texture, photo.orientation.to_flips(), size, false))
+    }
 
+    /// Prepares an upright preview, which is shown as if it had the `size` of
+    /// the photo.
+    pub fn upload_preview(&self, image: &RgbaImage, size: [u32; 2]) -> GpuPhoto {
+        let texture = self.texture(image.width(), image.height(), PREVIEW_FORMAT);
+        self.write_rows(&texture, 0, image.as_raw());
+        let size = vec2(size[0] as f32, size[1] as f32);
+        self.finish(&texture, (false, false, false), size, true)
+    }
+
+    fn texture(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("photo"),
+            size,
+            mip_level_count: size.max_mips(wgpu::TextureDimension::D2),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+    }
+
+    fn write_rows(&self, texture: &wgpu::Texture, first: u32, bytes: &[u8]) {
+        let pixel = if texture.format() == FORMAT { 8 } else { 4 };
+        let bytes_per_row = texture.width() * pixel;
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: first,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: texture.width(),
+                height: bytes.len() as u32 / bytes_per_row,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([]);
+    }
+
+    /// `size` is the one before rotation.
+    fn finish(
+        &self,
+        texture: &wgpu::Texture,
+        flips: (bool, bool, bool),
+        size: Vec2,
+        is_preview: bool,
+    ) -> GpuPhoto {
         let params = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("settings"),
             size: (PARAMS * 4) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.build_mipmaps(&texture, levels, &params);
+        self.build_mipmaps(texture, &params);
 
         let view = texture.create_view(&Default::default());
-        let (transpose, flip_x, flip_y) = photo.orientation.to_flips();
-        let size = vec2(width as f32, height as f32);
-        Ok(GpuPhoto {
+        let (transpose, flip_x, flip_y) = flips;
+        GpuPhoto {
             pipeline: self.develop.clone(),
             bind_group: self.bind_group(&view, &params),
             params,
             flips: [transpose, flip_x, flip_y],
+            is_preview,
             size: if transpose { size.yx() } else { size },
-        })
+        }
     }
 
     /// Smaller copies of the photo, so it stays smooth when scaled down.
-    fn build_mipmaps(&self, texture: &wgpu::Texture, levels: u32, params: &wgpu::Buffer) {
+    fn build_mipmaps(&self, texture: &wgpu::Texture, params: &wgpu::Buffer) {
+        let pipeline = if texture.format() == FORMAT {
+            &self.downsample
+        } else {
+            &self.downsample_preview
+        };
         let level_view = |level| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 base_mip_level: level,
@@ -231,7 +280,7 @@ impl Renderer {
             })
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for level in 1..levels {
+        for level in 1..texture.mip_level_count() {
             let source = self.bind_group(&level_view(level - 1), params);
             let target = level_view(level);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -243,7 +292,7 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.downsample);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &source, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -258,6 +307,8 @@ pub struct GpuPhoto {
     bind_group: wgpu::BindGroup,
     params: wgpu::Buffer,
     flips: [bool; 3],
+    /// The camera has already applied a tone curve.
+    is_preview: bool,
     size: Vec2,
 }
 
@@ -275,6 +326,7 @@ impl GpuPhoto {
         let mut params = [0.0; PARAMS];
         params[..TOOLS.len()].copy_from_slice(&shader_values(values));
         params[MAX_TOOLS..][..3].copy_from_slice(&self.flips.map(f32::from));
+        params[MAX_TOOLS + 3] = f32::from(self.is_preview);
         params[MAX_TOOLS + 4..][..6]
             .copy_from_slice(&[corner.x, corner.y, right.x, right.y, down.x, down.y]);
         let background = theme::CANVAS.to_array().map(|c| f32::from(c) / 255.0);

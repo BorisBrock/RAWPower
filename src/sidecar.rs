@@ -1,4 +1,4 @@
-//! Stores the edits of a photo in a small JSON file next to it.
+//! Stores the edits and the rating of a photo in a small JSON file next to it.
 //!
 //! `photo.ARW` gets `photo.ARW.rawpower.json`. The photo is never changed.
 
@@ -25,10 +25,20 @@ pub struct Edits {
     pub crop: Option<Crop>,
 }
 
+/// What the user thinks of a photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mark {
+    /// 0 without a rating.
+    pub stars: u8,
+    pub rejected: bool,
+}
+
+pub const MAX_STARS: u8 = 5;
+
 /// Increase when saved values change their meaning, and convert old ones.
 const VERSION: u64 = 1;
 
-fn sidecar(photo: &Path) -> PathBuf {
+pub fn sidecar(photo: &Path) -> PathBuf {
     let mut name = photo.as_os_str().to_owned();
     name.push(".rawpower.json");
     name.into()
@@ -78,6 +88,18 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
     })
 }
 
+/// Problems with the file are reported by `load`, once the photo is opened.
+pub fn load_mark(photo: &Path) -> Mark {
+    let Ok(Existing::Valid(content)) = read(&sidecar(photo)) else {
+        return Mark::default();
+    };
+    let stars = content.get("rating").and_then(Value::as_u64).unwrap_or(0);
+    Mark {
+        stars: stars.min(MAX_STARS.into()) as u8,
+        rejected: content.get("rejected").and_then(Value::as_bool) == Some(true),
+    }
+}
+
 /// Returns `None` if it makes no sense.
 fn parse_crop(value: &Value) -> Option<Crop> {
     let number = |name: &str| value.get(name)?.as_f64();
@@ -109,6 +131,43 @@ fn crop_to_json(crop: &Crop) -> Value {
 }
 
 fn save(photo: &Path, new: &Edits) -> Result<(), String> {
+    update(photo, |content| {
+        let mut edits = match content.remove("edits") {
+            Some(Value::Object(edits)) => edits,
+            _ => Map::new(),
+        };
+        for (tool, value) in TOOLS.iter().zip(&new.values) {
+            if *value == 0.0 {
+                edits.remove(&tool.key());
+            } else {
+                edits.insert(tool.key(), json!(value));
+            }
+        }
+        match &new.crop {
+            Some(crop) => edits.insert("crop".to_owned(), crop_to_json(crop)),
+            None => edits.remove("crop"),
+        };
+        if !edits.is_empty() {
+            content.insert("edits".to_owned(), Value::Object(edits));
+        }
+    })
+}
+
+fn save_mark(photo: &Path, mark: Mark) -> Result<(), String> {
+    update(photo, |content| {
+        match mark.stars {
+            0 => content.remove("rating"),
+            stars => content.insert("rating".to_owned(), json!(stars)),
+        };
+        match mark.rejected {
+            false => content.remove("rejected"),
+            true => content.insert("rejected".to_owned(), json!(true)),
+        };
+    })
+}
+
+/// Changes only a part of the file, and removes it if nothing is left.
+fn update(photo: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
     let file = sidecar(photo);
     let failed = |error: io::Error| format!("Could not save the edits: {error}");
 
@@ -125,30 +184,15 @@ fn save(photo: &Path, new: &Edits) -> Result<(), String> {
             Map::new()
         }
     };
-    let mut edits = match content.remove("edits") {
-        Some(Value::Object(edits)) => edits,
-        _ => Map::new(),
-    };
-    for (tool, value) in TOOLS.iter().zip(&new.values) {
-        if *value == 0.0 {
-            edits.remove(&tool.key());
-        } else {
-            edits.insert(tool.key(), json!(value));
-        }
-    }
-    match &new.crop {
-        Some(crop) => edits.insert("crop".to_owned(), crop_to_json(crop)),
-        None => edits.remove("crop"),
-    };
     content.remove("version");
-    if edits.is_empty() && content.is_empty() {
+    change(&mut content);
+    if content.is_empty() {
         return match fs::remove_file(&file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(error)),
             _ => Ok(()),
         };
     }
     content.insert("version".to_owned(), json!(VERSION));
-    content.insert("edits".to_owned(), Value::Object(edits));
     write(&file, &format!("{:#}\n", Value::Object(content))).map_err(failed)
 }
 
@@ -168,23 +212,31 @@ fn write(file: &Path, text: &str) -> io::Result<()> {
     result
 }
 
+enum Change {
+    Edits(Edits),
+    Mark(Mark),
+}
+
 type SaveResult = (PathBuf, Result<(), String>);
 
 /// Saves on a background thread, in order. Dropping it waits for the rest.
 pub struct Saver {
-    jobs: Option<mpsc::Sender<(PathBuf, Edits)>>,
+    jobs: Option<mpsc::Sender<(PathBuf, Change)>>,
     results: mpsc::Receiver<SaveResult>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Saver {
     pub fn new(ctx: &Context) -> Self {
-        let (jobs, receiver) = mpsc::channel::<(PathBuf, Edits)>();
+        let (jobs, receiver) = mpsc::channel::<(PathBuf, Change)>();
         let (sender, results) = mpsc::channel();
         let ctx = ctx.clone();
         let thread = thread::spawn(move || {
-            for (photo, edits) in receiver {
-                let result = save(&photo, &edits);
+            for (photo, change) in receiver {
+                let result = match change {
+                    Change::Edits(edits) => save(&photo, &edits),
+                    Change::Mark(mark) => save_mark(&photo, mark),
+                };
                 // Nobody listens any more while the app is closing.
                 let _ = sender.send((photo, result));
                 ctx.request_repaint();
@@ -198,9 +250,17 @@ impl Saver {
     }
 
     pub fn save(&self, photo: PathBuf, edits: Edits) {
+        self.send(photo, Change::Edits(edits));
+    }
+
+    pub fn save_mark(&self, photo: PathBuf, mark: Mark) {
+        self.send(photo, Change::Mark(mark));
+    }
+
+    fn send(&self, photo: PathBuf, change: Change) {
         if let Some(jobs) = &self.jobs {
             // Cannot fail: the thread runs until `jobs` is dropped.
-            let _ = jobs.send((photo, edits));
+            let _ = jobs.send((photo, change));
         }
     }
 
@@ -249,6 +309,38 @@ mod tests {
             save(photo, &Edits::default()).unwrap();
             assert_eq!(fs::read_dir(photo.parent().unwrap()).unwrap().count(), 0);
             assert_eq!(load(photo).unwrap(), Edits::default());
+        });
+    }
+
+    #[test]
+    fn rating_and_edits_do_not_overwrite_each_other() {
+        with_photo("mark", |photo| {
+            let mark = Mark {
+                stars: 3,
+                rejected: true,
+            };
+            save_mark(photo, mark).unwrap();
+            let text = fs::read_to_string(sidecar(photo)).unwrap();
+            let expected = json!({"version": 1, "rating": 3, "rejected": true});
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+            save(photo, &values(1.0, 0.0)).unwrap();
+            assert_eq!(load_mark(photo), mark);
+            save_mark(photo, Mark::default()).unwrap();
+            assert_eq!(load(photo).unwrap(), values(1.0, 0.0));
+            assert_eq!(load_mark(photo), Mark::default());
+            save_mark(photo, mark).unwrap();
+            save(photo, &Edits::default()).unwrap();
+            assert_eq!(load_mark(photo), mark);
+            save_mark(photo, Mark::default()).unwrap();
+            assert!(!sidecar(photo).exists());
+
+            fs::write(
+                sidecar(photo),
+                r#"{"version": 1, "rating": 99, "rejected": 1}"#,
+            )
+            .unwrap();
+            assert_eq!(load_mark(photo).stars, MAX_STARS);
+            assert!(!load_mark(photo).rejected);
         });
     }
 
