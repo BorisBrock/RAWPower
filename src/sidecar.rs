@@ -215,14 +215,43 @@ fn write(file: &Path, text: &str) -> io::Result<()> {
 enum Change {
     Edits(Edits),
     Mark(Mark),
+    Trash,
 }
 
-type SaveResult = (PathBuf, Result<(), String>);
+pub enum Done {
+    Saved(PathBuf, Result<(), String>),
+    Trashed(PathBuf, Result<(), String>),
+}
+
+/// Moves a photo and the file with its edits to the trash of the system.
+fn trash(photo: &Path) -> Result<(), String> {
+    let failed = |error: String| format!("Could not move it to the trash: {error}");
+    move_to_trash(photo).map_err(failed)?;
+    let file = sidecar(photo);
+    if file.exists() {
+        // Harmless, and the photo is gone already.
+        let _ = move_to_trash(&file);
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+fn move_to_trash(file: &Path) -> Result<(), String> {
+    trash::delete(file).map_err(|error| error.to_string())
+}
+
+/// Tests use a folder next to the file instead.
+#[cfg(test)]
+fn move_to_trash(file: &Path) -> Result<(), String> {
+    let folder = file.with_file_name("trash");
+    let target = folder.join(file.file_name().unwrap());
+    fs::rename(file, target).map_err(|error| error.to_string())
+}
 
 /// Saves on a background thread, in order. Dropping it waits for the rest.
 pub struct Saver {
     jobs: Option<mpsc::Sender<(PathBuf, Change)>>,
-    results: mpsc::Receiver<SaveResult>,
+    results: mpsc::Receiver<Done>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -233,12 +262,22 @@ impl Saver {
         let ctx = ctx.clone();
         let thread = thread::spawn(move || {
             for (photo, change) in receiver {
-                let result = match change {
-                    Change::Edits(edits) => save(&photo, &edits),
-                    Change::Mark(mark) => save_mark(&photo, mark),
+                let done = match change {
+                    Change::Edits(edits) => {
+                        let result = save(&photo, &edits);
+                        Done::Saved(photo, result)
+                    }
+                    Change::Mark(mark) => {
+                        let result = save_mark(&photo, mark);
+                        Done::Saved(photo, result)
+                    }
+                    Change::Trash => {
+                        let result = trash(&photo);
+                        Done::Trashed(photo, result)
+                    }
                 };
                 // Nobody listens any more while the app is closing.
-                let _ = sender.send((photo, result));
+                let _ = sender.send(done);
                 ctx.request_repaint();
             }
         });
@@ -257,6 +296,12 @@ impl Saver {
         self.send(photo, Change::Mark(mark));
     }
 
+    /// Everything passed on before is saved first, so that no file with edits
+    /// is left behind.
+    pub fn trash(&self, photo: PathBuf) {
+        self.send(photo, Change::Trash);
+    }
+
     fn send(&self, photo: PathBuf, change: Change) {
         if let Some(jobs) = &self.jobs {
             // Cannot fail: the thread runs until `jobs` is dropped.
@@ -264,7 +309,7 @@ impl Saver {
         }
     }
 
-    pub fn result(&self) -> Option<SaveResult> {
+    pub fn result(&self) -> Option<Done> {
         self.results.try_recv().ok()
     }
 }

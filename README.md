@@ -13,7 +13,7 @@ The project is at an early stage: there is no export yet.
   made from the previews inside the files, on several CPU cores, and cached.
 - **Rating:** go through a folder with the keyboard, give photos up to five
   stars or reject them, and filter the list. Rejected photos are only hidden,
-  never deleted.
+  until you move them to the trash with the filter menu.
 - **Main view:** zoom, pan, and compare with the original. Photos appear at
   once, thanks to the preview inside the file, and the next one is loaded in
   advance. The zoom stays when switching photos, to compare their sharpness.

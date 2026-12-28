@@ -16,7 +16,7 @@ mod tools;
 mod viewer;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
@@ -33,7 +33,7 @@ use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCrea
 use gpu::{GpuPhoto, Renderer};
 use library::Library;
 use loader::Loader;
-use sidecar::{Edits, Saver};
+use sidecar::{Done, Edits, Saver};
 use tools::{ToolsPanel, Values};
 use viewer::View;
 
@@ -87,6 +87,8 @@ struct App {
     /// The edits on the previous frame, and when they last changed.
     last_edits: Edits,
     last_change: f64,
+    /// Rejected photos, while asking whether to move them to the trash.
+    confirm_trash: Option<Vec<PathBuf>>,
     /// Why edits could not be loaded or saved.
     warning: Option<String>,
     /// Set while the folder dialog is open.
@@ -116,6 +118,7 @@ impl App {
             crop_tool: None,
             was_typing: false,
             last_change: 0.0,
+            confirm_trash: None,
             warning: None,
             dialog: None,
         }
@@ -183,6 +186,10 @@ impl App {
             .show(ctx, |ui| {
                 open |= self.library.ui(ui, can_open, &ctx.format_shortcut(&OPEN));
             });
+        if self.library.take_trash_request() {
+            self.confirm_trash = Some(self.library.rejected_paths());
+        }
+        self.show_trash_dialog(ctx);
         self.update_current(ctx);
         // While a folder is being read, the last photos are kept.
         if let Some(loader) = &mut self.loader
@@ -223,8 +230,70 @@ impl App {
         open && can_open
     }
 
+    fn show_trash_dialog(&mut self, ctx: &egui::Context) {
+        let Some(photos) = &self.confirm_trash else {
+            return;
+        };
+        let (mut confirmed, mut cancelled) = (false, false);
+        let modal = egui::Modal::new("trash".into()).show(ctx, |ui| {
+            ui.set_width(360.0);
+            let title = match photos.len() {
+                1 => "Move 1 rejected photo to the trash?".to_owned(),
+                count => format!("Move {count} rejected photos to the trash?"),
+            };
+            ui.label(RichText::new(title).size(16.0));
+            ui.add_space(4.0);
+            let text = "This includes their edits and ratings. JPEG files next to them stay. \
+                You can restore the photos from the trash of your system.";
+            ui.label(RichText::new(text).color(theme::TEXT_DIM));
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                confirmed = ui.button("Move to trash").clicked();
+                cancelled = ui.button("Cancel").clicked();
+            });
+        });
+        if confirmed {
+            self.trash_rejected();
+        } else if cancelled || modal.should_close() {
+            self.confirm_trash = None;
+        }
+    }
+
+    fn trash_rejected(&mut self) {
+        // Saving something later would create the files with the edits again.
+        self.finish_crop(Some(Action::Done));
+        self.save();
+        self.save_ratings();
+        for photo in self.confirm_trash.take().unwrap_or_default() {
+            self.saver.trash(photo);
+        }
+    }
+
+    fn remove_trashed(&mut self, ctx: &egui::Context, trashed: &HashSet<PathBuf>) {
+        if let Some(path) = self.current.clone()
+            && trashed.contains(&path)
+        {
+            // Nothing is left to save, or the file with the edits would return.
+            self.crop_tool = None;
+            self.edits.insert(path, self.current_edits());
+        }
+        self.library.remove(trashed);
+        self.update_current(ctx);
+        self.edits.retain(|path, _| !trashed.contains(path));
+        ctx.request_repaint();
+    }
+
+    fn save_ratings(&mut self) {
+        for (path, mark) in self.library.take_unsaved() {
+            self.saver.save_mark(path, mark);
+        }
+    }
+
     /// Returns true if the user wants to open a folder.
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
+        if self.confirm_trash.is_some() {
+            return false;
+        }
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
         if pressed(&FIT) {
             self.view.fit();
@@ -383,10 +452,23 @@ impl App {
 
     /// Saves shortly after the last change, not on every step of a drag.
     fn autosave(&mut self, ctx: &egui::Context) {
-        for (path, mark) in self.library.take_unsaved() {
-            self.saver.save_mark(path, mark);
+        self.save_ratings();
+        let mut trashed = HashSet::new();
+        let mut results = Vec::new();
+        while let Some(done) = self.saver.result() {
+            match done {
+                Done::Trashed(path, Ok(())) => {
+                    trashed.insert(path);
+                }
+                Done::Saved(path, result) | Done::Trashed(path, result) => {
+                    results.push((path, result));
+                }
+            }
         }
-        while let Some((path, result)) = self.saver.result() {
+        if !trashed.is_empty() {
+            self.remove_trashed(ctx, &trashed);
+        }
+        for (path, result) in results {
             if self.current.as_ref() == Some(&path) {
                 self.warning = result.err();
             } else if let Err(error) = result {

@@ -657,6 +657,89 @@ fn filter_and_context_menu() {
     assert_eq!(h.state().library.shown_count(), 4);
 }
 
+#[test]
+fn rejected_photos_are_moved_to_the_trash() {
+    let folder = rating_folder("trash");
+    // Stands in for the trash of the system.
+    let trash = folder.0.join("trash");
+    fs::create_dir(&trash).unwrap();
+    fs::write(folder.0.join("b.JPG"), "").unwrap();
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    let choose = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    let names = |folder: &PathBuf| {
+        let files = fs::read_dir(folder).unwrap().flatten();
+        let mut names: Vec<_> = files.map(|file| crate::file_name(&file.path())).collect();
+        names.sort();
+        names
+    };
+
+    press(&mut h, Key::Num4);
+    press(&mut h, Key::X);
+    choose(&mut h, "d.ARW");
+    press(&mut h, Key::X);
+    choose(&mut h, "Filter");
+    choose(&mut h, "Show rejected (2)");
+    press(&mut h, Key::Escape);
+    // The open photo is among them, and has edits that are not saved yet.
+    choose(&mut h, "b.ARW");
+    h.state_mut().values[0] = 1.0;
+
+    choose(&mut h, "Filter");
+    choose(&mut h, "Move rejected to trash…");
+    // Nothing happens without a confirmation, and keys do nothing meanwhile.
+    press(&mut h, Key::Num1);
+    assert_eq!(crate::sidecar::load_mark(&folder.0.join("b.ARW")).stars, 0);
+    choose(&mut h, "Cancel");
+    assert_eq!(names(&trash).len(), 0);
+    assert_eq!(h.state().library.photo_count(), 4);
+
+    choose(&mut h, "Filter");
+    choose(&mut h, "Move rejected to trash…");
+    choose(&mut h, "Move to trash");
+    wait_until(&mut h, |app| app.library.photo_count() == 2);
+    assert_eq!(current(&h), "c.ARW");
+    assert_eq!(h.state().values, Values::default());
+    // Undo skips what is gone, and finds the right photo.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(current(&h), "a.ARW");
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+    assert_eq!(names(&folder.0), ["a.ARW", "b.JPG", "c.ARW", "trash"]);
+    let moved = [
+        "b.ARW",
+        "b.ARW.rawpower.json",
+        "d.ARW",
+        "d.ARW.rawpower.json",
+    ];
+    assert_eq!(names(&trash), moved);
+    assert_eq!(
+        crate::sidecar::load(&trash.join("b.ARW")).unwrap().values[0],
+        1.0
+    );
+}
+
+#[test]
+fn photos_that_cannot_be_trashed_stay() {
+    // Without the folder that stands in for the trash.
+    let folder = rating_folder("no-trash");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    press(&mut h, Key::X);
+    h.get_by_label("Filter").click();
+    h.run_steps(3);
+    h.get_by_label("Move rejected to trash…").click();
+    h.run_steps(3);
+    h.get_by_label("Move to trash").click();
+    wait_until(&mut h, |app| app.warning.is_some());
+    assert_eq!(h.state().library.photo_count(), 4);
+    assert!(folder.0.join("a.ARW").exists());
+}
+
 /// A photo with a differently coloured quarter in each corner:
 /// red, green / blue, 18 % grey.
 fn test_photo(orientation: Orientation) -> Photo {

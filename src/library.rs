@@ -89,6 +89,8 @@ pub struct Library {
     undo: Vec<(usize, Mark)>,
     /// Ratings changed since the start. Files may not be up to date yet.
     changed: HashMap<PathBuf, Mark>,
+    /// Set when the user wants to move the rejected photos to the trash.
+    trash_requested: bool,
     /// Changed ratings that were not passed on for saving yet.
     unsaved: Vec<(PathBuf, Mark)>,
     cells: Vec<Cell>,
@@ -116,6 +118,7 @@ impl Library {
             advance: true,
             undo: Vec::new(),
             changed: HashMap::new(),
+            trash_requested: false,
             unsaved: Vec::new(),
             cells: Vec::new(),
             kept: Vec::new(),
@@ -324,6 +327,53 @@ impl Library {
         std::mem::take(&mut self.unsaved)
     }
 
+    /// Whether the user just chose to move the rejected photos to the trash.
+    pub fn take_trash_request(&mut self) -> bool {
+        std::mem::take(&mut self.trash_requested)
+    }
+
+    /// All rejected photos, including hidden ones.
+    pub fn rejected_paths(&self) -> Vec<PathBuf> {
+        let photos = self.photos.iter().zip(&self.marks);
+        photos
+            .filter(|(_, mark)| mark.rejected)
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// Takes photos off the list that are not in the folder any more.
+    pub fn remove(&mut self, gone: &HashSet<PathBuf>) {
+        let old = std::mem::take(&mut self.photos);
+        let left: Vec<usize> = (0..old.len())
+            .filter(|index| !gone.contains(&old[*index]))
+            .collect();
+        if left.len() == old.len() {
+            self.photos = old;
+            return;
+        }
+        let new_index = |index: usize| left.binary_search(&index).ok();
+        self.photos = Arc::new(left.iter().map(|index| old[*index].clone()).collect());
+        self.marks = left.iter().map(|index| self.marks[*index]).collect();
+        self.cells = left
+            .iter()
+            .map(|index| std::mem::replace(&mut self.cells[*index], Cell::Empty))
+            .collect();
+        self.kept = self.kept.iter().copied().filter_map(new_index).collect();
+        self.undo = std::mem::take(&mut self.undo)
+            .into_iter()
+            .filter_map(|(index, mark)| Some((new_index(index)?, mark)))
+            .collect();
+        // Without the selected photo, this is the one after it.
+        self.selected = self
+            .selected
+            .map(|selected| left.partition_point(|index| *index < selected));
+        self.changed.retain(|path, _| !gone.contains(path));
+        self.folder_id += 1;
+        self.thumbnails.open(self.folder_id, self.photos.clone());
+        self.apply_filter();
+        self.scroll_to_selected = true;
+    }
+
     /// If this hides the selected photo, the one after it is selected.
     fn apply_filter(&mut self) {
         self.shown = (0..self.photos.len())
@@ -431,6 +481,11 @@ impl Library {
                 ui.separator();
                 let rejected = self.marks.iter().filter(|mark| mark.rejected).count();
                 ui.checkbox(&mut filter.rejected, format!("Show rejected ({rejected})"));
+                let button = Button::new("Move rejected to trash…");
+                if ui.add_enabled(rejected > 0, button).clicked() {
+                    self.trash_requested = true;
+                    ui.close();
+                }
                 ui.separator();
                 ui.checkbox(&mut self.advance, "Next photo after rating")
                     .on_hover_text("When rating or rejecting photos with the keyboard");
