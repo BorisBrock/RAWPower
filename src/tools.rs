@@ -20,8 +20,10 @@ use crate::{
     crop::Crop,
     histogram::{self, Bins},
     info::{Info, Row},
+    navigator::{self, Picture},
     slider::SettingSlider,
     theme,
+    viewer::View,
 };
 
 const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
@@ -383,6 +385,10 @@ pub struct PanelPhoto<'a> {
     /// `None` until it is loaded.
     pub info: Option<&'a Info>,
     pub histogram: Option<&'a Bins>,
+    pub picture: Picture<'a>,
+    pub view: &'a mut View,
+    /// Whether the navigator shows the photo without edits.
+    pub compare: bool,
     /// Whether there is a photo at all.
     pub is_open: bool,
 }
@@ -402,6 +408,7 @@ struct PanelLayout {
     open: BTreeMap<String, bool>,
     favorites: BTreeSet<String>,
     histogram: bool,
+    navigator: bool,
 }
 
 impl Default for PanelLayout {
@@ -410,6 +417,7 @@ impl Default for PanelLayout {
             open: BTreeMap::new(),
             favorites: BTreeSet::new(),
             histogram: true,
+            navigator: true,
         }
     }
 }
@@ -430,6 +438,7 @@ impl PanelLayout {
                 .filter_map(|name| Some(name.as_str()?.to_owned()))
                 .collect(),
             histogram: json.get("histogram").and_then(Value::as_bool) != Some(false),
+            navigator: json.get("navigator").and_then(Value::as_bool) != Some(false),
         }
     }
 
@@ -438,6 +447,7 @@ impl PanelLayout {
             "open": self.open,
             "favorites": self.favorites,
             "histogram": self.histogram,
+            "navigator": self.navigator,
         })
     }
 
@@ -497,7 +507,23 @@ impl ToolsPanel {
     fn contents(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> bool {
         ui.spacing_mut().item_spacing.y = 10.0;
         self.search_field(ui);
-        self.histogram(ui, photo.histogram);
+        section(ui, "Histogram", "", &mut self.layout.histogram, |ui| {
+            histogram::show(ui, photo.histogram);
+        });
+        let zoom = match &photo.picture {
+            Picture::Photo(_) if photo.view.is_fit() => "Fit".to_owned(),
+            Picture::Photo(_) => format!("{:.0}%", photo.view.zoom() * 100.0),
+            _ => String::new(),
+        };
+        section(ui, "Navigator", &zoom, &mut self.layout.navigator, |ui| {
+            let original = Values::default();
+            let values = if photo.compare {
+                &original
+            } else {
+                &*photo.values
+            };
+            navigator::show(ui, photo.view, &photo.picture, *photo.crop, values);
+        });
         let searching = !self.search.trim().is_empty();
         if !searching {
             self.tabs(ui, photo);
@@ -543,22 +569,6 @@ impl ToolsPanel {
             }
         });
         crop
-    }
-
-    fn histogram(&mut self, ui: &mut Ui, bins: Option<&Bins>) {
-        card(ui, |ui| {
-            let (rect, response) = header(ui, "Histogram", Some(self.layout.histogram));
-            let font = FontId::proportional(14.0);
-            let left = rect.left_center() + vec2(18.0, 0.0);
-            ui.painter()
-                .text(left, Align2::LEFT_CENTER, "Histogram", font, theme::TEXT);
-            if response.clicked() {
-                self.layout.histogram = !self.layout.histogram;
-            }
-            if self.layout.histogram {
-                histogram::show(ui, bins);
-            }
-        });
     }
 
     /// The tabs share the whole width of the panel.
@@ -778,6 +788,26 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) {
             ui.set_min_width(ui.available_width());
             add(ui);
         });
+}
+
+/// A card above the tabs, which can be collapsed. `note` is at the right.
+fn section(ui: &mut Ui, name: &str, note: &str, open: &mut bool, add: impl FnOnce(&mut Ui)) {
+    card(ui, |ui| {
+        let (rect, response) = header(ui, name, Some(*open));
+        let left = rect.left_center() + vec2(18.0, 0.0);
+        let font = FontId::proportional(14.0);
+        ui.painter()
+            .text(left, Align2::LEFT_CENTER, name, font, theme::TEXT);
+        let (right, font) = (rect.right_center(), FontId::proportional(12.0));
+        ui.painter()
+            .text(right, Align2::RIGHT_CENTER, note, font, theme::TEXT_DIM);
+        if response.clicked() {
+            *open = !*open;
+        }
+        if *open {
+            add(ui);
+        }
+    });
 }
 
 /// A row that expands or collapses what is below it. `open` is `None` if it

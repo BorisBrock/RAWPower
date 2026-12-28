@@ -342,14 +342,24 @@ impl Renderer {
             mapped_at_creation: false,
         });
         self.build_mipmaps(texture, &params);
+        let small_params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("navigator settings"),
+            size: params.size(),
+            usage: params.usage(),
+            mapped_at_creation: false,
+        });
 
         let view = texture.create_view(&Default::default());
+        let target = |params: wgpu::Buffer| Target {
+            bind_group: self.bind_group(&view, &params),
+            params,
+        };
         let (transpose, flip_x, flip_y) = flips;
         GpuPhoto {
             pipeline: self.develop.clone(),
-            bind_group: self.bind_group(&view, &params),
+            main: target(params),
+            small: target(small_params),
             view,
-            params,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             flips: [transpose, flip_x, flip_y],
             curve,
@@ -405,13 +415,21 @@ impl Readback {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// One place on the screen that shows a photo. Each has its own settings, as
+/// those of all places are written before anything is drawn.
+#[derive(Clone)]
+struct Target {
+    bind_group: wgpu::BindGroup,
+    params: wgpu::Buffer,
+}
+
 /// A photo in GPU memory.
 #[derive(Clone)]
 pub struct GpuPhoto {
     pipeline: wgpu::RenderPipeline,
-    bind_group: wgpu::BindGroup,
+    main: Target,
+    small: Target,
     view: wgpu::TextureView,
-    params: wgpu::Buffer,
     id: u64,
     flips: [bool; 3],
     curve: ToneCurve,
@@ -433,9 +451,32 @@ impl GpuPhoto {
 
     /// Draws a part of the photo into `rect`. `corners` are the places in the
     /// photo, from 0 to 1, of its top left, top right and bottom left corner.
-    /// `frame` is where the whole cropped photo is on the screen.
+    /// `frame` is where the whole cropped photo is on the screen. Only once per
+    /// frame, like `paint_small`.
     pub fn paint(
         &self,
+        rect: Rect,
+        corners: [Vec2; 3],
+        frame: Rect,
+        values: &Values,
+    ) -> PaintCallback {
+        self.paint_to(&self.main, rect, corners, frame, values)
+    }
+
+    /// The same for the navigator, which is visible together with the main view.
+    pub fn paint_small(
+        &self,
+        rect: Rect,
+        corners: [Vec2; 3],
+        frame: Rect,
+        values: &Values,
+    ) -> PaintCallback {
+        self.paint_to(&self.small, rect, corners, frame, values)
+    }
+
+    fn paint_to(
+        &self,
+        target: &Target,
         rect: Rect,
         corners: [Vec2; 3],
         frame: Rect,
@@ -446,8 +487,12 @@ impl GpuPhoto {
             rect.size() / frame.size(),
         );
         let params = self.params(corners, in_frame, values);
-        let photo = self.clone();
-        Callback::new_paint_callback(rect, PaintPhoto { photo, params })
+        let paint = PaintPhoto {
+            pipeline: self.pipeline.clone(),
+            target: target.clone(),
+            params,
+        };
+        Callback::new_paint_callback(rect, paint)
     }
 
     /// `in_frame` is the painted part of the cropped photo, which is 0 to 1.
@@ -470,7 +515,8 @@ impl GpuPhoto {
 }
 
 struct PaintPhoto {
-    photo: GpuPhoto,
+    pipeline: wgpu::RenderPipeline,
+    target: Target,
     params: [f32; PARAMS],
 }
 
@@ -484,7 +530,7 @@ impl CallbackTrait for PaintPhoto {
         _resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let bytes = self.params.map(f32::to_ne_bytes);
-        queue.write_buffer(&self.photo.params, 0, bytes.as_flattened());
+        queue.write_buffer(&self.target.params, 0, bytes.as_flattened());
         Vec::new()
     }
 
@@ -494,8 +540,8 @@ impl CallbackTrait for PaintPhoto {
         pass: &mut wgpu::RenderPass<'static>,
         _resources: &CallbackResources,
     ) {
-        pass.set_pipeline(&self.photo.pipeline);
-        pass.set_bind_group(0, &self.photo.bind_group, &[]);
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.target.bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

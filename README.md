@@ -30,6 +30,8 @@ The project is at an early stage: there is no export yet.
   settings of your system.
 - **Copy edits:** use the edits of one photo for others, with the toolbar, the
   keyboard or a right-click in the list. The crop is not copied.
+- **Navigator:** shows the whole photo and which part of it is visible. Drag the
+  frame to move the main view, or click a place to go there.
 - **Histogram and info:** camera, lens, exposure, file and location of a photo.
 - **Crop:** a frame with free or fixed aspect ratios, and straightening by
   slider, by turning the photo, or by drawing a line along the horizon.
@@ -62,6 +64,8 @@ So far, the app has only been tested on Linux.
 | Pan | Drag, or two fingers on a touchpad |
 | Switch between fit and 100% | Double-click |
 | Fit / 100% | Ctrl+0 / Ctrl+1 |
+| Pan with the navigator | Drag the frame, or click a place |
+| Zoom with the navigator | Its slider, mouse wheel, or double-click |
 | Compare with the original | B |
 | Crop | R, then Enter to finish or Esc to cancel |
 | Rotate while cropping | Drag outside of the frame |

@@ -202,6 +202,9 @@ fn each_slider_changes_only_its_own_value() {
     for (i, setting) in SETTINGS.iter().enumerate() {
         let name = setting.name;
         let mut h = app(0.0);
+        // High enough to reach all sliders without scrolling.
+        h.set_size(vec2(SIZE.x, 1100.0));
+        h.run();
         let tab = match i {
             5..=8 => "Color",
             11 => "Detail",
@@ -1557,6 +1560,95 @@ fn wheel_zooms_and_dragging_pans() {
     assert!(h.state().view.is_fit());
 }
 
+#[test]
+#[ignore]
+fn navigator_moves_and_zooms_the_view() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let area = h.get_by_label("Visible part of the photo").rect();
+    // The photo is 3:2, and as high as the navigator.
+    let image = Rect::from_center_size(area.center(), vec2(1.5, 1.0) * area.height());
+    let at = |x, y| image.lerp_inside(vec2(x, y));
+    let color = |h: &mut Harness<'_, App>, pos: Pos2| {
+        let image = h.render().unwrap();
+        image.get_pixel(pos.x as u32, pos.y as u32).0
+    };
+    // The whole photo is visible, so there is nothing to move.
+    drag(&mut h, at(0.5, 0.5), at(0.2, 0.2), Modifiers::NONE);
+    assert!(h.state().view.is_fit());
+    assert!(color(&mut h, at(0.25, 0.25))[0] > 150);
+
+    h.state_mut().view.set_zoom(4.0);
+    h.run();
+    // The main view and the navigator do not disturb each other.
+    let [r, g, b, _] = color(&mut h, at(0.03, 0.03));
+    assert!(r > 50 && r < 150 && g < 50 && b < 50, "shaded: {r} {g} {b}");
+    // Click a place: green.
+    click(&mut h, at(0.75, 0.25));
+    h.run();
+    let center = |h: &Harness<'_, App>| h.state().view.visible().center().to_vec2();
+    assert!((center(&h) - vec2(0.75, 0.25)).length() < 0.02);
+    let [r, g, _] = pixel(&mut h, 0.5, 0.5);
+    assert!(g > 150 && r < 50, "{r} {g}");
+    // Drag the frame by a corner of it: it does not jump to the pointer.
+    let grab = at(0.75, 0.25) + vec2(8.0, 5.0);
+    drag(
+        &mut h,
+        grab,
+        grab + at(0.25, 0.75).to_vec2() - at(0.75, 0.25).to_vec2(),
+        Modifiers::NONE,
+    );
+    assert!((center(&h) - vec2(0.25, 0.75)).length() < 0.02);
+    assert!(pixel(&mut h, 0.5, 0.5)[2] > 150);
+    // Far outside, it stops at the edges.
+    drag(&mut h, at(0.25, 0.75), at(3.0, 3.0), Modifiers::NONE);
+    let max = h.state().view.visible().max;
+    assert!((max - pos2(1.0, 1.0)).length() < 1e-3);
+
+    // Double-click for the whole photo, and for 100% at a place.
+    click(&mut h, at(0.9, 0.9));
+    click(&mut h, at(0.9, 0.9));
+    h.run_steps(30);
+    assert!(h.state().view.is_fit());
+    // The wheel zooms towards the pointer.
+    h.hover_at(at(0.25, 0.25));
+    h.step();
+    for _ in 0..12 {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run();
+    let visible = h.state().view.visible();
+    assert!(!h.state().view.shows_all() && visible.contains(pos2(0.25, 0.25)));
+    assert!(pixel(&mut h, 0.5, 0.5)[0] > 150);
+
+    // The slider goes from the whole photo to 800%, and frees the arrow keys.
+    let zoom = track(&h, "Zoom");
+    click(&mut h, zoom.right_center() - vec2(2.0, 0.0));
+    h.run();
+    assert_eq!(h.state().view.zoom(), 8.0);
+    assert!(h.ctx.memory(|m| m.focused()).is_none());
+}
+
+/// Needs no GPU, unlike the picture.
+#[test]
+fn navigator_can_be_collapsed() {
+    let folder = Folder::new("navigator");
+    let file = folder.0.join("tools.json");
+    let mut h = app(0.0);
+    h.state_mut().tools = ToolsPanel::load(file.clone());
+    h.run();
+    assert!(has_slider(&h, "Zoom"));
+    h.get_by_label("Navigator").click();
+    h.run();
+    assert!(!has_slider(&h, "Zoom"));
+    h.state_mut().tools = ToolsPanel::load(file);
+    h.run();
+    assert!(!has_slider(&h, "Zoom"));
+}
+
 /// The frame on the screen. The crop tool must be active.
 fn frame(h: &Harness<'_, App>) -> Rect {
     let area = canvas_while_cropping(h);
@@ -1967,6 +2059,10 @@ fn screenshot() {
     h.state_mut().values[..8].copy_from_slice(&[0.4, 0.0, 25.0, -30.0, 40.0, 0.0, 0.0, 20.0]);
     h.run_steps(30);
     h.render().unwrap().save("target/app.png").unwrap();
+    h.state_mut().view.set_zoom(1.0);
+    h.run_steps(30);
+    h.render().unwrap().save("target/zoomed.png").unwrap();
+    h.state_mut().view.fit();
     for (tab, name) in [
         (Tab::Favorites, "favorites"),
         (Tab::Color, "color"),

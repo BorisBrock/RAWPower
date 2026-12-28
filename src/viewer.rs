@@ -1,5 +1,7 @@
 //! The main view: zooming and panning.
 
+use std::ops::RangeInclusive;
+
 use eframe::egui::{Event, MouseWheelUnit, Pos2, Rect, Response, Ui, Vec2, pos2, vec2};
 
 /// Zoom levels for the buttons, in screen pixels per photo pixel.
@@ -16,6 +18,9 @@ pub struct View {
     center: Vec2,
     /// Updated on every frame.
     fit_zoom: f32,
+    /// How much of the photo there is room for at a zoom of 100%, as a part of
+    /// its size. Updated on every frame.
+    room: Vec2,
 }
 
 impl Default for View {
@@ -24,6 +29,7 @@ impl Default for View {
             zoom: None,
             center: vec2(0.5, 0.5),
             fit_zoom: 1.0,
+            room: vec2(1.0, 1.0),
         }
     }
 }
@@ -40,13 +46,68 @@ impl View {
     pub fn fit(&mut self) {
         *self = Self {
             fit_zoom: self.fit_zoom,
+            room: self.room,
             ..Default::default()
         };
     }
 
     pub fn set_zoom(&mut self, zoom: f32) {
-        let min = self.fit_zoom.min(1.0);
-        self.zoom = Some(zoom.clamp(min, MAX_ZOOM));
+        let range = self.zoom_range();
+        self.zoom = Some(zoom.clamp(*range.start(), *range.end()));
+    }
+
+    pub fn zoom_range(&self) -> RangeInclusive<f32> {
+        self.fit_zoom.min(1.0)..=MAX_ZOOM
+    }
+
+    /// Fits the photo to the window if it was zoomed out that far.
+    pub fn snap_to_fit(&mut self) {
+        // Small photos may be shown at 100%, although there is more room.
+        if self.fit_zoom <= 1.0 && self.zoom() <= self.fit_zoom * 1.001 {
+            self.fit();
+        }
+    }
+
+    /// The visible part of the photo, from 0 to 1.
+    pub fn visible(&self) -> Rect {
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        Rect::from_center_size(self.center.to_pos2(), self.room / self.zoom()).intersect(whole)
+    }
+
+    pub fn shows_all(&self) -> bool {
+        (self.room / self.zoom()).min_elem() >= 0.999
+    }
+
+    /// Shows this place of the photo, from 0 to 1, in the middle if possible.
+    pub fn move_to(&mut self, center: Vec2) {
+        self.center = center;
+        self.keep_in_view();
+    }
+
+    /// Moves the photo by a distance in points; `size` is its size in pixels.
+    pub fn pan(&mut self, distance: Vec2, size: Vec2, pixels_per_point: f32) {
+        self.move_to(self.center - distance * pixels_per_point / (size * self.zoom()));
+    }
+
+    /// Changes the zoom, keeping this place of the photo where it is.
+    pub fn zoom_around(&mut self, place: Vec2, zoom: f32) {
+        let before = self.zoom();
+        self.set_zoom(zoom);
+        self.center = place - (place - self.center) * before / self.zoom();
+        self.keep_in_view();
+        self.snap_to_fit();
+    }
+
+    /// Leaves no gap at an edge while another is cut off.
+    fn keep_in_view(&mut self) {
+        for axis in 0..2 {
+            let half = self.room[axis] / self.zoom() / 2.0;
+            self.center[axis] = if half >= 0.5 {
+                0.5
+            } else {
+                self.center[axis].clamp(half, 1.0 - half)
+            };
+        }
     }
 
     pub fn zoom_in(&mut self) {
@@ -83,28 +144,12 @@ impl View {
         let ppp = ui.pixels_per_point();
         let space = (area.size() - Vec2::splat(2.0 * MARGIN)).max(Vec2::splat(1.0)) * ppp;
         self.fit_zoom = (space.x / size.x).min(space.y / size.y);
+        self.room = area.size() * ppp / size;
 
         let mut pan = response.drag_delta();
         if let Some(pointer) = response.hover_pos() {
-            // Wheel and pinch zoom; two fingers on a touchpad pan.
-            let (mut factor, events) = ui.input(|i| (i.zoom_delta(), i.events.clone()));
-            for event in events {
-                if let Event::MouseWheel {
-                    unit,
-                    delta,
-                    modifiers,
-                } = event
-                    // Already part of `zoom_delta`.
-                    && !modifiers.command
-                {
-                    match unit {
-                        MouseWheelUnit::Point => pan += delta,
-                        MouseWheelUnit::Line | MouseWheelUnit::Page => {
-                            factor *= 1.2_f32.powf(delta.y);
-                        }
-                    }
-                }
-            }
+            let (factor, scrolled) = scroll_input(ui);
+            pan += scrolled;
             if factor != 1.0 {
                 self.zoom_at(pointer, self.zoom() * factor, area, size, ppp);
                 if self.zoom() <= self.fit_zoom {
@@ -120,19 +165,35 @@ impl View {
             }
         }
 
-        // Keep the photo in view: no gap at an edge while another is cut off.
-        let shown = size * self.zoom() / ppp;
-        self.center -= pan / shown;
-        for axis in 0..2 {
-            let half = area.size()[axis] / shown[axis] / 2.0;
-            self.center[axis] = if half >= 0.5 {
-                0.5
-            } else {
-                self.center[axis].clamp(half, 1.0 - half)
-            };
-        }
+        self.pan(pan, size, ppp);
         self.photo_rect(area, size, ppp)
     }
+}
+
+/// How much to zoom, and how far to move the photo in points: wheel and pinch
+/// zoom; two fingers on a touchpad pan.
+pub fn scroll_input(ui: &Ui) -> (f32, Vec2) {
+    ui.input(|i| {
+        let (mut factor, mut pan) = (i.zoom_delta(), Vec2::ZERO);
+        for event in &i.events {
+            if let Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+            } = event
+                // Already part of `zoom_delta`.
+                && !modifiers.command
+            {
+                match unit {
+                    MouseWheelUnit::Point => pan += *delta,
+                    MouseWheelUnit::Line | MouseWheelUnit::Page => {
+                        factor *= 1.2_f32.powf(delta.y);
+                    }
+                }
+            }
+        }
+        (factor, pan)
+    })
 }
 
 /// The part of `rect` inside `area`, and which part of the photo that is.
@@ -188,6 +249,31 @@ mod tests {
         assert_eq!(view.zoom(), 0.25);
         view.zoom_out();
         assert!(view.is_fit());
+    }
+
+    #[test]
+    fn navigating_stays_inside_the_photo() {
+        // A quarter of the width and half of the height are visible at 100%.
+        let mut view = View {
+            fit_zoom: 0.25,
+            room: vec2(0.25, 0.5),
+            ..Default::default()
+        };
+        assert!(view.shows_all());
+        view.set_zoom(1.0);
+        assert!(!view.shows_all());
+        view.move_to(vec2(0.0, 0.6));
+        let expected = Rect::from_min_max(pos2(0.0, 0.35), pos2(0.25, 0.85));
+        assert!((view.visible().min - expected.min).length() < 1e-5);
+        assert!((view.visible().max - expected.max).length() < 1e-5);
+        // The place keeps its position within the visible part.
+        let place = vec2(0.2, 0.7);
+        let position = |view: &View| (place.to_pos2() - view.visible().min) / view.visible().size();
+        let before = position(&view);
+        view.zoom_around(place, 2.0);
+        assert!((position(&view) - before).length() < 1e-4);
+        view.zoom_around(place, 0.1);
+        assert!(view.is_fit() && view.shows_all());
     }
 
     #[test]

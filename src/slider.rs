@@ -29,6 +29,8 @@ pub struct SettingSlider<'a> {
     unit: &'a str,
     range: RangeInclusive<f64>,
     default: f64,
+    /// Where the coloured part of the track starts.
+    origin: f64,
     step: f64,
     decimals: usize,
 }
@@ -44,6 +46,7 @@ impl<'a> SettingSlider<'a> {
             label,
             unit: "",
             default: 0.0_f64.clamp(*range.start(), *range.end()),
+            origin: 0.0_f64.clamp(*range.start(), *range.end()),
             range,
             step: 1.0,
             decimals: 0,
@@ -66,6 +69,13 @@ impl<'a> SettingSlider<'a> {
     pub fn decimals(mut self, decimals: usize) -> Self {
         self.decimals = decimals;
         self
+    }
+
+    /// Shows only the track, without the label and number, filled from the left.
+    pub fn track_only(mut self, ui: &mut Ui) -> Response {
+        self.origin = *self.range.start();
+        let (id, rect) = ui.allocate_space(vec2(ui.available_width(), TRACK_HEIGHT));
+        self.track(ui, rect, id)
     }
 
     fn set(&mut self, value: f64) {
@@ -299,12 +309,13 @@ impl<'a> SettingSlider<'a> {
         let glow = ui.ctx().animate_bool(id.with("glow"), hot);
 
         let y = rect.center().y;
-        let (thumb_x, origin_x) = (x_of(shown), x_of(self.fraction(self.default)));
+        let (thumb_x, origin_x) = (x_of(shown), x_of(self.fraction(self.origin)));
+        let default_x = x_of(self.fraction(self.default));
         let bar =
             |a: f32, b: f32| Rect::from_min_max(pos2(a.min(b), y - 1.5), pos2(a.max(b), y + 1.5));
         let painter = ui.painter();
         painter.rect_filled(bar(x_of(0.0), x_of(1.0)), 1.5, theme::TRACK);
-        let tick = Rect::from_center_size(pos2(origin_x, y), vec2(2.0, 9.0));
+        let tick = Rect::from_center_size(pos2(default_x, y), vec2(2.0, 9.0));
         painter.rect_filled(tick, 1.0, theme::TRACK);
         painter.rect_filled(bar(origin_x, thumb_x), 1.5, theme::ACCENT);
 

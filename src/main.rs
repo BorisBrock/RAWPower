@@ -7,6 +7,7 @@ mod info;
 mod jpeg;
 mod library;
 mod loader;
+mod navigator;
 mod preview;
 mod profile;
 mod raw;
@@ -40,6 +41,7 @@ use histogram::Histogram;
 use info::InfoLoader;
 use library::{EditsRequest, Library};
 use loader::Loader;
+use navigator::Picture;
 use sidecar::{Done, Edits, Saver};
 use tools::{PanelPhoto, ToolsPanel, Values};
 use viewer::View;
@@ -275,6 +277,7 @@ impl App {
         }
         self.info.request(self.current.as_deref());
         self.update_histogram(ctx);
+        let edits = (self.current_edits(), self.compare);
         SidePanel::right("tools")
             .resizable(true)
             .default_width(330.0)
@@ -287,6 +290,7 @@ impl App {
                 }
                 None => self.tools(ui),
             });
+        let view = self.view;
         CentralPanel::default()
             .frame(Frame::new().fill(theme::CANVAS))
             .show(ctx, |ui| {
@@ -303,6 +307,10 @@ impl App {
                     show_message(ui, bottom, warning, theme::ACCENT, true);
                 }
             });
+        // The navigator was drawn before these changes.
+        if (self.current_edits(), self.compare) != edits || self.view != view {
+            ctx.request_repaint();
+        }
         // A drag is a single change.
         if !ctx.input(|i| i.pointer.any_down()) {
             self.record_changes();
@@ -314,12 +322,27 @@ impl App {
 
     fn tools(&mut self, ui: &mut Ui) {
         let was_cropped = self.crop.is_some();
+        let loaded = self
+            .current
+            .as_ref()
+            .and_then(|path| self.loader.as_ref()?.get(path));
+        let picture = match loaded {
+            Some(Ok(photo)) => Picture::Photo(photo),
+            Some(Err(_)) => Picture::Nothing,
+            None => match self.library.selected_thumbnail() {
+                Some(thumbnail) => Picture::Thumbnail(thumbnail),
+                None => Picture::Nothing,
+            },
+        };
         let mut photo = PanelPhoto {
             size: self.photo_size(),
             values: &mut self.values,
             crop: &mut self.crop,
             info: self.info.get(),
             histogram: self.histogram.as_ref().and_then(Histogram::bins),
+            picture,
+            view: &mut self.view,
+            compare: self.compare,
             is_open: self.current.is_some(),
         };
         match self.tools.ui(ui, &mut photo) {
