@@ -1,0 +1,48 @@
+# Builds the help, and publishes it with GitHub Pages.
+# Needs "GitHub Actions" as the source under Settings > Pages.
+name: Help
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - docs/**
+      - zensical.toml
+      - requirements-docs.txt
+      - .github/workflows/docs.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-docs.txt
+      - run: zensical build --clean --strict
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment

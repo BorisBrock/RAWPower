@@ -1,0 +1,88 @@
+# Troubleshooting
+
+## The app does not start
+
+If you moved the app, the library `webgpu_dawn` is probably missing. Copy it from
+`target/release` to the folder of the app.
+
+If the build fails on Linux with a message about OpenSSL, install its
+[development files](../start/install.md#1-prepare-your-system).
+
+## Photos are missing
+
+- **The number says "12 of 60":** a filter is active, or some photos are rejected.
+  Click the button next to the number and choose "All photos" and "Show rejected".
+- **"No photos in this folder":** photos in subfolders are not shown. Open the
+  subfolder instead.
+- **A JPEG is missing:** if there is a RAW photo with the same name, only that one
+  is shown.
+
+## A photo does not open
+
+"This sensor type (such as Fuji X-Trans) is not supported yet."
+:   There is no way around this so far.
+
+"There is no colour profile for this camera."
+:   The camera is not fully supported.
+
+"This file could not be decoded."
+:   The file may be damaged. If other programs can open it, please report it.
+
+## My edits are gone
+
+The file with the edits is probably no longer next to the photo. See
+[Files and folders](files.md#your-edits).
+
+"The file with the saved edits is damaged"
+:   The photo appears without edits. Restore the `.rawpower.json` file from a backup
+    before you edit the photo again. If you go on without it, the damaged file is kept
+    with `.damaged` at the end of its name.
+
+"The edits were made with a newer version of Raw Power"
+:   Update the app. Until then, it does not overwrite them.
+
+"Could not save the edits"
+:   The folder may be read-only, such as a locked memory card, or the disk may be full.
+    Copy the photos to your computer first.
+
+## The lens is not corrected
+
+"The lens database “lensfun” is not installed"
+:   [Install it](../guide/lens.md#install-the-lens-database), and restart the app.
+
+"This lens is not in the lens database"
+:   A newer version of the database may include it.
+
+"This photo does not tell its lens"
+:   This is normal for old lenses without electronic contacts.
+
+## Noise reduction does not work
+
+"Only works with RAW photos"
+:   JPEGs cannot be denoised.
+
+"Not supported for this camera"
+:   The network does not know this type of sensor.
+
+"The download failed"
+:   Check your internet connection, and click the button again.
+
+It takes very long
+:   If the graphics card cannot be used, the processor does the work. Updating the
+    driver of your graphics card may help.
+
+## Keys do nothing
+
+While the cursor is in a text field, such as the search, letters and numbers go
+there. Press ++esc++ first. While you crop, press ++enter++ to finish before you
+rate photos.
+
+## Report a problem
+
+[Open an issue on GitHub](https://github.com/BorisBrock/RAWPower/issues) and
+include:
+
+- your system and graphics card
+- the model of your camera
+- the exact message, or a screenshot
+- the version of the app, from the settings under "About"

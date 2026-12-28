@@ -7,6 +7,8 @@ A fast, GPU-accelerated RAW photo editor, written in Rust with
 
 The project is at an early stage: there is no export yet.
 
+**[Read the help](https://borisbrock.github.io/RAWPower/)** to get started.
+
 ## Features
 
 - **Library:** opens a folder and shows its RAW and JPEG photos as thumbnails.
@@ -151,6 +153,17 @@ models of a manufacturer; other cameras use a default curve.
 ```sh
 cargo test                  # without a GPU
 cargo test -- --ignored     # the tests that need a GPU
+```
+
+## Help
+
+The [help](https://borisbrock.github.io/RAWPower/) is made with
+[Zensical](https://zensical.org) from the files in [`docs`](docs), and published
+when they change on `main`. To see your changes while you write:
+
+```sh
+pip install -r requirements-docs.txt
+zensical serve
 ```
 
 ## License

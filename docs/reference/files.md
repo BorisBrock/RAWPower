@@ -1,0 +1,73 @@
+# Files and folders
+
+## Your edits
+
+Raw Power never changes a photo. Edits and ratings are saved in a small file next
+to it:
+
+```
+DSC00412.ARW
+DSC00412.ARW.rawpower.json
+```
+
+!!! warning "Keep both files together"
+
+    If you move or copy a photo, take the `.rawpower.json` file with it. If you
+    rename the photo, rename this file in the same way. Otherwise, the photo
+    appears without edits.
+
+- Include these files in your backup.
+- Photos without edits and ratings do not have such a file.
+- Other photo editors cannot read them.
+- To remove all edits and the rating of a photo, close the app and delete the file.
+
+??? example "What is inside"
+
+    ```json
+    {
+      "edits": {
+        "contrast": 25.0,
+        "exposure": 0.4
+      },
+      "rating": 4,
+      "version": 1
+    }
+    ```
+
+## Files of the app
+
+=== "Linux"
+
+    | What | Where |
+    |---|---|
+    | Settings | `~/.config/raw-power/settings.json` |
+    | Arrangement of the tools | `~/.config/raw-power/tools.json` |
+    | Last folder | `~/.config/raw-power/last-folder.txt` |
+    | Network for noise reduction | `~/.local/share/raw-power/models` |
+    | Thumbnails | `~/.cache/raw-power/thumbnails` |
+    | Denoised photos | `~/.cache/raw-power/denoised` |
+
+=== "Windows"
+
+    | What | Where |
+    |---|---|
+    | Settings | `%APPDATA%\raw-power\settings.json` |
+    | Arrangement of the tools | `%APPDATA%\raw-power\tools.json` |
+    | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
+    | Network for noise reduction | `%APPDATA%\raw-power\models` |
+    | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
+    | Denoised photos | `%LOCALAPPDATA%\raw-power\denoised` |
+
+=== "macOS"
+
+    | What | Where |
+    |---|---|
+    | Settings | `~/Library/Application Support/raw-power/settings.json` |
+    | Arrangement of the tools | `~/Library/Application Support/raw-power/tools.json` |
+    | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
+    | Network for noise reduction | `~/Library/Application Support/raw-power/models` |
+    | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
+    | Denoised photos | `~/Library/Caches/raw-power/denoised` |
+
+You can delete any of these while the app is closed. It then starts with the
+default settings, or makes the files again. The network has to be downloaded again.

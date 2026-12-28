@@ -1,0 +1,96 @@
+# The help at https://borisbrock.github.io/RAWPower/
+# Preview: pip install -r requirements-docs.txt && zensical serve
+
+[project]
+site_name = "Raw Power"
+site_url = "https://borisbrock.github.io/RAWPower/"
+site_description = "Help for Raw Power, a fast, GPU-accelerated RAW photo editor"
+site_author = "Boris Brock"
+copyright = "Copyright &copy; 2026 Boris Brock. Free software under the MIT License."
+repo_url = "https://github.com/BorisBrock/RAWPower"
+repo_name = "BorisBrock/RAWPower"
+edit_uri = "edit/main/docs/"
+extra_css = ["stylesheets/extra.css"]
+
+nav = [
+  { "Home" = "index.md" },
+  { "Get started" = [
+    { "Install" = "start/install.md" },
+    { "First steps" = "start/first-steps.md" },
+    { "The window" = "start/window.md" },
+  ] },
+  { "Guide" = [
+    { "Rate and sort" = "guide/rate.md" },
+    { "Zoom and compare" = "guide/view.md" },
+    { "Light and color" = "guide/light-and-color.md" },
+    { "Noise and vignette" = "guide/detail.md" },
+    { "Crop and straighten" = "guide/crop.md" },
+    { "Lens correction" = "guide/lens.md" },
+    { "Copy and undo edits" = "guide/copy-and-undo.md" },
+  ] },
+  { "Reference" = [
+    { "Keyboard and mouse" = "reference/shortcuts.md" },
+    { "Supported photos" = "reference/photos.md" },
+    { "Settings" = "reference/settings.md" },
+    { "Files and folders" = "reference/files.md" },
+    { "Troubleshooting" = "reference/troubleshooting.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+font = false # No requests to Google Fonts, for privacy.
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "content.tabs.link",
+  "content.tooltips",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[project.theme.icon]
+logo = "lucide/aperture"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/BorisBrock/RAWPower"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+def_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true

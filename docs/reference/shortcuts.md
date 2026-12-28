@@ -1,0 +1,59 @@
+# Keyboard and mouse
+
+On macOS, use ++cmd++ instead of ++ctrl++.
+
+## Everywhere
+
+| Action | Keys |
+|---|---|
+| Open a folder | ++ctrl+o++ |
+| Open the settings | ++ctrl+comma++ |
+| Search the tools, or the settings while they are open | ++ctrl+f++ |
+| Undo | ++ctrl+z++ |
+
+## Photos
+
+| Action | Keys |
+|---|---|
+| Previous or next photo | ++arrow-left++ ++arrow-right++ |
+| One row up or down | ++arrow-up++ ++arrow-down++ |
+| Give 1 to 5 stars | ++1++ to ++5++ |
+| Remove the stars | ++0++ |
+| Reject, or take it back | ++x++ |
+| Copy edits | ++ctrl+c++ |
+| Paste edits | ++ctrl+v++ |
+| Rate, reject, copy or paste | Right-click in the list |
+
+## View
+
+| Action | Keys or mouse |
+|---|---|
+| Zoom | Mouse wheel, pinch, ++ctrl+plus++ or ++ctrl+minus++ |
+| Move the photo | Drag, or two fingers on a touchpad |
+| Whole photo | ++ctrl+0++ |
+| 100% | ++ctrl+1++ |
+| Switch between the two | Double-click |
+| Compare with the original | ++b++ |
+
+## Sliders
+
+| Action | Keys or mouse |
+|---|---|
+| Fine control | ++shift++ while dragging |
+| Reset | Double-click |
+| Type a value | Click the number |
+| Apply or cancel what you typed | ++enter++ or ++esc++ |
+| One step up or down while typing | ++arrow-up++ ++arrow-down++ |
+
+## Cropping
+
+| Action | Keys or mouse |
+|---|---|
+| Start | ++r++ |
+| Finish | ++enter++, ++r++, or double-click inside of the frame |
+| Cancel | ++esc++ |
+| Swap landscape and portrait | ++x++ |
+| Level the horizon | ++ctrl++ and drag along it |
+| Keep the shape | ++shift++ while dragging the frame |
+| Resize from the middle | ++alt++ while dragging the frame |
+| Rotate | Drag outside of the frame, with ++shift++ for fine control |
