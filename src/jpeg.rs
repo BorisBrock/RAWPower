@@ -68,5 +68,6 @@ pub fn load(path: &Path) -> Result<Photo, String> {
         curve: jpeg.curve,
         has_curve: true,
         lens: Err("Cameras have corrected their JPEGs already"),
+        can_denoise: Err("Only works with RAW photos"),
     })
 }

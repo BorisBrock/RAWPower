@@ -672,7 +672,7 @@ impl Library {
             badge("Rejected".to_owned(), Align2::LEFT_TOP, theme::TEXT);
         }
         if selected {
-            let stroke = Stroke::new(2.0, theme::ACCENT);
+            let stroke = Stroke::new(2.0_f32, theme::ACCENT);
             painter.rect_stroke(frame, 6.0, stroke, StrokeKind::Inside);
         }
 

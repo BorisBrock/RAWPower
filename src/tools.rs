@@ -11,13 +11,14 @@ use std::{
 
 use eframe::egui::{
     Align, Align2, Button, Color32, CursorIcon, FontId, Frame, Grid, Id, Key, KeyboardShortcut,
-    Label, Layout, Margin, Modifiers, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape,
-    Stroke, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Label, Layout, Margin, Modifiers, Pos2, ProgressBar, Rect, Response, RichText, ScrollArea,
+    Sense, Shape, Stroke, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use serde_json::{Value, json};
 
 use crate::{
     crop::Crop,
+    denoise::Status,
     histogram::{self, Bins},
     info::{Info, Row},
     lens::Source,
@@ -70,7 +71,8 @@ pub struct Setting {
     /// Further words the search finds it by, in lower case.
     keywords: &'static str,
     unit: &'static str,
-    /// The slider ranges from minus this to plus this; 0 is neutral.
+    /// The slider ranges from `lowest` to `limit`; 0 is neutral.
+    lowest: f64,
     limit: f64,
     step: f64,
     decimals: usize,
@@ -88,6 +90,7 @@ impl Setting {
             name,
             keywords,
             unit: "",
+            lowest: -100.0,
             limit: 100.0,
             step: 1.0,
             decimals: 0,
@@ -96,9 +99,18 @@ impl Setting {
         }
     }
 
+    /// A slider from 0 to 100, which the shader sees as 0 to 1.
+    const fn amount(key: &'static str, name: &'static str, keywords: &'static str) -> Self {
+        Self {
+            lowest: 0.0,
+            ..Self::percent(key, name, keywords)
+        }
+    }
+
     /// Something that is on until the user turns it off.
     const fn switch(key: &'static str, name: &'static str, keywords: &'static str) -> Self {
         Self {
+            lowest: 0.0,
             limit: 1.0,
             scale: 1.0,
             is_switch: true,
@@ -108,7 +120,7 @@ impl Setting {
 
     /// Brings a value from a file into the slider's range.
     pub fn clamp(&self, value: f64) -> f64 {
-        value.clamp(-self.limit, self.limit)
+        value.clamp(self.lowest, self.limit)
     }
 
     fn show(&self, ui: &mut Ui, value: &mut f64) {
@@ -122,7 +134,7 @@ impl Setting {
         // Keeps the slider's state when others are filtered out.
         ui.push_id(self.key, |ui| {
             ui.add(
-                SettingSlider::new(value, -self.limit..=self.limit, self.name)
+                SettingSlider::new(value, self.lowest..=self.limit, self.name)
                     .unit(self.unit)
                     .step(self.step)
                     .decimals(self.decimals),
@@ -146,14 +158,18 @@ const VIGNETTE: usize = 11;
 const DISTORTION_OFF: usize = 12;
 const CORNERS_OFF: usize = 13;
 const FRINGES_OFF: usize = 14;
+pub const DENOISE: usize = 15;
+/// What the button sets it to.
+pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 15] = [
+pub const SETTINGS: [Setting; 16] = [
     Setting {
         key: "exposure",
         name: "Exposure",
         keywords: "brightness ev stops too dark too bright underexposed overexposed",
         unit: "EV",
+        lowest: -5.0,
         limit: 5.0,
         step: 0.1,
         decimals: 2,
@@ -182,6 +198,7 @@ pub const SETTINGS: [Setting; 15] = [
         "Color fringes",
         "colour purple green edges ca",
     ),
+    Setting::amount("denoise", "Strength", "amount"),
 ];
 
 /// One value per setting; all zero is the unedited photo.
@@ -197,6 +214,7 @@ enum Content {
     Settings(&'static [usize]),
     WhiteBalance(&'static [usize]),
     Lens(&'static [usize]),
+    Denoise(&'static [usize]),
     Crop,
     Camera,
     File,
@@ -239,7 +257,8 @@ impl Tool {
         match self.content {
             Content::Settings(settings)
             | Content::WhiteBalance(settings)
-            | Content::Lens(settings) => settings,
+            | Content::Lens(settings)
+            | Content::Denoise(settings) => settings,
             _ => &[],
         }
     }
@@ -347,7 +366,7 @@ const TOOLS: [Tool; 16] = [
         Tab::Detail,
         true,
         "denoise noisy grainy iso",
-        Content::Planned(&[("Brightness noise", false), ("Color noise", false)]),
+        Content::Denoise(&[DENOISE]),
     ),
     Tool::new(
         "Vignette",
@@ -422,6 +441,17 @@ pub struct PanelPhoto<'a> {
     pub compare: bool,
     /// Whether there is a photo at all.
     pub is_open: bool,
+    pub denoise: Status,
+}
+
+/// Something the user wants, which the panel cannot do itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Request {
+    Crop,
+    /// Needs a download first, which the user has to agree to.
+    DownloadModel,
+    CancelDownload,
+    RetryDenoise,
 }
 
 pub struct ToolsPanel {
@@ -524,18 +554,18 @@ impl ToolsPanel {
         fs::rename(&temporary, file)
     }
 
-    /// Whether the user wants to crop, or why the layout could not be saved.
-    pub fn ui(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Result<bool, String> {
+    /// What the user wants, or why the layout could not be saved.
+    pub fn ui(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Result<Option<Request>, String> {
         let before = self.layout.clone();
-        let crop = self.contents(ui, photo);
+        let request = self.contents(ui, photo);
         if self.layout != before {
             let failed = |error| format!("Could not save the layout of the tools: {error}");
             self.save().map_err(failed)?;
         }
-        Ok(crop)
+        Ok(request)
     }
 
-    fn contents(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> bool {
+    fn contents(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         ui.spacing_mut().item_spacing.y = 10.0;
         self.search_field(ui);
         section(ui, "Histogram", "", &mut self.layout.histogram, |ui| {
@@ -560,7 +590,7 @@ impl ToolsPanel {
             self.tabs(ui, photo);
         }
 
-        let mut crop = false;
+        let mut request = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let mut found = false;
             for tool in &TOOLS {
@@ -577,7 +607,8 @@ impl ToolsPanel {
                     found = true;
                     card(ui, |ui| {
                         ui.push_id(tool.name, |ui| {
-                            crop |= self.tool(ui, tool, &shown, searching, photo);
+                            let wanted = self.tool(ui, tool, &shown, searching, photo);
+                            request = request.or(wanted);
                         });
                     });
                 }
@@ -599,7 +630,7 @@ impl ToolsPanel {
                 });
             }
         });
-        crop
+        request
     }
 
     /// The tabs share the whole width of the panel.
@@ -651,7 +682,6 @@ impl ToolsPanel {
         });
     }
 
-    /// Returns true if the user wants to crop.
     fn tool(
         &mut self,
         ui: &mut Ui,
@@ -659,12 +689,12 @@ impl ToolsPanel {
         shown: &Shown,
         searching: bool,
         photo: &mut PanelPhoto,
-    ) -> bool {
+    ) -> Option<Request> {
         // What was found is always visible, without changing the layout.
         let open = searching || self.layout.is_open(tool);
         self.tool_header(ui, tool, open, searching, photo);
         if !open {
-            return false;
+            return None;
         }
         match (&tool.content, shown) {
             (_, Shown::Only(settings)) => {
@@ -687,7 +717,10 @@ impl ToolsPanel {
                 });
             }
             (Content::Lens(_), Shown::All) => lens_content(ui, photo),
-            (Content::Crop, Shown::All) => return crop_content(ui, photo),
+            (Content::Denoise(_), Shown::All) => return denoise_content(ui, photo),
+            (Content::Crop, Shown::All) => {
+                return crop_content(ui, photo).then_some(Request::Crop);
+            }
             (Content::Camera, Shown::All) => {
                 rows(
                     ui,
@@ -713,7 +746,7 @@ impl ToolsPanel {
             (Content::PlannedCurve, Shown::All) => planned_curve(ui),
             (Content::PlannedMixer, Shown::All) => planned_mixer(ui),
         }
-        false
+        None
     }
 
     fn tool_header(
@@ -779,7 +812,7 @@ impl ToolsPanel {
     fn search_field(&mut self, ui: &mut Ui) {
         Frame::new()
             .fill(theme::FIELD)
-            .stroke(Stroke::new(1.0, theme::OUTLINE))
+            .stroke(Stroke::new(1.0_f32, theme::OUTLINE))
             .corner_radius(6)
             .inner_margin(Margin::symmetric(8, 5))
             .show(ui, |ui| {
@@ -813,7 +846,7 @@ impl ToolsPanel {
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) {
     Frame::new()
         .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::OUTLINE))
+        .stroke(Stroke::new(1.0_f32, theme::OUTLINE))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
@@ -957,6 +990,84 @@ fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {
     }
 }
 
+fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
+    let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
+    let is_loaded = match &photo.picture {
+        Picture::Photo(photo) => {
+            if let Err(reason) = photo.can_denoise() {
+                ui.label(dim(reason));
+                return None;
+            }
+            true
+        }
+        _ => false,
+    };
+    let value = &mut photo.values[DENOISE];
+    SETTINGS[DENOISE].show(ui, value);
+    // Below the slider, so that it does not move while dragging it.
+    match &photo.denoise {
+        Status::Downloading(progress) => {
+            let text = format!("Downloading… {:.0}%", progress * 100.0);
+            if progress_row(ui, *progress, text) {
+                return Some(Request::CancelDownload);
+            }
+        }
+        Status::NoModel(reason) => {
+            if let Some(reason) = reason {
+                ui.label(RichText::new(reason).color(theme::ACCENT));
+            }
+            if *value > 0.0 {
+                ui.label(dim("Needs a model that has to be downloaded once"));
+            }
+            let button = Button::new(if *value > 0.0 {
+                "Download…"
+            } else {
+                "Denoise"
+            });
+            if ui.add_enabled(is_loaded, button).clicked() {
+                return Some(Request::DownloadModel);
+            }
+        }
+        _ if *value == 0.0 => {
+            let button = Button::new("Denoise");
+            if ui.add_enabled(is_loaded, button).clicked() {
+                *value = DENOISE_FULLY;
+            }
+        }
+        Status::Working { progress, slow } => {
+            let text = format!("Denoising… {:.0}%", progress * 100.0);
+            if progress_row(ui, *progress, text) {
+                *value = 0.0;
+            }
+            if *slow {
+                ui.label(dim(
+                    "Takes longer, as the graphics card does not support it",
+                ));
+            }
+        }
+        Status::Failed(error) => {
+            ui.label(RichText::new(error).color(theme::ACCENT));
+            if ui.button("Try again").clicked() {
+                return Some(Request::RetryDenoise);
+            }
+        }
+        Status::Idle => {}
+    }
+    None
+}
+
+/// Returns true if the user wants to cancel.
+fn progress_row(ui: &mut Ui, progress: f32, text: String) -> bool {
+    let size = vec2(ui.available_width(), 20.0);
+    let layout = Layout::right_to_left(Align::Center);
+    let row = ui.allocate_ui_with_layout(size, layout, |ui| {
+        let cancel = ui.button("Cancel").clicked();
+        ui.add(ProgressBar::new(progress).text(RichText::new(text).size(12.0)));
+        cancel
+    });
+    row.inner
+}
+
 fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
     if let Some(size) = photo.size {
         let mut text = "Not cropped".to_owned();
@@ -1024,7 +1135,7 @@ fn planned_curve(ui: &mut Ui) {
             painter.hline(rect.x_range(), at.y, (1.0, theme::OUTLINE));
         }
         let ends = [rect.left_bottom(), rect.right_top()];
-        painter.line_segment(ends, Stroke::new(2.0, theme::ACCENT));
+        painter.line_segment(ends, Stroke::new(2.0_f32, theme::ACCENT));
         for t in [0.25, 0.5, 0.75] {
             painter.circle_filled(ends[0].lerp(ends[1], t), 4.0, theme::THUMB);
         }
@@ -1050,7 +1161,7 @@ fn planned_mixer(ui: &mut Ui) {
             let center = pos2(x, rect.center().y);
             ui.painter().circle_filled(center, 9.0, color);
             if i == 0 {
-                let ring = Stroke::new(1.5, theme::THUMB);
+                let ring = Stroke::new(1.5_f32, theme::THUMB);
                 ui.painter().circle_stroke(center, 12.0, ring);
             }
         }

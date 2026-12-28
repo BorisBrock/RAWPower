@@ -24,6 +24,8 @@ The project is at an early stage: there is no export yet.
 - **Tools:** exposure, brightness, contrast, highlights, shadows, whites, blacks,
   temperature, tint, vibrance, saturation and vignette. All edits are applied on
   the GPU. Tools marked with "Soon" do not work yet.
+- **Noise reduction:** removes noise from RAW photos with a neural network, while
+  keeping the details. One button, and a slider for the strength.
 - **Tidy tool panel:** tools are sorted into a few tabs, can be collapsed, reset
   and added to a tab with favorites. The search also understands problems, such
   as "too dark". The layout is kept in `raw-power/tools.json` in the folder for
@@ -42,12 +44,18 @@ The project is at an early stage: there is no export yet.
 
 ## Build and run
 
-You need [Rust](https://rustup.rs) 1.88 or newer.
+You need [Rust](https://rustup.rs) 1.92 or newer. With rustup, the right version
+is installed automatically. On Linux, the development files of OpenSSL are needed
+as well (`libssl-dev` on Debian and Ubuntu, `openssl-devel` on Fedora).
 
 ```sh
 cargo run --release                      # start the app
 cargo run --release -- path/to/photos    # open a folder or photo directly
 ```
+
+The build downloads [ONNX Runtime](https://onnxruntime.ai), and puts the library
+`webgpu_dawn` next to the app in `target/release`. The app needs it to start, so
+copy both if you move the app somewhere else.
 
 So far, the app has only been tested on Linux.
 
@@ -104,6 +112,22 @@ files from its [`data/db`](https://github.com/lensfun/lensfun/tree/master/data/d
 to `raw-power/lensfun` in the folder for settings of your system. JPEGs are not
 corrected, as cameras have usually done that already.
 
+## Noise reduction
+
+Click "Denoise" in the tab "Detail". This uses
+[Okeinla 1.0](https://github.com/AyedaOk/okeinla), a neural network that works on
+the data of the sensor. The app asks before downloading it once from Hugging Face
+(117 MB). After that, everything happens on your computer.
+
+A photo with 24 megapixels takes about 15 seconds on a Radeon 880M, a graphics
+card for laptops. If the graphics card cannot be used, the processor does it,
+which takes a few times longer. The result is kept, so the photo opens quickly the
+next time. You can go on editing in the meantime.
+
+Denoised photos are kept in `raw-power/denoised` in the folder for caches of your
+system, up to 4 GB, and the network in `raw-power/models` in the one for data. Both
+can be deleted at any time. JPEGs cannot be denoised.
+
 ## JPEG files
 
 JPEGs can be edited with the same tools. Unedited, they look as the camera made
@@ -129,4 +153,5 @@ cargo test -- --ignored     # the tests that need a GPU
 [MIT](LICENSE). The lens correction is partly based on
 [LightCraft](licenses/LightCraft-MIT.txt), which is also licensed under the MIT
 license. The rawler library is licensed under the LGPL 2.1, which has
-additional conditions if you distribute compiled versions.
+additional conditions if you distribute compiled versions. The neural network for
+noise reduction is not part of Raw Power; it is licensed under the GPL 3.0.

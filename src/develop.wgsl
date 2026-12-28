@@ -40,10 +40,13 @@ const VIGNETTE = 11u;
 const DISTORTION_OFF = 12u;
 const CORNERS_OFF = 13u;
 const FRINGES_OFF = 14u;
+const DENOISE = 15u;
 
 @group(0) @binding(0) var photo: texture_2d<f32>;
 @group(0) @binding(1) var photo_sampler: sampler;
 @group(0) @binding(2) var<uniform> params: Params;
+// The same as `photo` until the noise has been removed.
+@group(0) @binding(3) var denoised: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -82,6 +85,15 @@ fn lens(distance: f32) -> vec4f {
     return select(correction, vec4f(1.0), off > vec4f(0.5));
 }
 
+// Colour of the photo at a place in it, without some or all of its noise.
+fn source(uv: vec2f) -> vec3f {
+    let original = textureSample(photo, photo_sampler, uv).rgb;
+    if value(DENOISE) <= 0.0 {
+        return original;
+    }
+    return mix(original, textureSample(denoised, photo_sampler, uv).rgb, value(DENOISE));
+}
+
 // Colour of the photo with a corrected lens.
 fn corrected(uv: vec2f) -> vec3f {
     let size = vec2f(textureDimensions(photo));
@@ -89,9 +101,9 @@ fn corrected(uv: vec2f) -> vec3f {
     let distortion = lens(distance).x;
     let correction = lens(distance * distortion);
     let place = (uv - 0.5) * distortion;
-    let red = textureSample(photo, photo_sampler, 0.5 + place * correction.y).rgb;
-    let green = textureSample(photo, photo_sampler, 0.5 + place).rgb;
-    let blue = textureSample(photo, photo_sampler, 0.5 + place * correction.z).rgb;
+    let red = source(0.5 + place * correction.y);
+    let green = source(0.5 + place);
+    let blue = source(0.5 + place * correction.z);
     // The lens has shifted the colours of the sensor, not those of the screen.
     let camera = vec3f(
         dot(red, params.to_camera[0]),

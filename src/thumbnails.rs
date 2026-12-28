@@ -93,7 +93,7 @@ impl Thumbnails {
     pub fn new(ctx: &Context, cache: Option<PathBuf>) -> Self {
         let cache = cache.filter(|folder| fs::create_dir_all(folder).is_ok());
         if let Some(folder) = cache.clone() {
-            thread::spawn(move || prune(&folder, MAX_CACHE_BYTES));
+            thread::spawn(move || prune(&folder, "jpg", MAX_CACHE_BYTES));
         }
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
@@ -201,16 +201,20 @@ fn load(photo: &Path, cache: Option<&Path>) -> Option<RgbImage> {
     Some(image)
 }
 
-/// The name depends on the photo's path, size and time, so that changed photos
-/// get a new thumbnail.
 fn cache_file(cache: &Path, photo: &Path) -> Option<PathBuf> {
+    Some(cache.join(format!("{}.jpg", cache_name(photo, CACHE_VERSION)?)))
+}
+
+/// The name depends on the photo's path, size and time, so that changed photos
+/// are not mixed up with what was cached for them before.
+pub fn cache_name(photo: &Path, version: u32) -> Option<String> {
     let metadata = fs::metadata(photo).ok()?;
     let mut hasher = DefaultHasher::new();
-    CACHE_VERSION.hash(&mut hasher);
+    version.hash(&mut hasher);
     photo.hash(&mut hasher);
     metadata.len().hash(&mut hasher);
     metadata.modified().ok().hash(&mut hasher);
-    Some(cache.join(format!("{:016x}.jpg", hasher.finish())))
+    Some(format!("{:016x}", hasher.finish()))
 }
 
 /// Failing to write the cache only costs speed, so errors are ignored.
@@ -226,14 +230,14 @@ fn store(file: &Path, image: &RgbImage) {
     }
 }
 
-/// Deletes the oldest thumbnails if the cache has become too large.
-fn prune(cache: &Path, max_bytes: u64) {
+/// Deletes the oldest files of one type if the cache has become too large.
+pub fn prune(cache: &Path, extension: &str, max_bytes: u64) {
     let Ok(entries) = fs::read_dir(cache) else {
         return;
     };
     let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
         .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jpg"))
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == extension))
         .filter_map(|entry| {
             let metadata = entry.metadata().ok()?;
             Some((metadata.modified().ok()?, metadata.len(), entry.path()))
@@ -293,9 +297,9 @@ mod tests {
             file.set_modified(time).unwrap();
         }
         fs::write(folder.join("other.txt"), "keep").unwrap();
-        prune(&folder, 1000);
+        prune(&folder, "jpg", 1000);
         assert!(folder.join("0.jpg").exists());
-        prune(&folder, 500);
+        prune(&folder, "jpg", 500);
         assert!(!folder.join("5.jpg").exists());
         assert!(folder.join("6.jpg").exists() && folder.join("other.txt").exists());
         fs::remove_dir_all(&folder).unwrap();

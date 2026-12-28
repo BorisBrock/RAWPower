@@ -18,7 +18,8 @@ use crate::{
     preview, raw,
 };
 
-/// How many photos are fully loaded (about 250 MB of GPU memory each).
+/// How many photos are fully loaded (about 250 MB of GPU memory each, or
+/// twice as much if denoised).
 const FULL: usize = 3;
 const PREVIEW_THREADS: usize = 2;
 /// Switching photos faster than this shows only previews. Decoding photos that
@@ -199,6 +200,11 @@ impl Loader {
     /// Whether loading has finished, so that `get` does not return a preview.
     pub fn is_complete(&self, path: &Path) -> bool {
         self.full.contains_key(path)
+    }
+
+    /// The photo itself, once it is loaded.
+    pub fn get_full(&mut self, path: &Path) -> Option<&mut GpuPhoto> {
+        self.full.get_mut(path)?.as_mut().ok()
     }
 
     #[cfg(test)]

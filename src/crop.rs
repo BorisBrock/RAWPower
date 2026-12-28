@@ -472,7 +472,7 @@ impl CropTool {
             Some(_) => (3, 130),
             None => (3, 60),
         };
-        let line = Stroke::new(1.0, Color32::from_white_alpha(alpha));
+        let line = Stroke::new(1.0_f32, Color32::from_white_alpha(alpha));
         for i in 1..cells {
             let at = i as f32 / cells as f32;
             let position = frame.lerp_inside(Vec2::splat(at));
@@ -481,8 +481,8 @@ impl CropTool {
         }
 
         let white = Color32::from_gray(240);
-        painter.rect_stroke(frame, 0.0, Stroke::new(1.0, white), StrokeKind::Middle);
-        let thick = Stroke::new(3.0, white);
+        painter.rect_stroke(frame, 0.0, Stroke::new(1.0_f32, white), StrokeKind::Middle);
+        let thick = Stroke::new(3.0_f32, white);
         let length = 18.0_f32.min(frame.size().min_elem() / 3.0);
         for x in [-1.0, 0.0, 1.0] {
             for y in [-1.0, 0.0, 1.0] {
@@ -516,7 +516,7 @@ impl CropTool {
             (Some(Grab::Rotate), _) => format!("{:+.1}°", self.angle),
             (Some(Grab::Level), Some(drag)) => {
                 if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                    let stroke = Stroke::new(2.0, theme::ACCENT);
+                    let stroke = Stroke::new(2.0_f32, theme::ACCENT);
                     painter.line_segment([drag.from, pointer], stroke);
                     painter.circle_filled(drag.from, 4.0, theme::ACCENT);
                     painter.circle_filled(pointer, 4.0, theme::ACCENT);
@@ -547,7 +547,7 @@ impl CropTool {
         });
         Frame::new()
             .fill(theme::PANEL)
-            .stroke(Stroke::new(1.0, theme::OUTLINE))
+            .stroke(Stroke::new(1.0_f32, theme::OUTLINE))
             .corner_radius(10)
             .inner_margin(Margin::symmetric(14, 12))
             .show(ui, |ui| {

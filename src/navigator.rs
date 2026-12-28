@@ -150,7 +150,7 @@ fn navigate(
     } else {
         theme::THUMB
     };
-    painter.rect_stroke(frame, 1.0, Stroke::new(1.5, color), StrokeKind::Inside);
+    painter.rect_stroke(frame, 1.0, Stroke::new(1.5_f32, color), StrokeKind::Inside);
 }
 
 /// The visible part on the small picture.

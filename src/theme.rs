@@ -20,10 +20,10 @@ pub fn apply(ctx: &egui::Context) {
         v.override_text_color = Some(TEXT);
         v.panel_fill = BACKGROUND;
         v.window_fill = PANEL;
-        v.window_stroke = Stroke::new(1.0, OUTLINE);
+        v.window_stroke = Stroke::new(1.0_f32, OUTLINE);
         v.selection.bg_fill = ACCENT.gamma_multiply(0.45);
-        v.selection.stroke = Stroke::new(1.0, TEXT);
-        v.text_cursor.stroke = Stroke::new(1.5, ACCENT);
+        v.selection.stroke = Stroke::new(1.0_f32, TEXT);
+        v.text_cursor.stroke = Stroke::new(1.5_f32, ACCENT);
         for w in [
             &mut v.widgets.noninteractive,
             &mut v.widgets.inactive,
@@ -34,15 +34,15 @@ pub fn apply(ctx: &egui::Context) {
             w.expansion = 0.0;
         }
         // Buttons, and the splitters between the panels.
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, OUTLINE);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, OUTLINE);
         v.widgets.inactive.weak_bg_fill = PANEL;
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, OUTLINE);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, OUTLINE);
         v.widgets.hovered.weak_bg_fill = OUTLINE;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, TEXT_DIM);
-        v.widgets.hovered.fg_stroke = Stroke::new(2.0, TEXT_DIM);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, TEXT_DIM);
+        v.widgets.hovered.fg_stroke = Stroke::new(2.0_f32, TEXT_DIM);
         v.widgets.active.weak_bg_fill = TRACK;
-        v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-        v.widgets.active.fg_stroke = Stroke::new(2.0, ACCENT);
+        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+        v.widgets.active.fg_stroke = Stroke::new(2.0_f32, ACCENT);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
     });
 }

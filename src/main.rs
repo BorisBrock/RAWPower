@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod crop;
+mod denoise;
 mod gpu;
 mod histogram;
 mod info;
@@ -32,6 +33,7 @@ use std::{
 };
 
 use crop::{Action, Crop, CropTool};
+use denoise::Denoiser;
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Key,
     KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
@@ -45,7 +47,7 @@ use library::{EditsRequest, Library};
 use loader::Loader;
 use navigator::Picture;
 use sidecar::{Done, Edits, Saver};
-use tools::{PanelPhoto, ToolsPanel, Values};
+use tools::{DENOISE, DENOISE_FULLY, PanelPhoto, Request, ToolsPanel, Values};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
@@ -92,6 +94,12 @@ struct App {
     loader: Option<Loader>,
     /// `None` without a GPU.
     histogram: Option<Histogram>,
+    /// `None` without a GPU.
+    renderer: Option<Renderer>,
+    /// `None` until `enable_denoise`.
+    denoiser: Option<Denoiser>,
+    /// Set while asking whether to download the model for it.
+    confirm_download: bool,
     info: InfoLoader,
     tools: ToolsPanel,
     view: View,
@@ -143,7 +151,10 @@ impl App {
         Self {
             library: Library::new(ctx, cache),
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
-            histogram: renderer.map(Histogram::new),
+            histogram: renderer.clone().map(Histogram::new),
+            renderer,
+            denoiser: None,
+            confirm_download: false,
             info: InfoLoader::new(ctx),
             tools: ToolsPanel::default(),
             view: View::default(),
@@ -166,6 +177,13 @@ impl App {
             last_folder: None,
             last_folder_file: None,
         }
+    }
+
+    /// `model` is where the model is kept once it is downloaded, and `cache` the
+    /// folder for denoised photos.
+    fn enable_denoise(&mut self, ctx: &egui::Context, model: PathBuf, cache: Option<PathBuf>) {
+        let renderer = self.renderer.clone();
+        self.denoiser = renderer.map(|renderer| Denoiser::new(ctx, renderer, model, cache));
     }
 
     /// Reads the folder opened last from `file`, and keeps it there from now on.
@@ -264,6 +282,7 @@ impl App {
             self.confirm_trash = Some(self.library.rejected_paths());
         }
         self.show_trash_dialog(ctx);
+        self.show_download_dialog(ctx);
         self.update_current(ctx);
         // After the photo with the menu became the current one.
         match self.library.take_edits_request() {
@@ -277,6 +296,7 @@ impl App {
         {
             loader.request(self.library.nearby_paths());
         }
+        self.update_denoised();
         self.info.request(self.current.as_deref());
         self.update_histogram(ctx);
         let edits = (self.current_edits(), self.compare);
@@ -324,6 +344,10 @@ impl App {
 
     fn tools(&mut self, ui: &mut Ui) {
         let was_cropped = self.crop.is_some();
+        let denoise = match (&self.denoiser, &self.current) {
+            (Some(denoiser), Some(path)) => denoiser.status(path, self.needs_denoise()),
+            _ => Default::default(),
+        };
         let loaded = self
             .current
             .as_ref()
@@ -346,14 +370,91 @@ impl App {
             view: &mut self.view,
             compare: self.compare,
             is_open: self.current.is_some(),
+            denoise,
         };
-        match self.tools.ui(ui, &mut photo) {
-            Ok(true) => self.toggle_crop(),
-            Ok(false) => {}
+        let request = self.tools.ui(ui, &mut photo);
+        if matches!(request, Ok(Some(_))) {
+            // The dialogs and the denoiser come before the tools.
+            ui.ctx().request_repaint();
+        }
+        match request {
+            Ok(Some(Request::Crop)) => self.toggle_crop(),
+            Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
+            Ok(Some(Request::CancelDownload)) => {
+                if let Some(denoiser) = &self.denoiser {
+                    denoiser.cancel_download();
+                }
+            }
+            Ok(Some(Request::RetryDenoise)) => {
+                if let Some(denoiser) = &self.denoiser {
+                    denoiser.retry();
+                }
+            }
+            Ok(None) => {}
             Err(error) => self.warning = Some(error),
         }
         if was_cropped && self.crop.is_none() {
             self.view.fit();
+        }
+    }
+
+    /// Whether the current photo should be denoised, but is not yet.
+    fn needs_denoise(&self) -> bool {
+        let photo = self.current.as_ref().and_then(|path| {
+            let loader = self.loader.as_ref()?;
+            loader.get(path)?.ok().filter(|_| loader.is_complete(path))
+        });
+        self.values[DENOISE] > 0.0
+            && photo.is_some_and(|photo| photo.can_denoise().is_ok() && !photo.is_denoised())
+    }
+
+    fn update_denoised(&mut self) {
+        let Some(denoiser) = &self.denoiser else {
+            return;
+        };
+        let photo = self.current.as_deref().filter(|_| self.needs_denoise());
+        if let Some((path, denoised)) = denoiser.request(photo)
+            && let (Some(loader), Some(renderer)) = (&mut self.loader, &self.renderer)
+            // It may have been closed in the meantime.
+            && let Some(photo) = loader.get_full(&path)
+        {
+            renderer.add_denoised(photo, denoised);
+        }
+    }
+
+    fn show_download_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_download {
+            return;
+        }
+        let (mut confirmed, mut cancelled) = (false, false);
+        let modal = egui::Modal::new("download".into()).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new("Download the denoise model?").size(16.0));
+            ui.add_space(4.0);
+            let text = "Removing noise needs the model Okeinla 1.0. It is downloaded once from \
+                huggingface.co (117 MB). After that, everything happens on your computer; your \
+                photos are never uploaded.";
+            ui.label(RichText::new(text).color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("License: GPL-3.0").color(theme::TEXT_DIM));
+                ui.hyperlink_to("About the model", "https://github.com/AyedaOk/okeinla");
+            });
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                confirmed = ui.button("Download").clicked();
+                cancelled = ui.button("Cancel").clicked();
+            });
+        });
+        if confirmed {
+            if let Some(denoiser) = &self.denoiser {
+                denoiser.download();
+            }
+            if self.values[DENOISE] == 0.0 {
+                self.values[DENOISE] = DENOISE_FULLY;
+            }
+        }
+        if confirmed || cancelled || modal.should_close() {
+            self.confirm_download = false;
         }
     }
 
@@ -510,7 +611,7 @@ impl App {
 
     /// Returns true if the user wants to open a folder.
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
-        if self.confirm_trash.is_some() {
+        if self.confirm_trash.is_some() || self.confirm_download {
             return false;
         }
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
@@ -1013,6 +1114,11 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx);
             let cache = dirs::cache_dir().map(|dir| dir.join("raw-power/thumbnails"));
             let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), cache);
+            if let Some(folder) = dirs::data_dir() {
+                let model = folder.join("raw-power/models").join(denoise::MODEL_FILE);
+                let cache = dirs::cache_dir().map(|dir| dir.join("raw-power/denoised"));
+                app.enable_denoise(&cc.egui_ctx, model, cache);
+            }
             if let Some(folder) = dirs::config_dir() {
                 app.tools = ToolsPanel::load(folder.join("raw-power/tools.json"));
                 app.load_last_folder(folder.join("raw-power/last-folder.txt"));

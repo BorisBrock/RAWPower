@@ -17,12 +17,13 @@ use rayon::prelude::*;
 use crate::{
     App,
     crop::Crop,
+    denoise::Image,
     gpu::Renderer,
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
     theme,
-    tools::{SETTINGS, Tab, ToolsPanel, Values},
+    tools::{DENOISE, SETTINGS, Tab, ToolsPanel, Values},
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -211,7 +212,7 @@ fn each_slider_changes_only_its_own_value() {
         h.run();
         let tab = match i {
             5..=8 => "Color",
-            11 => "Detail",
+            11 | 15 => "Detail",
             _ => "Light",
         };
         h.get_by_label(tab).click();
@@ -287,7 +288,7 @@ fn search_understands_problems_and_opens_collapsed_tools() {
     for (search, found, hidden) in [
         ("too dark", "Shadows", "Contrast"),
         ("yellow", "Temperature", "Tint"),
-        ("noisy", "Color noise", "Exposure"),
+        ("noisy", "Strength", "Exposure"),
         // Collapsed by default.
         ("corners", "Corners", "Exposure"),
         ("perspective", "Vertical", "Distortion"),
@@ -1172,6 +1173,7 @@ fn test_photo(orientation: Orientation) -> Photo {
         orientation,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        can_denoise: Ok(()),
         lens: Err(""),
     }
 }
@@ -1371,6 +1373,7 @@ fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        can_denoise: Ok(()),
         lens: Err(""),
     };
     let mut h = gpu_app(&photo);
@@ -1529,6 +1532,180 @@ fn compare_shows_the_original() {
     h.get_by_label("Reset all").click();
     h.run();
     assert_eq!(h.state().values, Values::default());
+}
+
+/// As if the photo had been denoised to a single colour.
+fn add_denoised(h: &mut Harness<'_, App>, pixel: [f32; 3]) {
+    let app = h.state_mut();
+    let renderer = app.renderer.clone().unwrap();
+    let image = Image {
+        width: 600,
+        pixels: vec![pixel; 600 * 400],
+    };
+    let denoised = renderer.upload_denoised(&image);
+    let photo = app.current.clone().unwrap();
+    let photo = app.loader.as_mut().unwrap().get_full(&photo).unwrap();
+    renderer.add_denoised(photo, denoised);
+}
+
+#[test]
+#[ignore]
+fn denoise_strength_mixes_with_the_original() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let grey = pixel(&mut h, 0.7, 0.7);
+    // Not denoised yet, so nothing may change.
+    h.state_mut().values[DENOISE] = 100.0;
+    h.run();
+    assert_eq!(pixel(&mut h, 0.7, 0.7), grey);
+    add_denoised(&mut h, [0.5; 3]);
+    h.run();
+    let clean = pixel(&mut h, 0.7, 0.7);
+    assert!(clean[0] > grey[0] + 30);
+    assert_eq!(pixel(&mut h, 0.3, 0.3), clean);
+    h.state_mut().values[DENOISE] = 50.0;
+    h.run();
+    let half = pixel(&mut h, 0.7, 0.7);
+    assert!(half[0] > grey[0] + 10 && half[0] < clean[0] - 10);
+    h.state_mut().compare = true;
+    h.run();
+    assert_eq!(pixel(&mut h, 0.7, 0.7), grey);
+}
+
+#[test]
+#[ignore]
+fn denoising_asks_before_downloading() {
+    let folder = Folder::new("denoise");
+    let model = folder.0.join("models/model.onnx");
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let ctx = h.ctx.clone();
+    h.state_mut().enable_denoise(&ctx, model.clone(), None);
+    // High enough to reach the tool without scrolling.
+    h.set_size(vec2(SIZE.x, 1100.0));
+    h.state_mut().tools.tab = Tab::Detail;
+    h.run();
+    h.get_by_label("Denoise").click();
+    h.run();
+    h.get_by_label("Download the denoise model?");
+    h.render()
+        .unwrap()
+        .save("target/denoise-dialog.png")
+        .unwrap();
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.query_by_label("Download the denoise model?").is_none());
+    assert_eq!(h.state().values, Values::default());
+
+    // Pasted edits can ask for it as well, but do not download on their own.
+    h.state_mut().values[DENOISE] = 60.0;
+    h.run();
+    h.get_by_label("Needs a model that has to be downloaded once");
+    h.get_by_label("Download…").click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().confirm_download);
+    assert!(!model.exists() && !model.parent().unwrap().exists());
+}
+
+#[test]
+#[ignore]
+fn photos_that_cannot_be_denoised_say_why() {
+    let mut h = gpu_app(&Photo {
+        can_denoise: Err("Only works with RAW photos"),
+        ..test_photo(Orientation::Normal)
+    });
+    h.state_mut().tools.tab = Tab::Detail;
+    h.state_mut().values[DENOISE] = 100.0;
+    h.run();
+    h.get_by_label("Only works with RAW photos");
+    assert!(!has_slider(&h, "Strength"));
+    assert!(!h.state().needs_denoise());
+}
+
+/// The whole way, from the button to the main view and the cache.
+/// `RAW_FILE=photo.arw MODEL=okeinla.onnx cargo test --release
+/// denoising_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn denoising_a_real_photo() {
+    let (Some(raw), Some(model)) = (std::env::var_os("RAW_FILE"), std::env::var_os("MODEL")) else {
+        println!("RAW_FILE or MODEL not set, skipped");
+        return;
+    };
+    let folder = Folder::new("denoise-real");
+    let photo = folder.0.join("a.ARW");
+    fs::copy(raw, &photo).unwrap();
+    let cache = folder.0.join("cache");
+    let start = |value: f64| {
+        let mut h = gpu_harness(None);
+        let ctx = h.ctx.clone();
+        let (model, cache) = (PathBuf::from(&model), Some(cache.clone()));
+        h.state_mut().enable_denoise(&ctx, model, cache);
+        h.set_size(vec2(SIZE.x, 1100.0));
+        h.state_mut().tools.tab = Tab::Detail;
+        h.state_mut().open(&ctx, photo.clone());
+        wait_until(&mut h, |app| {
+            let loader = app.loader.as_ref().unwrap();
+            loader.is_complete(&photo)
+        });
+        h.run_steps(5);
+        assert_eq!(h.state().values[DENOISE], value);
+        h
+    };
+    let is_denoised = |app: &App| {
+        let photo = app.loader.as_ref().unwrap().get(&photo);
+        photo.is_some_and(|photo| photo.unwrap().is_denoised())
+    };
+    let wait = |h: &mut Harness<'_, App>, done: &dyn Fn(&App) -> bool| {
+        let start = Instant::now();
+        while !done(h.state()) {
+            assert!(start.elapsed() < Duration::from_secs(50), "timeout");
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+        start.elapsed()
+    };
+    let progress = |app: &App| match app.denoiser.as_ref().unwrap().status(&photo, true) {
+        crate::denoise::Status::Working { progress, slow } => {
+            assert!(!slow, "the graphics card failed");
+            progress
+        }
+        status => panic!("{status:?}"),
+    };
+
+    let mut h = start(0.0);
+    h.get_by_label("Denoise").click();
+    wait(&mut h, &|app| progress(app) > 0.0);
+    h.render().unwrap().save("target/denoising.png").unwrap();
+    // Turning it off stops it.
+    h.get_by_label("Cancel").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values[DENOISE], 0.0);
+    std::thread::sleep(Duration::from_secs(1));
+    h.run_steps(5);
+    assert!(!is_denoised(h.state()));
+
+    h.get_by_label("Denoise").click();
+    h.run_steps(2);
+    println!("denoised in {:?}", wait(&mut h, &is_denoised));
+    h.state_mut().view.set_zoom(1.0);
+    h.run_steps(20);
+    h.render().unwrap().save("target/denoised.png").unwrap();
+    // Waits until the result and the edits are stored.
+    wait(&mut h, &|_| {
+        fs::read_dir(&cache).unwrap().flatten().any(|file| {
+            file.path()
+                .extension()
+                .is_some_and(|extension| extension == "bin")
+        })
+    });
+    h.run_steps(60);
+    drop(h);
+
+    let mut h = start(100.0);
+    let time = wait(&mut h, &is_denoised);
+    println!("restored in {time:?}");
+    assert!(time < Duration::from_secs(5));
 }
 
 #[test]
@@ -2054,6 +2231,7 @@ fn screenshot() {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        can_denoise: Ok(()),
         lens: Ok(Lens {
             distortion: Some([1.0; KNOTS]),
             has_bright_corners: true,

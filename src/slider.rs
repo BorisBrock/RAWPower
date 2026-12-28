@@ -191,7 +191,7 @@ impl<'a> SettingSlider<'a> {
         } else {
             theme::OUTLINE
         };
-        let stroke = Stroke::new(1.0, border);
+        let stroke = Stroke::new(1.0_f32, border);
         ui.painter()
             .rect(rect, 5.0, theme::FIELD, stroke, StrokeKind::Inside);
 
@@ -326,7 +326,7 @@ impl<'a> SettingSlider<'a> {
             thumb,
             THUMB_RADIUS,
             theme::THUMB,
-            Stroke::new(2.0, theme::PANEL.lerp_to_gamma(theme::ACCENT, glow)),
+            Stroke::new(2.0_f32, theme::PANEL.lerp_to_gamma(theme::ACCENT, glow)),
         );
         response
     }

@@ -9,6 +9,7 @@ use rawler::{
     Orientation,
     decoders::RawDecodeParams,
     imgop::{
+        Rect,
         develop::{Intermediate, ProcessingStep, RawDevelop},
         matrix::{multiply, normalize},
         xyz::{Illuminant, SRGB_TO_XYZ_D65},
@@ -36,6 +37,20 @@ pub struct Photo {
     pub has_curve: bool,
     /// How to correct the lens, or why that is not possible.
     pub lens: Result<Lens, &'static str>,
+    /// Or why `denoised` cannot work.
+    pub can_denoise: Result<(), &'static str>,
+}
+
+/// What the sensor has measured, starting with a row of red and green pixels,
+/// followed by one of green and blue. 0 is black and 1 is overexposed; noise can
+/// make it negative.
+pub struct Mosaic {
+    /// Both are even.
+    pub width: usize,
+    pub height: usize,
+    pub values: Vec<f32>,
+    /// Place of its first pixel in the active area.
+    offset: (usize, usize),
 }
 
 pub fn load(path: &Path) -> Result<Photo, String> {
@@ -62,6 +77,205 @@ pub fn size(path: &Path) -> Option<(usize, usize)> {
     }))
     .ok()
     .flatten()
+}
+
+impl Mosaic {
+    #[cfg(test)]
+    pub fn new(width: usize, height: usize, values: Vec<f32>) -> Self {
+        Self {
+            width,
+            height,
+            values,
+            offset: (0, 0),
+        }
+    }
+}
+
+/// Develops a RAW file like `load`, but with `denoise` instead of the usual
+/// interpolation. It gets the mosaic, and returns the colours of the sensor for
+/// each of its pixels.
+pub fn denoised(
+    path: &Path,
+    denoise: impl FnOnce(&Mosaic) -> Result<Vec<[f32; 3]>, String>,
+) -> Result<Vec<[f32; 3]>, String> {
+    let source = RawSource::new(path).map_err(|e| e.to_string())?;
+    let decoder = rawler::get_decoder(&source).map_err(|e| e.to_string())?;
+    let mut raw = decoder
+        .raw_image(&source, &RawDecodeParams::default(), false)
+        .map_err(|e| e.to_string())?;
+    can_denoise(&raw)?;
+    let mosaic = mosaic(&raw)?;
+    raw.apply_scaling().map_err(|e| e.to_string())?;
+    limit_highlights(&mut raw);
+    let steps = vec![ProcessingStep::Demosaic, ProcessingStep::CropActiveArea];
+    let Intermediate::ThreeColor(mut image) = (RawDevelop { steps })
+        .develop_intermediate(&raw)
+        .map_err(|e| e.to_string())?
+    else {
+        return Err(UNSUPPORTED.to_owned());
+    };
+
+    let clean = denoise(&mosaic)?;
+    let overexposed = overexposed(&mosaic);
+    let limits = highlight_limits([0, 1, 2].map(|color| raw.wb_coeffs[color]));
+    let (left, top) = mosaic.offset;
+    let width = image.width;
+    let rows = image.data.par_chunks_exact_mut(width).skip(top);
+    rows.zip(clean.par_chunks_exact(mosaic.width))
+        .enumerate()
+        .for_each(|(y, (row, clean))| {
+            for (x, (pixel, clean)) in row[left..].iter_mut().zip(clean).enumerate() {
+                // There is hardly any noise, but the lost details would confuse
+                // the model.
+                let original = overexposed[y / 2 * (mosaic.width / 2) + x / 2];
+                for color in 0..3 {
+                    let clean = clean[color].min(limits[color]);
+                    pixel[color] = clean + (pixel[color] - clean) * original;
+                }
+            }
+        });
+
+    // From here on, it is like a file that was never a mosaic.
+    raw.photometric = RawPhotometricInterpretation::LinearRaw;
+    raw.cpp = 3;
+    (raw.width, raw.height) = (image.width, image.height);
+    raw.data = RawImageData::Float(image.data.into_flattened());
+    match develop(&raw)? {
+        Intermediate::ThreeColor(image) => Ok(image.data),
+        _ => Err(UNSUPPORTED.to_owned()),
+    }
+}
+
+const UNSUPPORTED: &str = "Not supported for this camera";
+
+fn can_denoise(raw: &RawImage) -> Result<(), &'static str> {
+    match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(config)
+            if raw.cpp == 1 && config.cfa.width == 2 && config.cfa.is_rgb() =>
+        {
+            Ok(())
+        }
+        _ => Err(UNSUPPORTED),
+    }
+}
+
+/// Unlike rawler, this keeps values below black. Without them, noise would make
+/// dark areas brighter.
+fn mosaic(raw: &RawImage) -> Result<Mosaic, String> {
+    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return Err(UNSUPPORTED.to_owned());
+    };
+    let whole = Rect::new_with_points(
+        Default::default(),
+        rawler::imgop::Point::new(raw.width, raw.height),
+    );
+    let area = raw.active_area.unwrap_or(whole);
+    let starts = [(0, 0), (1, 0), (0, 1), (1, 1)];
+    let is_red = |&(x, y): &(usize, usize)| config.cfa.color_at(area.p.y + y, area.p.x + x) == 0;
+    let offset = starts.into_iter().find(is_red).ok_or(UNSUPPORTED)?;
+    let (left, top) = (area.p.x + offset.0, area.p.y + offset.1);
+    let width = (area.d.w - offset.0) / 2 * 2;
+    let height = (area.d.h - offset.1) / 2 * 2;
+    if width == 0 || height == 0 {
+        return Err(UNSUPPORTED.to_owned());
+    }
+    let (black, white) = (
+        raw.blacklevel.as_bayer_array(),
+        raw.whitelevel.as_bayer_array(),
+    );
+    let data = raw.data.as_f32();
+    let mut values = vec![0.0; width * height];
+    let rows = values.par_chunks_exact_mut(width).enumerate();
+    rows.for_each(|(y, row)| {
+        let y = top + y;
+        let source = &data[y * raw.width + left..][..width];
+        for (x, (value, source)) in row.iter_mut().zip(source).enumerate() {
+            let i = y % 2 * 2 + (left + x) % 2;
+            *value = (source - black[i]) / (white[i] - black[i]);
+        }
+    });
+    Ok(Mosaic {
+        width,
+        height,
+        values,
+        offset,
+    })
+}
+
+/// For each group of 2 × 2 pixels, how much of the original to use: overexposed
+/// ones, and bright ones near them. There is hardly any noise, but the lost
+/// details confuse the model.
+fn overexposed(mosaic: &Mosaic) -> Vec<f32> {
+    /// How far away the model is still confused.
+    const NEAR: usize = 16;
+    let (width, height) = (mosaic.width / 2, mosaic.height / 2);
+    let highest: Vec<f32> = mosaic
+        .values
+        .par_chunks_exact(mosaic.width * 2)
+        .flat_map_iter(|rows| {
+            let (first, second) = rows.split_at(mosaic.width);
+            let groups = first.chunks_exact(2).zip(second.chunks_exact(2));
+            groups.map(|(a, b)| a[0].max(a[1]).max(b[0]).max(b[1]))
+        })
+        .collect();
+    let highest = spread(&highest, width, height, 1, f32::max);
+    let smoothstep = |value: f32, from: f32, to: f32| {
+        let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let lost: Vec<f32> = highest
+        .par_iter()
+        .map(|highest| smoothstep(*highest, 0.85, 0.98))
+        .collect();
+    // Fades out over the same distance.
+    let near = spread(&lost, width, height, NEAR, f32::max);
+    let sums = spread(&near, width, height, NEAR / 2, |a, b| a + b);
+    let count = (2 * (NEAR / 2) + 1).pow(2) as f32;
+    let pixels = highest.par_iter().zip(lost).zip(sums);
+    pixels
+        .map(|((highest, lost), sum)| {
+            let near = (sum / count).min(1.0);
+            lost.max(near * smoothstep(*highest, 0.05, 0.25))
+        })
+        .collect()
+}
+
+/// Combines each value with all in a square around it.
+fn spread(
+    values: &[f32],
+    width: usize,
+    height: usize,
+    radius: usize,
+    combine: fn(f32, f32) -> f32,
+) -> Vec<f32> {
+    let around = |i: usize, size: usize| i.saturating_sub(radius)..(i + radius + 1).min(size);
+    let mut wide = vec![0.0; values.len()];
+    let rows = wide
+        .par_chunks_exact_mut(width)
+        .zip(values.par_chunks_exact(width));
+    rows.for_each(|(wide, values)| {
+        for (x, wide) in wide.iter_mut().enumerate() {
+            *wide = values[around(x, width)].iter().copied().fold(0.0, combine);
+        }
+    });
+    let mut result = vec![0.0; values.len()];
+    let rows = result.par_chunks_exact_mut(width).enumerate();
+    rows.for_each(|(y, result)| {
+        for wide in around(y, height).map(|y| &wide[y * width..][..width]) {
+            for (result, wide) in result.iter_mut().zip(wide) {
+                *result = combine(*result, *wide);
+            }
+        }
+    });
+    result
+}
+
+/// Everything but the sRGB curve: the shader needs linear light.
+fn develop(raw: &RawImage) -> Result<Intermediate, String> {
+    let mut develop = RawDevelop::default();
+    let done = [ProcessingStep::Rescale, ProcessingStep::SRgb];
+    develop.steps.retain(|step| !done.contains(step));
+    develop.develop_intermediate(raw).map_err(|e| e.to_string())
 }
 
 fn decode(path: &Path) -> Result<Photo, String> {
@@ -91,13 +305,7 @@ fn decode(path: &Path) -> Result<Photo, String> {
     raw.apply_scaling().map_err(|e| e.to_string())?;
     limit_highlights(&mut raw);
 
-    // Everything but the sRGB curve: the shader needs linear light.
-    let mut develop = RawDevelop::default();
-    let done = [ProcessingStep::Rescale, ProcessingStep::SRgb];
-    develop.steps.retain(|step| !done.contains(step));
-    let image = develop
-        .develop_intermediate(&raw)
-        .map_err(|e| e.to_string())?;
+    let image = develop(&raw)?;
 
     let (width, height) = (image.dim().w, image.dim().h);
     let pixels = match image {
@@ -122,6 +330,7 @@ fn decode(path: &Path) -> Result<Photo, String> {
         curve,
         has_curve: false,
         lens,
+        can_denoise: can_denoise(&raw),
     })
 }
 
