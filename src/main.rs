@@ -56,7 +56,7 @@ use loader::Loader;
 use navigator::Picture;
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
-use tools::{DENOISE, DENOISE_FULLY, PanelPhoto, Request, ToolsPanel, Values};
+use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, Values};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
@@ -128,6 +128,7 @@ struct App {
     view: View,
     /// Shows the photo without edits.
     compare: bool,
+    hidden: Hidden,
     /// The photo in the main view.
     current: Option<PathBuf>,
     /// Edits of the current photo.
@@ -186,6 +187,7 @@ impl App {
             tools: ToolsPanel::default(),
             view: View::default(),
             compare: false,
+            hidden: Hidden::default(),
             current: None,
             values: Values::default(),
             edits: HashMap::new(),
@@ -348,7 +350,8 @@ impl App {
         self.update_denoised();
         self.info.request(self.current.as_deref());
         self.update_histogram(ctx);
-        let edits = (self.current_edits(), self.compare);
+        let edits = self.current_edits();
+        let (compare, hidden) = (self.compare, self.hidden.clone());
         SidePanel::right("tools")
             .resizable(true)
             .default_width(330.0)
@@ -378,8 +381,13 @@ impl App {
                     show_message(ui, bottom, warning, theme::accent(), true);
                 }
             });
+        self.hidden.update(&self.values);
         // The navigator was drawn before these changes.
-        if (self.current_edits(), self.compare) != edits || self.view != view {
+        if self.current_edits() != edits
+            || self.compare != compare
+            || self.hidden != hidden
+            || self.view != view
+        {
             ctx.request_repaint();
         }
         // A drag is a single change.
@@ -507,7 +515,8 @@ impl App {
             histogram: self.histogram.as_ref().and_then(Histogram::bins),
             picture,
             view: &mut self.view,
-            compare: self.compare,
+            compare: &mut self.compare,
+            hidden: &mut self.hidden,
             is_open: self.current.is_some(),
             denoise,
         };
@@ -597,22 +606,26 @@ impl App {
         }
     }
 
+    /// The edits the photo is shown with at the moment.
+    fn shown_values(&self) -> Values {
+        if self.compare {
+            Values::default()
+        } else {
+            self.hidden.apply(&self.values)
+        }
+    }
+
     fn update_histogram(&mut self, ctx: &egui::Context) {
+        let values = self.shown_values();
         let Some(histogram) = &mut self.histogram else {
             return;
-        };
-        let original = Values::default();
-        let values = if self.compare {
-            &original
-        } else {
-            &self.values
         };
         let photo = self.current.as_ref().and_then(|path| {
             let photo = self.loader.as_ref()?.get(path)?.ok()?;
             let crop = self.crop.unwrap_or(Crop::WHOLE);
             let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
                 .map(|corner| crop.to_photo(corner, photo.size()));
-            Some((photo, corners, values))
+            Some((photo, corners, &values))
         });
         histogram.update(ctx, photo);
     }
@@ -661,6 +674,7 @@ impl App {
             self.values = values;
             // Otherwise, nothing would seem to happen.
             self.compare = false;
+            self.hidden.clear();
         }
     }
 
@@ -927,6 +941,7 @@ impl App {
         // The view stays, to compare the same place in similar photos.
         self.current = selected;
         self.compare = false;
+        self.hidden.clear();
     }
 
     /// Saves the edits of the current photo, if there are new ones.
@@ -1112,20 +1127,15 @@ impl App {
             return;
         };
         let mut action = None;
+        let values = self.shown_values();
         match self.loader.as_ref().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {
-                let original = Values::default();
-                let values = if self.compare {
-                    &original
-                } else {
-                    &self.values
-                };
                 if let Some(tool) = &mut self.crop_tool {
                     action = tool.interact(ui, &response, area);
                     let corners = [area.left_top(), area.right_top(), area.left_bottom()]
                         .map(|corner| tool.to_photo(corner, area));
                     let frame = tool.frame(area);
-                    ui.painter().add(photo.paint(area, corners, frame, values));
+                    ui.painter().add(photo.paint(area, corners, frame, &values));
                     tool.paint(ui, area);
                 } else {
                     let crop = self.crop.unwrap_or(Crop::WHOLE);
@@ -1136,12 +1146,17 @@ impl App {
                         let corners = [uv.left_top(), uv.right_top(), uv.left_bottom()]
                             .map(|corner| crop.to_photo(corner.to_vec2(), photo.size()));
                         ui.painter()
-                            .add(photo.paint(visible, corners, rect, values));
+                            .add(photo.paint(visible, corners, rect, &values));
                     }
                 }
-                if self.compare {
+                let message = if self.compare {
+                    Some("Original".to_owned())
+                } else {
+                    self.hidden.message(&self.values)
+                };
+                if let Some(message) = message {
                     let badge = area.with_max_y(area.top() + 56.0);
-                    show_message(ui, badge, "Original", theme::text(), true);
+                    show_message(ui, badge, &message, theme::text(), true);
                 }
                 let complete = |loader: &Loader| loader.is_complete(current);
                 if !self.loader.as_ref().is_some_and(complete) {

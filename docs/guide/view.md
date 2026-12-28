@@ -26,6 +26,20 @@ When you switch to another photo, the zoom and the place stay.
 Press ++b++, or click "Compare". The photo appears without your edits, with
 "Original" at the top. The crop stays, so that you can compare the same part.
 
+## See what one tool does
+
+Click the eye next to the name of a tool. The photo appears without this tool, but
+with all other edits. Click again to bring it back.
+
+For example, zoom to 100% and click the eye of "Noise reduction" to see what
+happens to the noise and the details.
+
+- The eye appears once you have changed something in the tool. The crop has none.
+- At the top of the photo, you see what is missing, such as "Without Tone".
+- This only changes what you see. Your edits stay, also when you copy or export
+  them. To remove them, click the round arrow.
+- The tool comes back by itself when you change it, or go to another photo.
+
 ## Read the histogram
 
 The histogram shows how the brightness is spread, from black on the left to white

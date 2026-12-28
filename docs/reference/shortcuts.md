@@ -35,6 +35,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | 100% | ++ctrl+1++ |
 | Switch between the two | Double-click |
 | Compare with the original | ++b++ |
+| See the photo without one tool | Click the eye next to its name |
 
 ## Sliders
 

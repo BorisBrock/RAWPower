@@ -36,6 +36,8 @@ narrower.
 - **Add it to your favorites** with its star. They are in the first tab.
 - **Reset the whole tool** with the round arrow next to the star. It appears
   once you have changed something.
+- **See the photo without the tool** with the eye next to the round arrow.
+  [More about this](../guide/view.md#see-what-one-tool-does)
 
 The app remembers this arrangement for all photos.
 

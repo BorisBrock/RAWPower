@@ -208,6 +208,64 @@ pub fn shader_values(values: &Values) -> [f32; SETTINGS.len()] {
     std::array::from_fn(|i| (values[i] * SETTINGS[i].scale) as f32)
 }
 
+/// Tools the photo is shown without, to see their effect. Their edits stay.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Hidden {
+    /// By name, with the values from when it was hidden: changing them shows
+    /// the tool again.
+    tools: BTreeMap<&'static str, Values>,
+}
+
+impl Hidden {
+    /// In the order of the panel.
+    fn tools(&self, values: &Values) -> impl Iterator<Item = &'static Tool> {
+        TOOLS.iter().filter(|tool| self.contains(tool, values))
+    }
+
+    fn contains(&self, tool: &Tool, values: &Values) -> bool {
+        let hidden = self.tools.get(tool.name);
+        hidden.is_some_and(|old| tool.settings().iter().all(|i| old[*i] == values[*i]))
+    }
+
+    fn toggle(&mut self, tool: &Tool, values: &Values) {
+        if self.contains(tool, values) {
+            self.tools.remove(tool.name);
+        } else {
+            self.tools.insert(tool.name, *values);
+        }
+    }
+
+    /// Forgets tools that have changed, so that undo does not hide them again.
+    pub fn update(&mut self, values: &Values) {
+        let kept = self.tools(values).map(|tool| tool.name).collect::<Vec<_>>();
+        self.tools.retain(|name, _| kept.contains(name));
+    }
+
+    pub fn clear(&mut self) {
+        self.tools.clear();
+    }
+
+    /// The values to show the photo with.
+    pub fn apply(&self, values: &Values) -> Values {
+        let mut shown = *values;
+        for i in self.tools(values).flat_map(Tool::settings) {
+            shown[*i] = 0.0;
+        }
+        shown
+    }
+
+    /// Tells what is missing in the photo; `None` if nothing is.
+    pub fn message(&self, values: &Values) -> Option<String> {
+        let names: Vec<_> = self.tools(values).map(|tool| tool.name).collect();
+        match names[..] {
+            [] => None,
+            [name] => Some(format!("Without {name}")),
+            [first, second] => Some(format!("Without {first} and {second}")),
+            _ => Some(format!("Without {} tools", names.len())),
+        }
+    }
+}
+
 /// What a tool shows below its name.
 enum Content {
     /// Indices in `SETTINGS`.
@@ -436,8 +494,9 @@ pub struct PanelPhoto<'a> {
     pub histogram: Option<&'a Bins>,
     pub picture: Picture<'a>,
     pub view: &'a mut View,
-    /// Whether the navigator shows the photo without edits.
-    pub compare: bool,
+    /// Whether the photo is shown without edits.
+    pub compare: &'a mut bool,
+    pub hidden: &'a mut Hidden,
     /// Whether there is a photo at all.
     pub is_open: bool,
     pub denoise: Status,
@@ -576,13 +635,12 @@ impl ToolsPanel {
             _ => String::new(),
         };
         section(ui, "Navigator", &zoom, &mut self.layout.navigator, |ui| {
-            let original = Values::default();
-            let values = if photo.compare {
-                &original
+            let values = if *photo.compare {
+                Values::default()
             } else {
-                &*photo.values
+                photo.hidden.apply(photo.values)
             };
-            navigator::show(ui, photo.view, &photo.picture, *photo.crop, values);
+            navigator::show(ui, photo.view, &photo.picture, *photo.crop, &values);
         });
         let searching = !self.search.trim().is_empty();
         if !searching {
@@ -779,9 +837,14 @@ impl ToolsPanel {
             text = painter.text(at, Align2::LEFT_CENTER, tab, font, theme::text_dim());
         }
         let edited = tool.is_edited(photo);
+        let hidden = photo.hidden.contains(tool, photo.values);
         if edited {
             let dot = pos2(text.right() + 8.0, left.y);
-            painter.circle_filled(dot, 2.5, theme::accent());
+            if hidden {
+                painter.circle_stroke(dot, 2.5, Stroke::new(1.0_f32, theme::accent()));
+            } else {
+                painter.circle_filled(dot, 2.5, theme::accent());
+            }
         }
 
         let center = rect.right_center() - vec2(10.0, 0.0);
@@ -806,6 +869,27 @@ impl ToolsPanel {
             if icon_button(ui, center, "⟲", &name, &name, false).clicked() {
                 tool.reset(photo);
             }
+            // Like when comparing, the crop always stays.
+            if !tool.settings().is_empty() {
+                Self::hide_button(ui, center - vec2(26.0, 0.0), tool, hidden, photo);
+            }
+        }
+    }
+
+    fn hide_button(ui: &Ui, center: Pos2, tool: &Tool, hidden: bool, photo: &mut PanelPhoto) {
+        let name = match hidden {
+            true => format!("Show the effect of {}", tool.name),
+            false => format!("Hide the effect of {}", tool.name),
+        };
+        if icon_button(ui, center, "👁", &name, &name, hidden).clicked() {
+            photo.hidden.toggle(tool, photo.values);
+            // Otherwise, nothing would seem to happen.
+            *photo.compare = false;
+        }
+        if hidden {
+            let line = [center + vec2(-7.0, 6.0), center + vec2(7.0, -6.0)];
+            let stroke = Stroke::new(1.5_f32, theme::accent());
+            ui.painter().line_segment(line, stroke);
         }
     }
 }

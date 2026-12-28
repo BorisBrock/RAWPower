@@ -522,6 +522,66 @@ fn resetting_a_tool_leaves_the_others() {
 }
 
 #[test]
+fn hiding_a_tool_keeps_its_edits() {
+    let mut h = app(1.0);
+    h.state_mut().values[5] = 30.0;
+    h.run();
+    let edits = h.state().values;
+    let mut without_tone = edits;
+    without_tone[0] = 0.0;
+    let hide = |h: &mut Harness<'_, App>| {
+        h.get_by_label("Hide the effect of Tone").click();
+        h.run();
+    };
+
+    // Clicking again shows it, and also ends comparing.
+    h.state_mut().compare = true;
+    hide(&mut h);
+    assert!(!h.state().compare);
+    assert_eq!(h.state().shown_values(), without_tone);
+    assert_eq!(h.state().values, edits, "exports and copies include it");
+    h.get_by_label("Show the effect of Tone").click();
+    h.run();
+    assert_eq!(h.state().shown_values(), edits);
+
+    // Changing another tool leaves it hidden, changing itself does not.
+    hide(&mut h);
+    h.state_mut().values[5] = 40.0;
+    h.run();
+    assert_eq!(h.state().shown_values()[0], 0.0);
+    h.state_mut().values[2] = 10.0;
+    h.run();
+    assert_eq!(h.state().shown_values(), h.state().values);
+    // Not even when the change is taken back.
+    h.state_mut().values[2] = 0.0;
+    h.run();
+    assert_eq!(h.state().shown_values(), h.state().values);
+
+    hide(&mut h);
+    h.get_by_label("Reset all of Tone").click();
+    h.run();
+    assert!(h.query_by_label_contains("the effect of Tone").is_none());
+}
+
+#[test]
+fn hidden_tools_return_with_the_next_photo() {
+    let folder = Folder::new("hidden");
+    for name in ["a.ARW", "b.ARW"] {
+        fs::write(folder.0.join(name), fake_raw([90, 90, 90], 1)).unwrap();
+    }
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    h.state_mut().values[0] = 1.0;
+    h.run_steps(3);
+    h.get_by_label("Hide the effect of Tone").click();
+    h.run_steps(3);
+    assert_eq!(h.state().shown_values()[0], 0.0);
+    press(&mut h, Key::ArrowRight);
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(h.state().shown_values()[0], 1.0);
+}
+
+#[test]
 fn planned_tools_change_nothing() {
     let mut h = app(0.0);
     open_tab(&mut h, "Detail");
@@ -1704,6 +1764,17 @@ fn denoise_strength_mixes_with_the_original() {
     let half = pixel(&mut h, 0.7, 0.7);
     assert!(half[0] > grey[0] + 10 && half[0] < clean[0] - 10);
     h.state_mut().compare = true;
+    h.run();
+    assert_eq!(pixel(&mut h, 0.7, 0.7), grey);
+    h.state_mut().compare = false;
+    h.run();
+    assert_eq!(pixel(&mut h, 0.7, 0.7), half);
+    open_tab(&mut h, "Detail");
+    h.get_by_label("Hide the effect of Noise reduction").click();
+    h.run();
+    h.render().unwrap().save("target/hidden.png").unwrap();
+    // `pixel` needs the slider "Exposure".
+    h.state_mut().tools.tab = Tab::Light;
     h.run();
     assert_eq!(pixel(&mut h, 0.7, 0.7), grey);
 }
