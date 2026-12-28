@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use rawler::Orientation;
+use rayon::prelude::*;
 
 use crate::{
     App,
@@ -318,8 +319,13 @@ fn wait_until(h: &mut Harness<'_, App>, done: impl Fn(&App) -> bool) {
 
 /// A minimal TIFF-based RAW file with only an embedded JPEG preview.
 fn fake_raw(color: [u8; 3], orientation: u16) -> Vec<u8> {
+    let preview = image::RgbImage::from_pixel(1200, 800, image::Rgb(color));
+    fake_raw_with(&preview, orientation)
+}
+
+fn fake_raw_with(preview: &image::RgbImage, orientation: u16) -> Vec<u8> {
     let mut jpeg = Vec::new();
-    image::RgbImage::from_pixel(1200, 800, image::Rgb(color))
+    preview
         .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut jpeg))
         .unwrap();
     let entries = [
@@ -806,30 +812,72 @@ fn broken_and_missing_files_give_an_error() {
     assert!(raw::load("does-not-exist.arw".as_ref()).is_err());
 }
 
-/// Writes target/app.png, with generated photos.
+/// A drawn landscape in linear light: sky, sun and rows of hills.
+fn landscape(width: usize, height: usize, seed: f32) -> Vec<[f32; 3]> {
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t.clamp(0.0, 1.0))
+    };
+    let warmth = (seed * 1.7).sin() * 0.5 + 0.5;
+    let horizon = mix([0.45, 0.6, 0.75], [0.95, 0.42, 0.16], warmth);
+    let zenith = mix([0.05, 0.17, 0.5], [0.08, 0.07, 0.25], warmth);
+    let near = mix([0.02, 0.06, 0.02], [0.03, 0.02, 0.05], warmth);
+    let sun = (0.5 + 0.3 * (seed * 2.3).sin(), 0.36);
+    let aspect = width as f32 / height as f32;
+    (0..width * height)
+        .into_par_iter()
+        .map(|i| {
+            let x = (i % width) as f32 / width as f32;
+            let y = (i / width) as f32 / height as f32;
+            let distance = ((x - sun.0) * aspect).hypot(y - sun.1);
+            let mut color = mix(zenith, horizon, y / 0.6);
+            color = mix(color, [1.0, 0.85, 0.6], 0.6 * (-distance * 5.0).exp());
+            color = mix(color, [1.0, 0.97, 0.88], (0.052 - distance) * 300.0);
+            for layer in 0..5 {
+                let l = layer as f32;
+                let phase = seed * 3.1 + l * 2.4;
+                let ridge = 0.5
+                    + 0.1 * l
+                    + 0.05 * (x * (5.0 + l) + phase).sin()
+                    + 0.02 * (x * (13.0 + 3.0 * l) + phase * 2.0).sin()
+                    + 0.004 * (x * 70.0 + phase * 5.0).sin();
+                let hill = mix(horizon, near, 0.35 + 0.16 * l);
+                color = mix(color, hill, (y - ridge) * height as f32);
+            }
+            color
+        })
+        .collect()
+}
+
+/// Writes target/app.png, which is also the picture in the README.
 #[test]
 #[ignore]
 fn screenshot() {
-    let folder = Folder::new("Holiday");
+    let parent = Folder::new("screenshot");
+    let folder = parent.0.join("Landscapes");
+    fs::create_dir(&folder).unwrap();
     for i in 0..60_u32 {
-        let color = [
-            (i * 47 % 200) as u8,
-            (i * 91 % 200) as u8,
-            (i * 29 % 200) as u8,
-        ];
-        let orientation = if i % 5 == 1 { 8 } else { 1 };
-        let file = folder.0.join(format!("DSC{i:05}.ARW"));
-        fs::write(file, fake_raw(color, orientation)).unwrap();
+        let pixels = landscape(600, 400, i as f32);
+        let preview = image::RgbImage::from_fn(600, 400, |x, y| {
+            let pixel = pixels[(y * 600 + x) as usize];
+            image::Rgb(pixel.map(|v| (v.powf(1.0 / 2.2) * 255.0) as u8))
+        });
+        let file = folder.join(format!("DSC{:05}.ARW", 412 + i));
+        fs::write(file, fake_raw_with(&preview, 1)).unwrap();
     }
-    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let mut h = gpu_app(&Photo {
+        width: 2400,
+        height: 1600,
+        pixels: landscape(2400, 1600, 0.0),
+        orientation: Orientation::Normal,
+    });
     let path = h.state().current.clone().unwrap();
     let loader = h.state_mut().loader.as_mut().unwrap();
     let photo = loader.get(&path).unwrap().clone();
-    loader.insert(folder.0.join("DSC00000.ARW"), photo);
+    loader.insert(folder.join("DSC00412.ARW"), photo);
     let ctx = h.ctx.clone();
-    h.state_mut().open(&ctx, folder.0.clone());
+    h.state_mut().open(&ctx, folder);
     wait_until(&mut h, |app| app.library.loaded_count() >= 24);
-    h.state_mut().values = [0.4, 0.0, 25.0, -60.0, 30.0, 0.0, 0.0, 20.0, 0.0];
+    h.state_mut().values = [0.4, 0.0, 25.0, -30.0, 40.0, 0.0, 0.0, 20.0, 0.0];
     h.run_steps(30);
     h.render().unwrap().save("target/app.png").unwrap();
 }

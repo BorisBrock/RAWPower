@@ -3,6 +3,9 @@ name = "raw-power"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+description = "A fast, GPU-accelerated RAW photo editor"
+license = "MIT"
+repository = "https://github.com/BorisBrock/RAWPower"
 
 [dependencies]
 eframe = { version = "0.33.3", features = ["wgpu"] }
