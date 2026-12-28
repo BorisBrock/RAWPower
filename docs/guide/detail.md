@@ -81,7 +81,3 @@ follows your crop.
 
 To remove dark corners caused by the lens, use the
 [lens correction](lens.md) instead.
-
-## Not working yet
-
-Grain is marked with "Soon".

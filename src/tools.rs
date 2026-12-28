@@ -508,7 +508,7 @@ enum Shown {
     Only(Vec<usize>),
 }
 
-const TOOLS: [Tool; 16] = [
+const TOOLS: [Tool; 15] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -574,13 +574,6 @@ const TOOLS: [Tool; 16] = [
         false,
         "dark corners edges effect",
         Content::Settings(&[VIGNETTE]),
-    ),
-    Tool::new(
-        "Grain",
-        Tab::Detail,
-        false,
-        "film analog effect",
-        Content::Planned(&[("Amount", false), ("Size", false)]),
     ),
     Tool::new(
         "Crop & straighten",
