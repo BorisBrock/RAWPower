@@ -12,6 +12,7 @@ mod histogram;
 mod icon;
 mod info;
 mod jpeg;
+mod layers;
 mod lens;
 mod lensfun;
 mod library;
@@ -56,6 +57,7 @@ use export_dialog::{Answer, ExportDialog, Scope};
 use gpu::{GpuPhoto, Output, Renderer};
 use histogram::Histogram;
 use info::InfoLoader;
+use layers::{BACKGROUND, LayerId, Layers, Place, Stack};
 use library::{EditsRequest, Library};
 use loader::Loader;
 use navigator::Picture;
@@ -80,6 +82,8 @@ const COMPARE: Key = Key::B;
 const CROP: Key = Key::R;
 /// Picks a color for the color editor.
 const PICK: Key = Key::P;
+/// Shows the mask of the selected layer.
+const MASK: Key = Key::M;
 const SWAP: Key = Key::X;
 /// The same key as `SWAP`, which only works while cropping.
 const REJECT: Key = Key::X;
@@ -144,11 +148,16 @@ struct App {
     hidden: Hidden,
     /// The photo in the main view.
     current: Option<PathBuf>,
-    /// Edits of the current photo.
+    /// Edits of the current photo; the values are those of the background.
     values: Values,
     crop: Option<Crop>,
+    layers: Layers,
+    /// The layer the tools change.
+    selected: LayerId,
+    /// Whether the photo is shown with its mask.
+    show_mask: bool,
     /// Copied edits, and the name of their photo. The crop is not among them,
-    /// as it rarely fits another photo.
+    /// as it rarely fits another photo, and neither are the layers.
     copied: Option<(String, Values)>,
     /// Set while cropping. Changes go to `crop` when done.
     crop_tool: Option<CropTool>,
@@ -213,6 +222,9 @@ impl App {
             saver: Saver::new(ctx),
             last_edits: Edits::default(),
             crop: None,
+            layers: Layers::default(),
+            selected: BACKGROUND,
+            show_mask: false,
             copied: None,
             crop_tool: None,
             picker: renderer.map(Picker::new),
@@ -372,8 +384,13 @@ impl App {
         self.update_denoised();
         self.info.request(self.current.as_deref());
         self.update_histogram(ctx);
+        // Undo may have removed it.
+        if self.layers.find(self.selected).is_none() {
+            self.selected = BACKGROUND;
+        }
         let edits = self.current_edits();
         let (compare, hidden) = (self.compare, self.hidden.clone());
+        let (selected, show_mask) = (self.selected, self.show_mask);
         SidePanel::right("tools")
             .resizable(true)
             .default_width(330.0)
@@ -403,11 +420,17 @@ impl App {
                     show_message(ui, bottom, warning, theme::accent(), true);
                 }
             });
-        self.hidden.update(&self.values);
+        self.hidden.update(&self.stack());
+        if self.selected != selected {
+            self.picking = false;
+            self.tools.reset_selection();
+        }
         // The navigator was drawn before these changes.
         if self.current_edits() != edits
             || self.compare != compare
             || self.hidden != hidden
+            || self.selected != selected
+            || self.show_mask != show_mask
             || self.view != view
         {
             ctx.request_repaint();
@@ -462,7 +485,7 @@ impl App {
             Scope::Shown => self.library.shown_paths(),
         };
         let with_edits = |photo: PathBuf| {
-            let edits = self.edits.get(&photo).copied();
+            let edits = self.edits.get(&photo).cloned();
             (photo, edits)
         };
         self.exporter.add(Job {
@@ -530,9 +553,24 @@ impl App {
             },
         };
         let pick_problem = self.pick_problem();
+        let size = self.photo_size();
+        let shown = self.shown_stack();
+        let layer = self.selected;
+        // The panel can also change the list of layers.
+        let mut layer_values = self.layers.find(layer).map(|layer| layer.values);
+        let (values, background) = match &mut layer_values {
+            Some(values) => (values, Some(&mut self.values)),
+            None => (&mut self.values, None),
+        };
         let mut photo = PanelPhoto {
-            size: self.photo_size(),
-            values: &mut self.values,
+            size,
+            values,
+            background,
+            layers: &mut self.layers,
+            selected: &mut self.selected,
+            layer,
+            show_mask: &mut self.show_mask,
+            shown,
             crop: &mut self.crop,
             info: self.info.get(),
             histogram: self.histogram.as_ref().and_then(Histogram::bins),
@@ -546,6 +584,9 @@ impl App {
             pick_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
+        if let Some(values) = layer_values {
+            self.layers.change(layer, |layer| layer.values = values);
+        }
         if matches!(request, Ok(Some(_))) {
             // The dialogs and the denoiser come before the tools.
             ui.ctx().request_repaint();
@@ -581,7 +622,9 @@ impl App {
             Some(Err(_)) => Some("No photo"),
             // The preview has other colors.
             _ if !loader.is_complete(current) => Some("Loading…"),
-            _ if self.values.color_edits.is_full() => Some("There is no space for more edits"),
+            _ if self.selected_values().color_edits.is_full() => {
+                Some("There is no space for more edits")
+            }
             _ => None,
         }
     }
@@ -591,12 +634,14 @@ impl App {
     }
 
     fn add_color_edit(&mut self, color: [f32; 3]) {
-        if let Some(index) = self.values.color_edits.add(ColorEdit::around(color)) {
+        let mut index = None;
+        self.change_selected(|values| index = values.color_edits.add(ColorEdit::around(color)));
+        if let Some(index) = index {
             self.tools.select_color_edit(index);
             // Otherwise, nothing would seem to happen.
             self.compare = false;
         }
-        if self.values.color_edits.is_full() {
+        if self.selected_values().color_edits.is_full() {
             self.picking = false;
         }
     }
@@ -607,7 +652,7 @@ impl App {
             let loader = self.loader.as_ref()?;
             loader.get(path)?.ok().filter(|_| loader.is_complete(path))
         });
-        self.values[DENOISE] > 0.0
+        self.stack().uses(DENOISE)
             && photo.is_some_and(|photo| photo.can_denoise().is_ok() && !photo.is_denoised())
     }
 
@@ -652,9 +697,11 @@ impl App {
             if let Some(denoiser) = &self.denoiser {
                 denoiser.download();
             }
-            if self.values[DENOISE] == 0.0 {
-                self.values[DENOISE] = DENOISE_FULLY;
-            }
+            self.change_selected(|values| {
+                if values[DENOISE] == 0.0 {
+                    values[DENOISE] = DENOISE_FULLY;
+                }
+            });
         }
         if confirmed || cancelled || modal.should_close() {
             self.confirm_download = false;
@@ -662,16 +709,38 @@ impl App {
     }
 
     /// The edits the photo is shown with at the moment.
-    fn shown_values(&self) -> Values {
+    fn shown_stack(&self) -> Stack {
         if self.compare {
-            UNEDITED
+            UNEDITED.into()
         } else {
-            self.hidden.apply(&self.values)
+            self.hidden.apply(&self.stack())
+        }
+    }
+
+    fn stack(&self) -> Stack {
+        Stack {
+            background: self.values,
+            layers: self.layers.clone(),
+        }
+    }
+
+    /// The values that the tools change.
+    fn selected_values(&self) -> &Values {
+        let layer = self.layers.find(self.selected);
+        layer.map_or(&self.values, |layer| &layer.values)
+    }
+
+    fn change_selected(&mut self, change: impl FnOnce(&mut Values)) {
+        if self.layers.find(self.selected).is_some() {
+            self.layers
+                .change(self.selected, |layer| change(&mut layer.values));
+        } else {
+            change(&mut self.values);
         }
     }
 
     fn update_histogram(&mut self, ctx: &egui::Context) {
-        let values = self.shown_values();
+        let stack = self.shown_stack();
         let Some(histogram) = &mut self.histogram else {
             return;
         };
@@ -680,7 +749,7 @@ impl App {
             let crop = self.crop.unwrap_or(Crop::WHOLE);
             let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
                 .map(|corner| crop.to_photo(corner, photo.size()));
-            Some((photo, corners, &values))
+            Some((photo, corners, &stack))
         });
         histogram.update(ctx, photo);
     }
@@ -691,7 +760,7 @@ impl App {
         if edits != self.settled {
             if let Some(path) = &self.current {
                 self.undo
-                    .push(Undo::Edits(path.clone(), Box::new(self.settled)));
+                    .push(Undo::Edits(path.clone(), Box::new(self.settled.clone())));
             }
             self.settled = edits;
         }
@@ -719,7 +788,7 @@ impl App {
         self.library.can_paste = true;
     }
 
-    /// Replaces the edits of the current photo, except for its crop.
+    /// Replaces the edits of the current photo, except for its crop and layers.
     fn paste_edits(&mut self) {
         if let Some((_, values)) = &self.copied
             && self.current.is_some()
@@ -737,6 +806,7 @@ impl App {
     fn reset_edits(&mut self) {
         self.values = UNEDITED;
         self.crop = None;
+        self.layers = Layers::default();
         self.view.fit();
     }
 
@@ -754,11 +824,8 @@ impl App {
                     if self.crop != edits.crop {
                         self.view.fit();
                     }
-                    Edits {
-                        values: self.values,
-                        crop: self.crop,
-                    } = *edits;
                     self.settled = *edits;
+                    self.use_edits(self.settled.clone());
                 }
             }
             return;
@@ -870,6 +937,9 @@ impl App {
             if self.picking && key(Key::Escape) {
                 self.picking = false;
             }
+            if key(MASK) {
+                self.show_mask = !self.show_mask && self.selected != BACKGROUND;
+            }
             if key(PICK) {
                 self.toggle_picking();
                 if self.picking {
@@ -968,7 +1038,16 @@ impl App {
         Edits {
             values: self.values,
             crop: self.crop,
+            layers: self.layers.clone(),
         }
+    }
+
+    fn use_edits(&mut self, edits: Edits) {
+        Edits {
+            values: self.values,
+            crop: self.crop,
+            layers: self.layers,
+        } = edits;
     }
 
     /// Switches to the photo selected in the library.
@@ -991,21 +1070,20 @@ impl App {
         let mut edits = Edits::default();
         if let Some(path) = &selected {
             if let Some(known) = self.edits.get(path) {
-                edits = *known;
+                edits = known.clone();
             } else {
                 match sidecar::load(path) {
                     Ok(saved) => edits = saved,
                     Err(error) => self.warning = Some(error),
                 }
-                self.edits.insert(path.clone(), edits);
+                self.edits.insert(path.clone(), edits.clone());
             }
         }
-        Edits {
-            values: self.values,
-            crop: self.crop,
-        } = edits;
-        self.last_edits = edits;
-        self.settled = edits;
+        self.last_edits = edits.clone();
+        self.settled = edits.clone();
+        self.use_edits(edits);
+        self.selected = BACKGROUND;
+        self.show_mask = false;
         // The view stays, to compare the same place in similar photos.
         self.current = selected;
         self.picking = false;
@@ -1023,7 +1101,7 @@ impl App {
         if let Some(path) = &self.current
             && self.edits.get(path) != Some(&edits)
         {
-            self.edits.insert(path.clone(), edits);
+            self.edits.insert(path.clone(), edits.clone());
             self.saver.save(path.clone(), edits);
         }
     }
@@ -1056,7 +1134,7 @@ impl App {
         let now = ctx.input(|i| i.time);
         let edits = self.current_edits();
         if edits != self.last_edits {
-            self.last_edits = edits;
+            self.last_edits = edits.clone();
             self.last_change = now;
         }
         let unsaved = self
@@ -1159,7 +1237,9 @@ impl App {
         let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
         let (copy, paste) = (shortcut(&COPY), shortcut(&PASTE));
         let hint = match &self.copied {
-            Some((name, _)) => format!("Use the edits of {name}, except for the crop ({paste})"),
+            Some((name, _)) => {
+                format!("Use the edits of {name}, except for the crop and layers ({paste})")
+            }
             None => format!("Copy the edits of a photo first ({paste})"),
         };
         if ui
@@ -1173,7 +1253,7 @@ impl App {
         if ui
             .add_enabled(enabled, Button::new(names[0]))
             .on_hover_text(format!(
-                "Copy the edits of this photo, except for the crop ({copy})"
+                "Copy the edits of this photo, except for the crop and layers ({copy})"
             ))
             .clicked()
         {
@@ -1199,10 +1279,13 @@ impl App {
             show_message(ui, area, message, theme::text_dim(), false);
             return;
         };
+        let all = self.stack();
         let mut action = None;
         let mut picked = None;
-        let values = self.shown_values();
-        let selection = self.tools.shown_color_edit(&values);
+        let stack = self.shown_stack();
+        let shown = stack.values(self.selected);
+        let selection = shown.and_then(|values| self.tools.shown_color_edit(values));
+        let show_mask = self.show_mask && !self.compare && self.selected != BACKGROUND;
         let time = ui.input(|i| i.time);
         match self.loader.as_ref().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {
@@ -1213,7 +1296,7 @@ impl App {
                     let frame = tool.frame(area);
                     let output = Output::Photo;
                     ui.painter()
-                        .add(photo.paint(area, corners, frame, &values, output));
+                        .add(photo.paint(area, corners, frame, &stack, output));
                     tool.paint(ui, area);
                 } else {
                     let crop = self.crop.unwrap_or(Crop::WHOLE);
@@ -1224,21 +1307,33 @@ impl App {
                     if visible.is_positive() {
                         let corners = [uv.left_top(), uv.right_top(), uv.left_bottom()]
                             .map(|corner| crop.to_photo(corner.to_vec2(), photo.size()));
-                        let output = selection.map_or(Output::Photo, Output::Selection);
+                        let output = match selection {
+                            Some(edit) => Output::Selection(self.selected, edit),
+                            None if show_mask => Output::Mask(self.selected),
+                            None => Output::Photo,
+                        };
                         ui.painter()
-                            .add(photo.paint(visible, corners, rect, &values, output));
+                            .add(photo.paint(visible, corners, rect, &stack, output));
+                    }
+                    if !self.picking && !self.compare {
+                        let place = Place::new(rect, photo.size(), crop);
+                        let visible = ui.rect_contains_pointer(area) || show_mask;
+                        self.layers.change(self.selected, |layer| {
+                            let is_new = layer.values == UNEDITED;
+                            layers::edit_mask(ui, area, &place, layer, visible || is_new);
+                        });
                     }
                     if let Some(picker) = &mut self.picker {
                         let pointer = response.hover_pos().filter(|at| rect.contains(*at));
                         let pointer = pointer.filter(|_| self.picking);
                         // Also while comparing, and as it is before the color edits.
-                        let values = self.hidden.apply(&self.values);
+                        let stack = self.hidden.apply(&all);
                         let place = pointer.map(|at| {
                             let corners = [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)]
                                 .map(|corner| at + corner * PICK_REACH)
                                 .map(|at| (at - rect.min) / rect.size())
                                 .map(|at| crop.to_photo(at, photo.size()));
-                            (photo, corners, &values)
+                            (photo, corners, &stack, self.selected)
                         });
                         let clicked = pointer.is_some() && response.clicked();
                         if clicked {
@@ -1258,7 +1353,7 @@ impl App {
                 } else if selection.is_some() && self.crop_tool.is_none() {
                     Some("Selected colors".to_owned())
                 } else {
-                    self.hidden.message(&self.values)
+                    self.hidden.message(&all)
                 };
                 if let Some(message) = message {
                     let badge = area.with_max_y(area.top() + 56.0);

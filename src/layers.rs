@@ -1,0 +1,1046 @@
+//! Layers: further edits for parts of the photo, chosen by a mask.
+//!
+//! Each layer changes the result of those below it. At the bottom is the background,
+//! which always exists and has the edits for the whole photo.
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    Button, Color32, CursorIcon, Id, Key, Label, Mesh, Pos2, Rect, Response, RichText, ScrollArea,
+    Sense, Shape as Paint, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2,
+    text::{CCursor, CCursorRange},
+    vec2,
+};
+
+use crate::{
+    crop::{Crop, rotate},
+    slider::SettingSlider,
+    theme,
+    tools::{UNEDITED, Values, icon_area, paint_eye},
+};
+
+/// Without the background. Also in `develop.wgsl`.
+pub const MAX_LAYERS: usize = 15;
+/// The smallest and largest radius, as parts of the long edge.
+const RADII: [f64; 2] = [0.005, 5.0];
+/// How far masks can reach beyond the photo.
+const FARTHEST: f64 = 10.0;
+/// The background is no layer of its own, so none has this one.
+pub const BACKGROUND: LayerId = 0;
+
+/// Stays the same when layers are moved, but is not saved.
+pub type LayerId = u32;
+
+/// Which part of the photo a layer changes. Places are relative to the upright photo
+/// with a corrected lens before it is cropped, from 0 to 1.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Shape {
+    /// Everything before `from`, and nothing after `to`.
+    Linear { from: [f64; 2], to: [f64; 2] },
+    /// The inside of an ellipse.
+    Radial {
+        center: [f64; 2],
+        /// As parts of the long edge of the photo.
+        radii: [f64; 2],
+        /// In degrees, clockwise.
+        angle: f64,
+        /// How much of it fades out, from 0 to 100.
+        feather: f64,
+    },
+}
+
+/// Turns places in the photo into the distance that the mask depends on.
+pub struct Distance {
+    /// For each of the two parts of the result: factors for x and y, and what to add.
+    pub rows: [[f64; 3]; 2],
+    /// Whether it is the length of both parts, or only the first one.
+    pub is_radial: bool,
+    /// The mask ends at 1, and starts to fade out this much before.
+    pub feather: f64,
+}
+
+impl Shape {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Linear { .. } => "Linear",
+            Self::Radial { .. } => "Radial",
+        }
+    }
+
+    /// `size` is the one of the photo.
+    pub fn distance(&self, size: Vec2) -> Distance {
+        let [width, height] = [size.x, size.y].map(f64::from);
+        match *self {
+            Self::Linear { from, to } => {
+                let along = [(to[0] - from[0]) * width, (to[1] - from[1]) * height];
+                let length = (along[0].powi(2) + along[1].powi(2)).max(1e-3);
+                let [x, y] = [along[0] * width / length, along[1] * height / length];
+                Distance {
+                    rows: [[x, y, -(x * from[0] + y * from[1])], [0.0; 3]],
+                    is_radial: false,
+                    feather: 1.0,
+                }
+            }
+            Self::Radial {
+                center,
+                radii,
+                angle,
+                feather,
+            } => {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let radii = radii.map(|radius| radius * width.max(height));
+                let row = |x: f64, y: f64| [x, y, -(x * center[0] + y * center[1])];
+                Distance {
+                    rows: [
+                        row(cos * width / radii[0], sin * height / radii[0]),
+                        row(-sin * width / radii[1], cos * height / radii[1]),
+                    ],
+                    is_radial: true,
+                    // Never completely hard, which would look jagged.
+                    feather: (feather / 100.0).max(0.005),
+                }
+            }
+        }
+    }
+
+    /// Leaves out nothing that is possible; `None` if it makes no sense.
+    pub fn limited(self) -> Option<Self> {
+        let place = |place: [f64; 2]| {
+            let valid = place.iter().all(|v| v.is_finite());
+            valid.then(|| place.map(|v| round(v.clamp(-FARTHEST, FARTHEST))))
+        };
+        Some(match self {
+            Self::Linear { from, to } => Self::Linear {
+                from: place(from)?,
+                to: place(to)?,
+            },
+            Self::Radial {
+                center,
+                radii,
+                angle,
+                feather,
+            } => Self::Radial {
+                center: place(center)?,
+                radii: place(radii)?.map(|radius| radius.clamp(RADII[0], RADII[1])),
+                angle: round(angle.is_finite().then_some(angle)? % 360.0),
+                feather: feather.is_finite().then_some(feather)?.clamp(0.0, 100.0),
+            },
+        })
+    }
+}
+
+/// Exact enough for any photo, and short in the file.
+fn round(value: f64) -> f64 {
+    (value * 1e5).round() / 1e5
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Mask {
+    pub shape: Shape,
+    pub inverted: bool,
+}
+
+impl Mask {
+    /// How much a place belongs to it, from 0 to 1. The shader has the same formula.
+    pub fn weight(&self, place: [f64; 2], size: Vec2) -> f64 {
+        let distance = self.shape.distance(size);
+        let [x, y] = (distance.rows).map(|[x, y, add]| x * place[0] + y * place[1] + add);
+        let away = if distance.is_radial { x.hypot(y) } else { x };
+        let t = ((away - 1.0) / distance.feather + 1.0).clamp(0.0, 1.0);
+        let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+        if self.inverted { 1.0 - weight } else { weight }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Layer {
+    pub id: LayerId,
+    pub name: String,
+    pub visible: bool,
+    /// From 0 to 100.
+    pub opacity: f64,
+    pub mask: Mask,
+    pub values: Values,
+}
+
+/// The layers above the background, the lowest first. Copies are cheap, as they are
+/// shared until one of them changes.
+#[derive(Clone, Default, Debug)]
+pub struct Layers(Arc<Vec<Layer>>);
+
+impl PartialEq for Layers {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Layers {
+    pub fn get(&self) -> &[Layer] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.0.len() >= MAX_LAYERS
+    }
+
+    pub fn find(&self, id: LayerId) -> Option<&Layer> {
+        self.0.iter().find(|layer| layer.id == id)
+    }
+
+    /// Changes a layer, but only makes a copy if there is something to change.
+    pub fn change(&mut self, id: LayerId, change: impl FnOnce(&mut Layer)) {
+        if let Some(index) = self.position(id) {
+            let mut layer = self.0[index].clone();
+            change(&mut layer);
+            if layer != self.0[index] {
+                Arc::make_mut(&mut self.0)[index] = layer;
+            }
+        }
+    }
+
+    /// Adds a layer at the top, and returns its id unless there are too many.
+    pub fn add(&mut self, shape: Shape) -> Option<LayerId> {
+        // Not the number of layers, as some may have been removed.
+        let number = (1..).find(|number| {
+            let name = format!("Layer {number}");
+            self.0.iter().all(|layer| layer.name != name)
+        })?;
+        self.push(Layer {
+            id: BACKGROUND,
+            name: format!("Layer {number}"),
+            visible: true,
+            opacity: 100.0,
+            mask: Mask {
+                shape,
+                inverted: false,
+            },
+            values: UNEDITED,
+        })
+    }
+
+    /// The layer gets a new id.
+    pub fn push(&mut self, layer: Layer) -> Option<LayerId> {
+        if self.is_full() {
+            return None;
+        }
+        let highest = self.0.iter().map(|layer| layer.id).max();
+        let id = highest.unwrap_or(BACKGROUND) + 1;
+        Arc::make_mut(&mut self.0).push(Layer { id, ..layer });
+        Some(id)
+    }
+
+    fn remove(&mut self, id: LayerId) {
+        Arc::make_mut(&mut self.0).retain(|layer| layer.id != id);
+    }
+
+    fn position(&self, id: LayerId) -> Option<usize> {
+        self.0.iter().position(|layer| layer.id == id)
+    }
+
+    /// Where a layer would be after moving it; `None` if that is not possible.
+    fn neighbor(&self, id: LayerId, up: bool) -> Option<usize> {
+        let index = self.position(id)?;
+        let next = if up { index + 1 } else { index.checked_sub(1)? };
+        (next < self.0.len()).then_some(next)
+    }
+
+    fn shift(&mut self, id: LayerId, up: bool) {
+        if let (Some(from), Some(to)) = (self.position(id), self.neighbor(id, up)) {
+            Arc::make_mut(&mut self.0).swap(from, to);
+        }
+    }
+}
+
+/// All values a photo is developed with.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stack {
+    pub background: Values,
+    pub layers: Layers,
+}
+
+impl From<Values> for Stack {
+    fn from(background: Values) -> Self {
+        Self {
+            background,
+            layers: Layers::default(),
+        }
+    }
+}
+
+impl Stack {
+    /// `None` if there is no such layer.
+    pub fn values(&self, id: LayerId) -> Option<&Values> {
+        match id {
+            BACKGROUND => Some(&self.background),
+            _ => self.layers.find(id).map(|layer| &layer.values),
+        }
+    }
+
+    /// Whether a setting is above zero anywhere in the photo.
+    pub fn uses(&self, setting: usize) -> bool {
+        let is_shown = |layer: &&Layer| layer.visible && layer.opacity > 0.0;
+        let mut layers = self.layers.get().iter().filter(is_shown);
+        self.background[setting] > 0.0 || layers.any(|layer| layer.values[setting] > 0.0)
+    }
+}
+
+/// Where the photo is on the screen.
+pub struct Place {
+    /// Of the cropped photo.
+    rect: Rect,
+    size: Vec2,
+    crop: Crop,
+}
+
+impl Place {
+    /// `size` is the one of the whole photo.
+    pub fn new(rect: Rect, size: Vec2, crop: Crop) -> Self {
+        Self { rect, size, crop }
+    }
+
+    fn to_photo(&self, at: Pos2) -> [f64; 2] {
+        let in_crop = (at - self.rect.min) / self.rect.size();
+        let place = self.crop.to_photo(in_crop, self.size);
+        [place.x, place.y].map(f64::from)
+    }
+
+    fn to_screen(&self, place: [f64; 2]) -> Pos2 {
+        let place = vec2(place[0] as f32, place[1] as f32);
+        self.rect.min + self.crop.to_crop(place, self.size) * self.rect.size()
+    }
+}
+
+/// What can be dragged in the photo.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Handle {
+    From,
+    To,
+    /// Moves all of it.
+    Middle,
+    /// One of the radii, on one of the two sides.
+    Radius(usize, f64),
+    Turn,
+}
+
+const LINEAR_HANDLES: [Handle; 3] = [Handle::Middle, Handle::From, Handle::To];
+const RADIAL_HANDLES: [Handle; 6] = [
+    Handle::Middle,
+    Handle::Radius(0, 1.0),
+    Handle::Radius(0, -1.0),
+    Handle::Radius(1, 1.0),
+    Handle::Radius(1, -1.0),
+    Handle::Turn,
+];
+
+impl Handle {
+    fn name(self) -> &'static str {
+        match self {
+            Self::From => "Start of the mask",
+            Self::To => "End of the mask",
+            Self::Middle => "Move the mask",
+            Self::Radius(0, side) if side > 0.0 => "Right edge of the mask",
+            Self::Radius(0, _) => "Left edge of the mask",
+            Self::Radius(_, side) if side > 0.0 => "Bottom edge of the mask",
+            Self::Radius(..) => "Top edge of the mask",
+            Self::Turn => "Turn the mask",
+        }
+    }
+}
+
+/// From a place in an ellipse, relative to its middle in pixels, to one in the photo.
+fn around(center: [f64; 2], offset: [f64; 2], angle: f64, size: Vec2) -> [f64; 2] {
+    let turned = rotate(vec2(offset[0] as f32, offset[1] as f32), angle) / size;
+    [
+        center[0] + f64::from(turned.x),
+        center[1] + f64::from(turned.y),
+    ]
+}
+
+impl Shape {
+    fn handles(&self) -> &'static [Handle] {
+        match self {
+            Self::Linear { .. } => &LINEAR_HANDLES,
+            Self::Radial { .. } => &RADIAL_HANDLES,
+        }
+    }
+
+    /// Where a handle is on the screen.
+    fn handle(&self, handle: Handle, place: &Place) -> Pos2 {
+        let at = match (*self, handle) {
+            (Self::Linear { from, .. }, Handle::From) => from,
+            (Self::Linear { to, .. }, Handle::To) => to,
+            (Self::Linear { from, to }, _) => [0, 1].map(|i| (from[i] + to[i]) / 2.0),
+            (
+                Self::Radial {
+                    center,
+                    radii,
+                    angle,
+                    ..
+                },
+                handle,
+            ) => {
+                let long = f64::from(place.size.max_elem());
+                let offset = match handle {
+                    Handle::Radius(0, side) => [side * radii[0] * long, 0.0],
+                    Handle::Radius(_, side) => [0.0, side * radii[1] * long],
+                    Handle::Turn => {
+                        let top = self.handle(Handle::Radius(1, -1.0), place);
+                        let middle = place.to_screen(center);
+                        let away = (top - middle).normalized();
+                        return top + away * 24.0;
+                    }
+                    _ => [0.0; 2],
+                };
+                around(center, offset, angle, place.size)
+            }
+        };
+        place.to_screen(at)
+    }
+
+    /// Moves a handle to a place in the photo. `even` changes both radii.
+    fn drag(&mut self, handle: Handle, to: [f64; 2], size: Vec2, even: bool) {
+        let moved = match self {
+            Self::Linear { from, to: end } => {
+                let (mut new_from, mut new_end) = (*from, *end);
+                match handle {
+                    Handle::From => new_from = to,
+                    Handle::To => new_end = to,
+                    _ => {
+                        for i in 0..2 {
+                            let change = to[i] - (from[i] + end[i]) / 2.0;
+                            new_from[i] += change;
+                            new_end[i] += change;
+                        }
+                    }
+                }
+                Self::Linear {
+                    from: new_from,
+                    to: new_end,
+                }
+            }
+            Self::Radial {
+                center,
+                radii,
+                angle,
+                feather,
+            } => {
+                let (mut center, mut radii, mut angle) = (*center, *radii, *angle);
+                let offset = vec2((to[0] - center[0]) as f32, (to[1] - center[1]) as f32) * size;
+                match handle {
+                    Handle::Radius(axis, _) => {
+                        let along = rotate(offset, -angle)[axis].abs() / size.max_elem();
+                        let new = f64::from(along).clamp(RADII[0], RADII[1]);
+                        if even {
+                            radii[1 - axis] *= new / radii[axis];
+                        }
+                        radii[axis] = new;
+                    }
+                    Handle::Turn => angle = f64::from(offset.x.atan2(-offset.y).to_degrees()),
+                    _ => center = to,
+                }
+                Self::Radial {
+                    center,
+                    radii,
+                    angle,
+                    feather: *feather,
+                }
+            }
+        };
+        if let Some(moved) = moved.limited() {
+            *self = moved;
+        }
+    }
+
+    fn paint(&self, ui: &Ui, area: Rect, place: &Place) {
+        let painter = ui.painter_at(area);
+        let line = |points: Vec<Pos2>, width: f32| {
+            // Visible on dark and bright photos.
+            let shadow = Stroke::new(width + 2.0, Color32::from_black_alpha(90));
+            painter.add(Paint::line(points.clone(), shadow));
+            painter.add(Paint::line(points, Stroke::new(width, theme::ON_PHOTO)));
+        };
+        match *self {
+            Self::Linear { from, to } => {
+                let [from, to] = [from, to].map(|at| place.to_screen(at));
+                let across = (to - from).normalized().rot90() * area.size().length() * 2.0;
+                for (at, width) in [(from, 1.5), (from.lerp(to, 0.5), 0.75), (to, 1.5)] {
+                    // Crosses the visible part, however far the handle is away.
+                    let near = area.center() - at;
+                    let along = across.normalized();
+                    let middle = at + along * near.dot(along);
+                    line(vec![middle - across, middle + across], width);
+                }
+            }
+            Self::Radial {
+                center,
+                radii,
+                angle,
+                feather,
+            } => {
+                let long = f64::from(place.size.max_elem());
+                let ellipse = |scale: f64| {
+                    let at = |step: i32| {
+                        let (sin, cos) = (f64::from(step) * std::f64::consts::TAU / 96.0).sin_cos();
+                        let offset = [cos * radii[0], sin * radii[1]].map(|v| v * long * scale);
+                        place.to_screen(around(center, offset, angle, place.size))
+                    };
+                    (0..=96).map(at).collect::<Vec<_>>()
+                };
+                line(ellipse(1.0), 1.5);
+                if feather > 0.0 {
+                    line(ellipse(1.0 - feather / 100.0), 0.75);
+                }
+                let top = self.handle(Handle::Radius(1, -1.0), place);
+                line(vec![top, self.handle(Handle::Turn, place)], 0.75);
+            }
+        }
+    }
+}
+
+/// Shows the mask of a layer on the photo, and lets the user drag its handles. They are
+/// only painted if `visible`, but always there, so that they can be found.
+pub fn edit_mask(ui: &Ui, area: Rect, place: &Place, layer: &mut Layer, visible: bool) {
+    let shape = &mut layer.mask.shape;
+    let id = Id::new(("mask", layer.id));
+    let mut responses = Vec::new();
+    for handle in shape.handles() {
+        let at = shape.handle(*handle, place);
+        let rect = Rect::from_center_size(at, Vec2::splat(18.0)).intersect(area);
+        if !rect.is_positive() && !ui.ctx().is_being_dragged(id.with(handle.name())) {
+            continue;
+        }
+        let response = ui.interact(rect, id.with(handle.name()), Sense::drag());
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, handle.name()));
+        if response.drag_started()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            // The handle does not jump to the pointer.
+            ui.data_mut(|d| d.insert_temp(id, at - pointer));
+        }
+        if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let offset: Vec2 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let even = ui.input(|i| i.modifiers.shift);
+            shape.drag(*handle, place.to_photo(pointer + offset), place.size, even);
+        }
+        let active = response.hovered() || response.dragged();
+        if active {
+            ui.ctx()
+                .set_cursor_icon(match (response.dragged(), handle) {
+                    (true, _) => CursorIcon::Grabbing,
+                    _ => CursorIcon::Grab,
+                });
+        }
+        responses.push((*handle, active));
+    }
+    if !visible && !responses.iter().any(|(_, active)| *active) {
+        return;
+    }
+    shape.paint(ui, area, place);
+    let painter = ui.painter_at(area);
+    for (handle, active) in responses {
+        let at = shape.handle(handle, place);
+        let color = match active {
+            true => theme::accent_on_photo(),
+            false => theme::ON_PHOTO,
+        };
+        painter.circle_filled(at, 6.5, Color32::from_black_alpha(110));
+        painter.circle_filled(at, 5.0, color);
+    }
+}
+
+/// The list of layers, as far as it is not saved.
+#[derive(Default)]
+pub struct List {
+    /// The layer whose name is being changed, the new one, and whether the text field
+    /// has been there before.
+    renaming: Option<(LayerId, String, bool)>,
+}
+
+enum Action {
+    Select(LayerId),
+    Rename(LayerId),
+    Toggle(LayerId),
+    Remove(LayerId),
+}
+
+impl List {
+    /// `size` is the one of the photo, once it is loaded.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        layers: &mut Layers,
+        selected: &mut LayerId,
+        size: Option<Vec2>,
+    ) {
+        if !layers.is_empty() {
+            self.rows(ui, layers, selected, size.unwrap_or(vec2(3.0, 2.0)));
+        }
+    }
+
+    fn rows(&mut self, ui: &mut Ui, layers: &mut Layers, selected: &mut LayerId, size: Vec2) {
+        let mut action = None;
+        let area = ScrollArea::vertical()
+            .id_salt("layers")
+            .max_height(4.0 * ROW_HEIGHT)
+            .auto_shrink([false, true]);
+        area.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for layer in layers.get().iter().rev() {
+                if let Some((id, name, started)) = &mut self.renaming
+                    && *id == layer.id
+                {
+                    let field = Id::new("layer name");
+                    if !std::mem::replace(started, true) {
+                        // Typing replaces the old name.
+                        let mut state = TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
+                        let end = CCursor::new(name.chars().count());
+                        let all = CCursorRange::two(CCursor::new(0), end);
+                        state.cursor.set_char_range(Some(all));
+                        state.store(ui.ctx(), field);
+                        ui.memory_mut(|m| m.request_focus(field));
+                    }
+                    let edit = TextEdit::singleline(name).id(field);
+                    let field = ui.add(edit.desired_width(f32::INFINITY));
+                    if field.lost_focus() {
+                        let name = name.trim().to_owned();
+                        let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
+                        action = (!name.is_empty() && !cancelled).then_some(Action::Rename(*id));
+                        if action.is_none() {
+                            self.renaming = None;
+                        }
+                        break;
+                    }
+                    continue;
+                }
+                ui.push_id(layer.id, |ui| {
+                    let (response, wanted) = row(ui, Some(layer), *selected == layer.id, size);
+                    if response.double_clicked() {
+                        self.renaming = Some((layer.id, layer.name.clone(), false));
+                    }
+                    action = action.take().or(wanted);
+                });
+            }
+            ui.push_id(BACKGROUND, |ui| {
+                let (_, wanted) = row(ui, None, *selected == BACKGROUND, size);
+                action = action.take().or(wanted);
+            });
+        });
+        match action {
+            Some(Action::Select(id)) => *selected = id,
+            Some(Action::Rename(id)) => {
+                if let Some((_, name, _)) = self.renaming.take() {
+                    layers.change(id, |layer| layer.name = name.trim().to_owned());
+                }
+            }
+            Some(Action::Toggle(id)) => layers.change(id, |layer| layer.visible ^= true),
+            Some(Action::Remove(id)) => {
+                layers.remove(id);
+                if *selected == id {
+                    *selected = BACKGROUND;
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// Buttons to add a layer, for a layout from right to left. Returns the new one.
+pub fn add_buttons(
+    ui: &mut Ui,
+    layers: &mut Layers,
+    size: Option<Vec2>,
+    crop: Crop,
+) -> Option<LayerId> {
+    let problem = match size {
+        None => "No photo",
+        Some(_) => "There is no space for more layers",
+    };
+    let mut added = None;
+    for (name, hint, new) in [
+        (
+            "+ Radial",
+            "Add a layer for an oval area",
+            new_radial as NewShape,
+        ),
+        (
+            "+ Linear",
+            "Add a layer that fades out evenly, such as for the sky",
+            new_linear,
+        ),
+    ] {
+        let button = ui
+            .add_enabled(size.is_some() && !layers.is_full(), Button::new(name))
+            .on_hover_text(hint)
+            .on_disabled_hover_text(problem);
+        if button.clicked()
+            && let Some(size) = size
+        {
+            added = layers.add(new(size, crop));
+        }
+    }
+    added
+}
+
+/// What belongs to the layer itself, and not to one of its tools.
+pub fn settings(ui: &mut Ui, layers: &mut Layers, id: LayerId, show_mask: &mut bool) {
+    layers.change(id, |layer| {
+        let text = format!("The tools change only “{}”", layer.name);
+        let text = RichText::new(text).size(12.0).color(theme::accent());
+        ui.add(Label::new(text).truncate());
+        let opacity = SettingSlider::new(&mut layer.opacity, 0.0..=100.0, "Opacity");
+        ui.add(opacity.default(100.0));
+        if let Shape::Radial { feather, .. } = &mut layer.mask.shape {
+            let slider = SettingSlider::new(feather, 0.0..=100.0, "Feather");
+            ui.add(slider.default(NEW_FEATHER));
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut layer.mask.inverted, "Invert mask");
+            ui.checkbox(show_mask, "Show mask").on_hover_text("M");
+        });
+    });
+    if layers.get().len() < 2 {
+        return;
+    }
+    ui.horizontal(|ui| {
+        for (name, up) in [("Move up", true), ("Move down", false)] {
+            let possible = layers.neighbor(id, up).is_some();
+            if ui.add_enabled(possible, Button::new(name)).clicked() {
+                layers.shift(id, up);
+            }
+        }
+    });
+}
+
+const ROW_HEIGHT: f32 = 28.0;
+const NEW_FEATHER: f64 = 50.0;
+
+type NewShape = fn(Vec2, Crop) -> Shape;
+
+fn in_photo(crop: Crop, size: Vec2, x: f32, y: f32) -> [f64; 2] {
+    let place = crop.to_photo(vec2(x, y), size);
+    [place.x, place.y].map(|v| round(f64::from(v)))
+}
+
+/// Starts at the top, as it is mostly used for the sky.
+fn new_linear(size: Vec2, crop: Crop) -> Shape {
+    Shape::Linear {
+        from: in_photo(crop, size, 0.5, 0.25),
+        to: in_photo(crop, size, 0.5, 0.75),
+    }
+}
+
+fn new_radial(size: Vec2, crop: Crop) -> Shape {
+    let radius = f64::from(crop.size(size).min_elem() / size.max_elem()) * 0.3;
+    Shape::Radial {
+        center: in_photo(crop, size, 0.5, 0.5),
+        radii: [round(radius.max(RADII[0])); 2],
+        angle: 0.0,
+        feather: NEW_FEATHER,
+    }
+}
+
+/// One entry of the list; `None` is the background.
+fn row(
+    ui: &mut Ui,
+    layer: Option<&Layer>,
+    is_selected: bool,
+    size: Vec2,
+) -> (Response, Option<Action>) {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+    let id = layer.map_or(BACKGROUND, |layer| layer.id);
+    let name = layer.map_or("Background", |layer| &layer.name);
+    response.widget_info(|| {
+        let label = match layer {
+            Some(_) => format!("Layer: {name}"),
+            None => name.to_owned(),
+        };
+        WidgetInfo::selected(WidgetType::SelectableLabel, true, is_selected, label)
+    });
+    if is_selected {
+        ui.painter()
+            .rect_filled(rect, 5.0, theme::accent().gamma_multiply(0.22));
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 5.0, theme::outline());
+    }
+    let mut action = response.clicked().then_some(Action::Select(id));
+
+    let picture = Rect::from_min_size(rect.min + vec2(32.0, 4.0), vec2(30.0, 20.0));
+    let is_visible = layer.is_none_or(|layer| layer.visible);
+    match layer {
+        Some(layer) => paint_mask(ui, picture, &layer.mask, size),
+        None => {
+            let color = Color32::WHITE;
+            ui.painter().rect_filled(picture, 2.0, color);
+        }
+    }
+    let border = Stroke::new(1.0_f32, theme::outline());
+    ui.painter()
+        .rect_stroke(picture, 2.0, border, StrokeKind::Outside);
+
+    let color = if is_visible {
+        theme::text()
+    } else {
+        theme::text_dim()
+    };
+    let room = Rect::from_min_max(
+        pos2(picture.right() + 10.0, rect.top()),
+        pos2(rect.right() - 82.0, rect.bottom()),
+    );
+    let text = egui_label(ui, name, 13.0, color, room.width());
+    let at = pos2(room.left(), rect.center().y - text.size().y / 2.0);
+    ui.painter().galley(at, text, color);
+
+    let Some(layer) = layer else {
+        let kind = egui_label(ui, "Whole photo", 11.0, theme::text_dim(), 80.0);
+        let at = rect.right_center() - vec2(kind.size().x + 8.0, kind.size().y / 2.0);
+        ui.painter().galley(at, kind, theme::text_dim());
+        return (response, action);
+    };
+    let kind = egui_label(ui, layer.mask.shape.name(), 11.0, theme::text_dim(), 60.0);
+    let at = rect.right_center() - vec2(kind.size().x + 30.0, kind.size().y / 2.0);
+    ui.painter().galley(at, kind, theme::text_dim());
+
+    let center = rect.left_center() + vec2(15.0, 0.0);
+    let hint = match layer.visible {
+        true => "Hide the layer",
+        false => "Show the layer",
+    };
+    let (eye, color) = icon_area(ui, center, &format!("{hint}: {name}"), hint, !layer.visible);
+    paint_eye(ui, center, color, !layer.visible);
+    if eye.clicked() {
+        action = Some(Action::Toggle(id));
+    }
+    let center = rect.right_center() - vec2(13.0, 0.0);
+    let label = format!("Remove layer: {name}");
+    let (remove, color) = icon_area(ui, center, &label, "Remove", false);
+    for side in [-1.0, 1.0] {
+        let reach = vec2(3.5, 3.5 * side);
+        let line = [center - reach, center + reach];
+        ui.painter().line_segment(line, Stroke::new(1.5_f32, color));
+    }
+    if remove.clicked() {
+        action = Some(Action::Remove(id));
+    }
+    (response, action)
+}
+
+/// One line that ends with … if there is not enough room.
+fn egui_label(
+    ui: &Ui,
+    text: &str,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Arc<eframe::egui::Galley> {
+    let text = RichText::new(text).size(size).color(color);
+    eframe::egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(eframe::egui::TextWrapMode::Truncate),
+        width,
+        eframe::egui::TextStyle::Body,
+    )
+}
+
+/// A small picture of the mask: white is where the layer changes the photo.
+fn paint_mask(ui: &Ui, rect: Rect, mask: &Mask, size: Vec2) {
+    const COLUMNS: u32 = 15;
+    const ROWS: u32 = 10;
+    let mut mesh = Mesh::default();
+    for y in 0..=ROWS {
+        for x in 0..=COLUMNS {
+            let at = [
+                f64::from(x) / f64::from(COLUMNS),
+                f64::from(y) / f64::from(ROWS),
+            ];
+            let light = (mask.weight(at, size) * 255.0) as u8;
+            let place = rect.lerp_inside(vec2(at[0] as f32, at[1] as f32));
+            mesh.colored_vertex(place, Color32::from_gray(light));
+        }
+    }
+    for y in 0..ROWS {
+        for x in 0..COLUMNS {
+            let i = y * (COLUMNS + 1) + x;
+            mesh.add_triangle(i, i + 1, i + COLUMNS + 1);
+            mesh.add_triangle(i + 1, i + COLUMNS + 1, i + COLUMNS + 2);
+        }
+    }
+    ui.painter().add(Paint::mesh(mesh));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: Vec2 = vec2(6000.0, 4000.0);
+    const RADIAL: Shape = Shape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.2, 0.1],
+        angle: 0.0,
+        feather: 50.0,
+    };
+
+    fn weight(shape: Shape, x: f64, y: f64) -> f64 {
+        let mask = Mask {
+            shape,
+            inverted: false,
+        };
+        let inverted = Mask {
+            inverted: true,
+            ..mask
+        };
+        let weight = mask.weight([x, y], SIZE);
+        assert!((inverted.weight([x, y], SIZE) - 1.0 + weight).abs() < 1e-9);
+        weight
+    }
+
+    #[test]
+    fn masks_fade_out_where_they_should() {
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
+        let linear = Shape::Linear {
+            from: [0.5, 0.2],
+            to: [0.5, 0.6],
+        };
+        for (y, expected) in [(0.0, 1.0), (0.2, 1.0), (0.4, 0.5), (0.6, 0.0), (1.0, 0.0)] {
+            close(weight(linear, 0.1, y), expected);
+            close(weight(linear, 0.9, y), expected);
+        }
+        // Radii are parts of the long edge: 1200 and 600 pixels.
+        for (x, y, expected) in [
+            (0.5, 0.5, 1.0),
+            (0.6, 0.5, 1.0),
+            (0.65, 0.5, 0.5),
+            (0.7, 0.5, 0.0),
+            (0.5, 0.6125, 0.5),
+            (0.5, 0.65, 0.0),
+        ] {
+            close(weight(RADIAL, x, y), expected);
+        }
+        let Shape::Radial {
+            center,
+            radii,
+            feather,
+            ..
+        } = RADIAL
+        else {
+            unreachable!()
+        };
+        let turned = Shape::Radial {
+            center,
+            radii,
+            angle: 90.0,
+            feather,
+        };
+        close(weight(turned, 0.5, 0.5 + 900.0 / 4000.0), 0.5);
+        close(weight(turned, 0.6, 0.5), 0.0);
+        // Nothing breaks if both ends are at the same place.
+        let point = Shape::Linear {
+            from: [0.5; 2],
+            to: [0.5; 2],
+        };
+        assert!(weight(point, 0.3, 0.3).is_finite());
+    }
+
+    #[test]
+    fn handles_follow_the_pointer_in_rotated_crops() {
+        let crop = Crop {
+            rect: Rect::from_min_max(pos2(0.2, 0.3), pos2(0.8, 0.7)),
+            angle: 12.0,
+            aspect: None,
+        };
+        let rect = Rect::from_min_size(pos2(300.0, 50.0), vec2(900.0, 400.0));
+        let place = Place::new(rect, SIZE, crop);
+        let linear = new_linear(SIZE, crop);
+        // New masks are upright in the crop.
+        let from = linear.handle(Handle::From, &place);
+        assert!((from - rect.lerp_inside(vec2(0.5, 0.25))).length() < 0.1);
+        let turned = Shape::Radial {
+            center: [0.45, 0.5],
+            radii: [0.2, 0.1],
+            angle: 30.0,
+            feather: 20.0,
+        };
+        for mut shape in [linear, turned] {
+            for handle in shape.handles() {
+                let before = shape.handle(*handle, &place);
+                let same = shape;
+                shape.drag(*handle, place.to_photo(before), SIZE, false);
+                let after = shape.handle(*handle, &place);
+                assert!((after - before).length() < 0.1, "{handle:?}");
+                shape = same;
+                // Radii only follow along their axis.
+                let middle = shape.handle(Handle::Middle, &place);
+                let target = match handle {
+                    Handle::Radius(..) => before + (before - middle) * 0.3,
+                    _ => before + vec2(30.0, -20.0),
+                };
+                shape.drag(*handle, place.to_photo(target), SIZE, false);
+                let moved = shape.handle(*handle, &place);
+                if *handle == Handle::Turn {
+                    let (a, b) = (moved - middle, target - middle);
+                    assert!((a.angle() - b.angle()).abs() < 0.01);
+                } else {
+                    assert!((moved - target).length() < 0.1, "{handle:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_radii_can_keep_their_ratio() {
+        let mut shape = RADIAL;
+        shape.drag(Handle::Radius(0, 1.0), [0.9, 0.5], SIZE, true);
+        let Shape::Radial { radii, .. } = shape else {
+            unreachable!()
+        };
+        assert!((radii[0] - 0.4).abs() < 1e-4 && (radii[1] - 0.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn layers_keep_their_ids_when_they_move() {
+        let mut layers = Layers::default();
+        let ids = [(); 3].map(|()| layers.add(RADIAL).unwrap());
+        let order = |layers: &Layers| layers.get().iter().map(|l| l.id).collect::<Vec<_>>();
+        assert!(!ids.contains(&BACKGROUND));
+        layers.shift(ids[0], true);
+        assert_eq!(order(&layers), [ids[1], ids[0], ids[2]]);
+        layers.shift(ids[2], true);
+        layers.shift(ids[1], false);
+        assert_eq!(order(&layers), [ids[1], ids[0], ids[2]]);
+        layers.remove(ids[0]);
+        let new = layers.add(RADIAL).unwrap();
+        assert!(![ids[1], ids[2]].contains(&new));
+        assert_eq!(layers.find(new).unwrap().name, "Layer 1");
+        while layers.add(RADIAL).is_some() {}
+        assert_eq!(layers.get().len(), MAX_LAYERS);
+    }
+
+    #[test]
+    fn copies_are_shared_until_something_changes() {
+        let mut layers = Layers::default();
+        let id = layers.add(RADIAL).unwrap();
+        let copy = layers.clone();
+        layers.change(id, |layer| layer.opacity = 100.0);
+        assert!(Arc::ptr_eq(&layers.0, &copy.0));
+        layers.change(id, |layer| layer.opacity = 50.0);
+        assert_eq!(copy.find(id).unwrap().opacity, 100.0);
+        assert_ne!(layers, copy);
+    }
+
+    #[test]
+    fn hidden_layers_need_nothing() {
+        let mut stack = Stack::from(UNEDITED);
+        let id = stack.layers.add(RADIAL).unwrap();
+        assert!(!stack.uses(3));
+        stack.layers.change(id, |layer| layer.values[3] = 10.0);
+        assert!(stack.uses(3));
+        stack.layers.change(id, |layer| layer.visible = false);
+        assert!(!stack.uses(3));
+    }
+}

@@ -6,8 +6,8 @@ use eframe::egui::{Color32, Context, Pos2, Rect, Sense, Ui, Vec2, pos2, vec2};
 
 use crate::{
     gpu::{GpuPhoto, Readback, Renderer},
+    layers::Stack,
     theme,
-    tools::Values,
 };
 
 const HEIGHT: f32 = 84.0;
@@ -19,7 +19,7 @@ const POLL: Duration = Duration::from_millis(8);
 pub type Bins = [[u32; BINS]; 3];
 
 /// Photo, its visible part and settings: all that changes the histogram.
-type Key = (u64, [Vec2; 3], Values);
+type Key = (u64, [Vec2; 3], Stack);
 
 pub struct Histogram {
     renderer: Renderer,
@@ -44,7 +44,7 @@ impl Histogram {
     }
 
     /// `corners` are those of the cropped photo, as in `GpuPhoto::paint`.
-    pub fn update(&mut self, ctx: &Context, photo: Option<(&GpuPhoto, [Vec2; 3], &Values)>) {
+    pub fn update(&mut self, ctx: &Context, photo: Option<(&GpuPhoto, [Vec2; 3], &Stack)>) {
         if let Some((readback, ready)) = &self.pending {
             self.renderer.poll();
             match ready.try_recv() {
@@ -56,17 +56,17 @@ impl Histogram {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let Some((photo, corners, values)) = photo else {
+        let Some((photo, corners, stack)) = photo else {
             self.key = None;
             self.pending = None;
             self.bins = None;
             return;
         };
-        let key = (photo.id(), corners, *values);
+        let key = (photo.id(), corners, stack.clone());
         // One at a time, so that fast drags do not pile up work.
-        if self.pending.is_none() && self.key != Some(key) {
+        if self.pending.is_none() && self.key.as_ref() != Some(&key) {
             self.key = Some(key);
-            self.pending = Some(self.renderer.read_back(photo, corners, values));
+            self.pending = Some(self.renderer.read_back(photo, corners, stack));
         }
         if self.pending.is_some() {
             ctx.request_repaint_after(POLL);

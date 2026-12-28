@@ -13,8 +13,7 @@ struct Params {
     background: vec4f,
     // The viewport's top left corner and size, relative to the cropped photo.
     frame: vec4f,
-    // Square roots of the colour of the haze in Rec. 2020, and how much brighter
-    // the photo gets when it is removed. See local.rs.
+    // Square roots of the colour of the haze in Rec. 2020. See local.rs.
     haze: vec4f,
     // 1 if there is a tone curve of the user, the number of color edits, what to
     // draw (see below), and the edit whose colours are shown.
@@ -30,6 +29,27 @@ struct Params {
     curves: array<vec4f, CURVE_STEPS>,
     // The color edits. See color_editor.rs.
     color_edits: array<ColorEdit, MAX_COLOR_EDITS>,
+    // How much brighter the photo has to be when haze is removed. See local.rs.
+    haze_gains: array<vec4f, HAZE_GAINS / 4u>,
+    // The number of layers; 1 if the version without noise is used anywhere, and 1 if
+    // there is any sharpening; and the layer that `extras` is about.
+    layering: vec4f,
+    // From the lowest to the highest, without the background. See layers.rs.
+    layers: array<Layer, MAX_LAYERS>,
+}
+
+struct Layer {
+    // The same as those of the background, which are in `Params`.
+    values: array<vec4f, 14>,
+    // The place in the photo becomes a distance from the middle, which is 1 at the end
+    // of the mask: factors for x and y for both parts of it, and what to add.
+    factors: vec4f,
+    // The last two are where the mask starts to fade out, and 1 if it is a linear one,
+    // which only has the first part.
+    offsets: vec4f,
+    // Opacity, 1 if the mask is inverted, the number of color edits, and 1 if there is
+    // a tone curve.
+    extras: vec4f,
 }
 
 struct ColorEdit {
@@ -45,11 +65,18 @@ struct ColorEdit {
 const LENS_KNOTS = 61u;
 const CURVE_STEPS = 256u;
 const MAX_COLOR_EDITS = 30u;
+const HAZE_GAINS = 20u;
+const MAX_LAYERS = 15u;
+
+// Whether there are layers above the background. Without them, the shader is faster.
+override LAYERED: bool = false;
 
 // What to draw instead of the photo: only the colours of one color edit, with the
-// others in grey, or the colours that the color edits get. The same as in gpu.rs.
+// others in grey, the colours that the color edits get, or the photo with the mask
+// of a layer in red. The same as in gpu.rs.
 const SELECTION = 1.0;
 const PICKED = 2.0;
+const MASK = 3.0;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -103,6 +130,24 @@ const FILTERS = array<vec3f, 6>(
 @group(0) @binding(3) var denoised: texture_2d<f32>;
 // The surroundings of each pixel, see local.rs.
 @group(0) @binding(4) var guides: texture_2d<f32>;
+// A row for each layer, with its tone curves and then its color edits.
+@group(0) @binding(5) var tables: texture_2d<f32>;
+
+// The layer that `value` is about; 0 is the background.
+var<private> current: u32 = 0u;
+// How much it changes this pixel, from 0 to 1.
+var<private> part: f32 = 1.0;
+
+// Some effects are calculated once, as they depend on the pixels around. All layers
+// together have these values.
+struct Sums {
+    denoise: f32,
+    sharpening: f32,
+    clarity: f32,
+    dehaze: f32,
+    exposure: f32,
+}
+var<private> sums: Sums;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -122,8 +167,42 @@ fn fs_downsample(in: VertexOutput) -> @location(0) vec4f {
     return textureSampleLevel(photo, photo_sampler, in.uv, 0.0);
 }
 
-fn value(setting: u32) -> f32 {
+// As the user has set it, for switches and choices.
+fn full_value(setting: u32) -> f32 {
+    if LAYERED && current > 0u {
+        return params.layers[current - 1u].values[setting / 4u][setting % 4u];
+    }
     return params.values[setting / 4u][setting % 4u];
+}
+
+// Weaker where the mask of the layer fades out.
+fn value(setting: u32) -> f32 {
+    return full_value(setting) * part;
+}
+
+fn layer_count() -> u32 {
+    if LAYERED {
+        return min(u32(params.layering.x), MAX_LAYERS);
+    }
+    return 0u;
+}
+
+// How much a place in the upright photo belongs to a layer. Also in layers.rs.
+fn mask(layer: u32, place: vec2f) -> f32 {
+    let factors = params.layers[layer - 1u].factors;
+    let offsets = params.layers[layer - 1u].offsets;
+    let parts = vec2f(dot(factors.xy, place), dot(factors.zw, place)) + offsets.xy;
+    let away = select(length(parts), parts.x, offsets.w > 0.5);
+    let weight = 1.0 - smoothstep(offsets.z, 1.0, away);
+    return select(weight, 1.0 - weight, params.layers[layer - 1u].extras.y > 0.5);
+}
+
+fn add_to_sums() {
+    sums.denoise += value(DENOISE);
+    sums.sharpening += value(SHARPENING);
+    sums.clarity += value(CLARITY);
+    sums.dehaze += value(DEHAZE);
+    sums.exposure += value(EXPOSURE);
 }
 
 fn whole_lens(distance: f32) -> vec4f {
@@ -148,10 +227,11 @@ fn lens(distance: f32) -> vec4f {
 // Colour of the photo at a place in it, without some or all of its noise.
 fn source(uv: vec2f) -> vec3f {
     let original = textureSample(photo, photo_sampler, uv).rgb;
-    if value(DENOISE) <= 0.0 {
+    // The same for all pixels, as `textureSample` compares neighbours.
+    if params.layering.y < 0.5 {
         return original;
     }
-    return mix(original, textureSample(denoised, photo_sampler, uv).rgb, value(DENOISE));
+    return mix(original, textureSample(denoised, photo_sampler, uv).rgb, sums.denoise);
 }
 
 // The same limit as in resize.rs.
@@ -162,7 +242,7 @@ const MAX_SHARPENING = 0.15;
 fn corrected(place: vec2f, correction: vec4f) -> vec3f {
     let size = vec2f(textureDimensions(photo));
     let color = color_at(place, correction);
-    if value(SHARPENING) <= 0.0 {
+    if params.layering.z < 0.5 {
         return color;
     }
 
@@ -174,7 +254,7 @@ fn corrected(place: vec2f, correction: vec4f) -> vec3f {
         - lightness_around(place, correction, 1.5 / size);
     let own = lightness(color);
     // Tiny differences are mostly noise, and big ones would get bright seams.
-    let wanted = 1.5 * value(SHARPENING) * detail * smoothstep(0.0, 0.01, abs(detail));
+    let wanted = 1.5 * sums.sharpening * detail * smoothstep(0.0, 0.01, abs(detail));
     let change = clamp(wanted, -MAX_SHARPENING, MAX_SHARPENING);
     // Changes only the brightness, and black pixels not by much.
     return color * pow(clamp(1.0 + change / own, 0.5, 2.0), 2.2);
@@ -182,7 +262,7 @@ fn corrected(place: vec2f, correction: vec4f) -> vec3f {
 
 // How bright a colour is to the eye, once it is exposed.
 fn lightness(color: vec3f) -> f32 {
-    return pow(luminance(color) * exp2(value(EXPOSURE)), 1.0 / 2.2);
+    return pow(luminance(color) * exp2(sums.exposure), 1.0 / 2.2);
 }
 
 // The average of four places between the pixels, where the sampler blends four
@@ -241,12 +321,21 @@ fn tone_curve(color: vec3f) -> vec3f {
 fn curves_at(tone: f32) -> vec4f {
     let at = clamp(tone, 0.0, 1.0) * f32(CURVE_STEPS - 1u);
     let i = min(u32(at), CURVE_STEPS - 2u);
+    if LAYERED && current > 0u {
+        let row = current - 1u;
+        let before = textureLoad(tables, vec2u(i, row), 0);
+        return mix(before, textureLoad(tables, vec2u(i + 1u, row), 0), at - f32(i));
+    }
     return mix(params.curves[i], params.curves[i + 1u], at - f32(i));
 }
 
 // The curves of the user, for a colour as it is on the screen.
 fn apply_curves(color: vec3f) -> vec3f {
-    if params.extras.x < 0.5 {
+    var has_curve = params.extras.x;
+    if LAYERED && current > 0u {
+        has_curve = params.layers[current - 1u].extras.w;
+    }
+    if has_curve < 0.5 {
         return color;
     }
     // The one for all colours changes the highest and lowest part. The other one
@@ -335,7 +424,7 @@ fn between_colors(hue: f32) -> Between {
 
 fn black_and_white(color: vec3f) -> vec3f {
     var filters = FILTERS;
-    let grey = max(dot(color, filters[u32(value(FILTER))]), 0.0);
+    let grey = max(dot(color, filters[u32(full_value(FILTER))]), 0.0);
     let lab = to_oklab(color);
     let chroma = length(lab.yz);
     if chroma <= 1e-5 {
@@ -343,8 +432,8 @@ fn black_and_white(color: vec3f) -> vec3f {
     }
     let place = between_colors(degrees(atan2(lab.z, lab.y)));
     let amount = mix(
-        value(BRIGHTNESSES + place.color),
-        value(BRIGHTNESSES + place.next),
+        full_value(BRIGHTNESSES + place.color),
+        full_value(BRIGHTNESSES + place.next),
         smoothstep(0.0, 1.0, place.at),
     );
     // The paler a colour, the less reliable is its hue. A softer limit than for the
@@ -401,6 +490,25 @@ fn color_depth(color: vec3f) -> f32 {
     return 1.0 - pow(max(lowest(color), 0.0) / high, 1.0 / 2.2);
 }
 
+fn color_edit_count() -> u32 {
+    if LAYERED && current > 0u {
+        return min(u32(params.layers[current - 1u].extras.z), MAX_COLOR_EDITS);
+    }
+    return min(u32(params.extras.y), MAX_COLOR_EDITS);
+}
+
+fn color_edit(i: u32) -> ColorEdit {
+    if LAYERED && current > 0u {
+        let at = vec2u(CURVE_STEPS + 3u * i, current - 1u);
+        return ColorEdit(
+            textureLoad(tables, at, 0),
+            textureLoad(tables, at + vec2u(1u, 0u), 0),
+            textureLoad(tables, at + vec2u(2u, 0u), 0),
+        );
+    }
+    return params.color_edits[i];
+}
+
 // Changes all colours in the ranges of the user. Each edit starts from the original
 // colour, so that they do not depend on each other. Also returns how much the colour
 // belongs to the edit that is shown.
@@ -419,8 +527,8 @@ fn edit_colors(color: vec3f) -> vec4f {
     var saturation = 0.0;
     var light = 0.0;
     var shown = 0.0;
-    for (var i = 0u; i < min(u32(params.extras.y), MAX_COLOR_EDITS); i++) {
-        let edit = params.color_edits[i];
+    for (var i = 0u; i < color_edit_count(); i++) {
+        let edit = color_edit(i);
         let half = edit.range.y;
         let away = abs(fract((hue - edit.range.x) / 360.0 + 0.5) * 360.0 - 180.0) - half;
         let outside = max(edit.range.z - depth, depth - edit.range.w);
@@ -476,10 +584,20 @@ fn highest(color: vec3f) -> f32 {
     return max(color.r, max(color.g, color.b));
 }
 
+fn haze_gain(strength: f32) -> f32 {
+    let at = clamp(strength, 0.0, 1.0) * f32(HAZE_GAINS);
+    let i = min(u32(at), HAZE_GAINS - 1u);
+    var before = 1.0;
+    if i > 0u {
+        before = params.haze_gains[(i - 1u) / 4u][(i - 1u) % 4u];
+    }
+    return mix(before, params.haze_gains[i / 4u][i % 4u], at - f32(i));
+}
+
 // Removes haze, or adds it. `guide` turns the darkest colour into how much haze
 // there is. The first half is also in local.rs.
 fn change_haze(original: vec3f, guide: vec2f) -> vec3f {
-    let slider = value(DEHAZE);
+    let slider = sums.dehaze;
     let color = to_rec2020(original);
     let root = sqrt(max(color, vec3f(0.0)));
     let haze_root = params.haze.rgb;
@@ -498,7 +616,7 @@ fn change_haze(original: vec3f, guide: vec2f) -> vec3f {
         // Never all of a colour, which keeps shadows from becoming black.
         let veil = min(removed / (transmission + removed), 0.9 * lowest(color / haze_color));
         let clear = max((color - haze_color * veil) / (1.0 - veil), vec3f(0.0));
-        let result = from_rec2020(clear * mix(1.0, params.haze.w, unlike));
+        let result = from_rec2020(clear * mix(1.0, haze_gain(slider), unlike));
         // Half of the change in saturation is enough to look natural.
         return mix(result, original * luminance(result) / luminance(original), 0.5);
     }
@@ -517,40 +635,23 @@ fn clarity(color: vec3f, guide: vec2f) -> f32 {
     let own = log2(luminance(color) / 0.18);
     let around = guide.x * own + guide.y;
     // Mostly the midtones, as they are on the screen.
-    let tone = (around + value(EXPOSURE)) / 3.2;
+    let tone = (around + sums.exposure) / 3.2;
     let part = 0.35 + 0.65 * exp(-tone * tone);
-    return 0.85 * value(CLARITY) * clamp(own - around, -2.5, 2.5) * part;
+    return 0.85 * sums.clarity * clamp(own - around, -2.5, 2.5) * part;
 }
 
-@fragment
-fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
-    let position = params.corner_and_right.xy
-        + in.uv.x * params.corner_and_right.zw
-        + in.uv.y * params.down.xy;
-    // How much of this pixel is inside the photo, for smooth slanted edges.
-    let inside = min(position, 1.0 - position) / max(fwidth(position), vec2f(1e-9)) + 0.5;
-    let coverage = clamp(min(inside.x, inside.y), 0.0, 1.0);
-    var uv = select(position, position.yx, params.flips.x > 0.5);
-    uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
-    let size = vec2f(textureDimensions(photo));
-    let distance = length((uv - 0.5) * size) / (0.5 * length(size));
-    let distortion = lens(distance).x;
-    let correction = lens(distance * distortion);
-    let place = (uv - 0.5) * distortion;
-    var color = corrected(place, correction);
-
-    // Before everything else, as the haze was measured without any edits. The
-    // corners were as bright as they should be, even if that is turned off.
-    var clearer = 0.0;
-    if value(CLARITY) != 0.0 || value(DEHAZE) != 0.0 {
-        let guide = textureSampleLevel(guides, photo_sampler, 0.5 + place, 0.0);
-        let corners = whole_lens(distance * distortion).w / correction.w;
-        clearer = clarity(color * corners, guide.xy);
-        if value(DEHAZE) != 0.0 {
-            color = change_haze(color * corners, guide.zw) / corners;
-        }
+// Makes `value` use a layer.
+fn enter(layer: u32, mask: f32) {
+    current = layer;
+    part = 1.0;
+    if LAYERED && layer > 0u {
+        part = mask * params.layers[layer - 1u].extras.x;
     }
+}
 
+// The light tools and the white balance of the current layer.
+fn change_light(original: vec3f, clearer: f32) -> vec3f {
+    var color = original;
     // White balance; dividing by the luminance keeps grey equally bright.
     let warmth = 0.4 * value(TEMPERATURE);
     let gains = exp2(vec3f(warmth, -0.4 * value(TINT), -warmth));
@@ -578,15 +679,17 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
 
     // Contrast: a power curve that leaves middle grey (18 %) unchanged.
     color *= pow(luminance(color) / 0.18, exp2(0.6 * value(CONTRAST)) - 1.0);
+    return color;
+}
 
-    if params.extras.z == PICKED {
-        return vec4f(color, coverage);
-    }
+// Its color tools. Also returns how much the colour belongs to the edit that is shown.
+fn change_colors(original: vec3f) -> vec4f {
+    var color = original;
     // Before the mixer, which would move colours out of the chosen ranges.
     var selected = 1.0;
-    if params.extras.y > 0.0 {
+    if color_edit_count() > 0u {
         let edited = edit_colors(color);
-        color = edited.rgb;
+        color = mix(color, edited.rgb, part);
         selected = edited.a;
     }
 
@@ -595,8 +698,8 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     color = mix_colors(color);
 
     // The colours of a color edit can only be shown in colour.
-    if value(BLACK_WHITE) > 0.5 && params.extras.z != SELECTION {
-        color = black_and_white(color);
+    if full_value(BLACK_WHITE) > 0.5 && params.extras.z != SELECTION {
+        color = mix(color, black_and_white(color), part);
     } else {
         // Vibrance mostly affects colours that are not saturated yet.
         let high = highest(color);
@@ -604,6 +707,70 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
         color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
     }
+    return vec4f(color, selected);
+}
+
+@fragment
+fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
+    let position = params.corner_and_right.xy
+        + in.uv.x * params.corner_and_right.zw
+        + in.uv.y * params.down.xy;
+    // How much of this pixel is inside the photo, for smooth slanted edges.
+    let inside = min(position, 1.0 - position) / max(fwidth(position), vec2f(1e-9)) + 0.5;
+    let coverage = clamp(min(inside.x, inside.y), 0.0, 1.0);
+    var uv = select(position, position.yx, params.flips.x > 0.5);
+    uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
+    let size = vec2f(textureDimensions(photo));
+    let distance = length((uv - 0.5) * size) / (0.5 * length(size));
+    let distortion = lens(distance).x;
+    let correction = lens(distance * distortion);
+    let place = (uv - 0.5) * distortion;
+
+    var masks: array<f32, MAX_LAYERS + 1u>;
+    masks[0] = 1.0;
+    add_to_sums();
+    for (var i = 1u; i <= layer_count(); i++) {
+        masks[i] = mask(i, position);
+        enter(i, masks[i]);
+        add_to_sums();
+    }
+    enter(0u, 1.0);
+    if LAYERED {
+        sums.denoise = clamp(sums.denoise, 0.0, 1.0);
+        sums.dehaze = clamp(sums.dehaze, -1.0, 1.0);
+    }
+    var color = corrected(place, correction);
+
+    // Before everything else, as the haze was measured without any edits. The
+    // corners were as bright as they should be, even if that is turned off.
+    var clearer = 0.0;
+    if sums.clarity != 0.0 || sums.dehaze != 0.0 {
+        let guide = textureSampleLevel(guides, photo_sampler, 0.5 + place, 0.0);
+        let corners = whole_lens(distance * distortion).w / correction.w;
+        clearer = clarity(color * corners, guide.xy);
+        if sums.dehaze != 0.0 {
+            color = change_haze(color * corners, guide.zw) / corners;
+        }
+    }
+
+    let shown_layer = u32(params.layering.w);
+    var selected = 1.0;
+    for (var i = 0u; i <= layer_count(); i++) {
+        enter(i, masks[i]);
+        if part <= 0.0 && i != shown_layer {
+            continue;
+        }
+        color = change_light(color, select(0.0, clearer, i == 0u));
+        if params.extras.z == PICKED && i == shown_layer {
+            return vec4f(color, coverage);
+        }
+        let changed = change_colors(color);
+        color = changed.rgb;
+        if i == shown_layer {
+            selected = changed.a * masks[i];
+        }
+    }
+    enter(0u, 1.0);
 
     // Vignette: up to 2 stops in the corners of the cropped photo.
     let from_center = 2.0 * (params.frame.xy + in.uv * params.frame.zw) - 1.0;
@@ -613,9 +780,18 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     // The curves come last, so that their graph has the tones seen on the screen,
     // and can also tint black and white photos.
     var shown = apply_curves(srgb_curve(tone_curve(color)));
+    for (var i = 1u; i <= layer_count(); i++) {
+        enter(i, masks[i]);
+        if part > 0.0 {
+            shown = mix(shown, apply_curves(shown), part);
+        }
+    }
     if params.extras.z == SELECTION {
         let grey = dot(shown, vec3f(0.2126, 0.7152, 0.0722));
         shown = mix(vec3f(grey), shown, selected);
+    }
+    if LAYERED && params.extras.z == MASK {
+        shown = mix(shown, vec3f(0.9, 0.1, 0.1), 0.55 * masks[shown_layer]);
     }
     return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
 }

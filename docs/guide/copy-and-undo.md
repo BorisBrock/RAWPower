@@ -9,8 +9,8 @@ This saves time with photos taken in the same light.
 3.  Go to another photo and press ++ctrl+v++, or click "Paste edits".
 
 Pasting **replaces** the edits of the other photo. All tools are included, also
-noise reduction and lens correction. Only the crop is not, as it rarely fits
-another photo.
+noise reduction and lens correction. Only the crop and the [layers](layers.md) are
+not, as they rarely fit another photo. The other photo keeps its own.
 
 You can only paste to one photo at a time. ++arrow-right++ and ++ctrl+v++ in
 turns get you through a series quickly.
@@ -31,4 +31,4 @@ Press it again to go back further.
 | One tool | Click the round arrow next to its name |
 | The whole photo | Click "Reset all" above the photo, or right-click it in the list |
 
-"Reset all" also removes the crop, but keeps the rating.
+"Reset all" also removes the crop and all layers, but keeps the rating.

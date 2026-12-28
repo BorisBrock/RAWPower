@@ -530,7 +530,8 @@ impl Task<'_> {
             return Ok(None);
         }
         let mut loaded = self.renderer.upload(&raw::load(photo)?)?;
-        if edits.values[DENOISE] > 0.0 && loaded.can_denoise().is_ok() {
+        let stack = edits.stack();
+        if stack.uses(DENOISE) && loaded.can_denoise().is_ok() {
             let image = self.denoised(photo)?;
             let denoised = self.renderer.upload_denoised(&image);
             self.renderer.add_denoised(&mut loaded, denoised);
@@ -538,9 +539,7 @@ impl Task<'_> {
         let photo_size = loaded.size();
         let (crop, size) = edits.crop.unwrap_or(Crop::WHOLE).to_pixels(photo_size);
         let to_photo = |position| crop.to_photo(position, photo_size);
-        let picture = self
-            .renderer
-            .export(&loaded, size, to_photo, &edits.values)?;
+        let picture = self.renderer.export(&loaded, size, to_photo, &stack)?;
         drop(loaded);
 
         let [width, height] = limited(size, options.long_edge());

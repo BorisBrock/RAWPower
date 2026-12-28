@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 use std::{
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -20,16 +20,17 @@ use std::{
 };
 
 use crate::{
-    color_editor::SHADER_TABLE,
+    color_editor::{MAX_EDITS, SHADER_TABLE},
     curve::{self, STEPS},
     denoise::Image,
+    layers::{BACKGROUND, Layer, LayerId, MAX_LAYERS, Stack},
     lens::{IDENTITY, KNOTS, Lens},
-    local::{self, Haze, Surroundings},
+    local::{self, GAINS, Haze, Surroundings},
     profile::ToneCurve,
     raw::Photo,
     resize::{Picture, to_linear},
     theme,
-    tools::{DEHAZE, SETTINGS, SHARPENING, Values, shader_values},
+    tools::{DENOISE, SETTINGS, SHARPENING, UNEDITED, Values, shader_values},
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -43,8 +44,19 @@ const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
 const PLACE: usize = 28;
 /// Two matrices, whose rows are filled up to four values, and the table.
 const LENS: usize = 24 + 4 * KNOTS;
-/// All of that, the settings, the tone curves and the color edits.
-const PARAMS: usize = MAX_SETTINGS + PLACE + LENS + 4 * STEPS + SHADER_TABLE;
+/// Settings, mask, and what else there is to know about a layer.
+const LAYER: usize = MAX_SETTINGS + 12;
+/// All of that, the settings, the tone curves, the color edits, the haze, how many
+/// layers there are, and the layers.
+const PARAMS: usize =
+    MAX_SETTINGS + PLACE + LENS + 4 * STEPS + SHADER_TABLE + GAINS + 4 + MAX_LAYERS * LAYER;
+/// OpenGL allows no more, in bytes.
+const _: () = assert!(PARAMS * 4 <= 16 << 10);
+/// The tone curves and color edits of the layers would be too much for that, so they are
+/// in a texture with this many pixels per layer.
+const TABLE_WIDTH: usize = STEPS + SHADER_TABLE / 4;
+const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12);
 /// Size of the small copy that is read back for the histogram. Its rows need no
 /// filling up, see `row_bytes`.
 const READBACK: [u32; 2] = [256, 192];
@@ -65,10 +77,47 @@ const PICKED: [u32; 2] = [16, 16];
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Output {
     Photo,
-    /// Only the colors of this color edit, and the others in gray.
-    Selection(usize),
-    /// The colors that the color edits get, as linear light.
-    Picked,
+    /// Only the colors of this color edit of a layer, and the others in gray.
+    Selection(LayerId, usize),
+    /// The colors that the color edits of a layer get, as linear light.
+    Picked(LayerId),
+    /// The photo, with the mask of a layer in red.
+    Mask(LayerId),
+}
+
+impl Output {
+    fn layer(self) -> LayerId {
+        match self {
+            Self::Photo => BACKGROUND,
+            Self::Selection(layer, _) | Self::Picked(layer) | Self::Mask(layer) => layer,
+        }
+    }
+}
+
+type NewPipeline = Box<dyn FnOnce() -> wgpu::RenderPipeline + Send>;
+
+/// The same shader without and with layers. It is faster without. The other one takes a
+/// moment to prepare, so that only happens once there are layers.
+#[derive(Clone)]
+struct Pipelines {
+    plain: wgpu::RenderPipeline,
+    layered: Arc<LazyLock<wgpu::RenderPipeline, NewPipeline>>,
+}
+
+impl Pipelines {
+    fn get(&self, input: &Input) -> &wgpu::RenderPipeline {
+        match input.tables.is_empty() {
+            true => &self.plain,
+            false => &self.layered,
+        }
+    }
+}
+
+/// What the shader needs to draw a photo.
+struct Input {
+    params: [f32; PARAMS],
+    /// One row for each layer.
+    tables: Vec<f32>,
 }
 
 /// Creates GPU photos; can be used from any thread.
@@ -78,9 +127,9 @@ pub struct Renderer {
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    develop: wgpu::RenderPipeline,
-    develop_small: wgpu::RenderPipeline,
-    develop_exact: wgpu::RenderPipeline,
+    develop: Pipelines,
+    develop_small: Pipelines,
+    develop_exact: Pipelines,
     downsample: wgpu::RenderPipeline,
     downsample_preview: wgpu::RenderPipeline,
 }
@@ -118,6 +167,14 @@ impl Renderer {
                 ),
                 entry(3, texture),
                 entry(4, texture),
+                entry(
+                    5,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -125,8 +182,9 @@ impl Renderer {
             bind_group_layouts: &[&layout],
             push_constant_ranges: &[],
         });
-        let pipeline = |entry_point, format: wgpu::TextureFormat| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline_device = device.clone();
+        let pipeline = move |entry_point, format: wgpu::TextureFormat, layered: bool| {
+            pipeline_device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry_point),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
@@ -141,21 +199,33 @@ impl Renderer {
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("LAYERED", f64::from(u8::from(layered)))],
+                        ..Default::default()
+                    },
                     targets: &[Some(format.into())],
                 }),
                 multiview: None,
                 cache: None,
             })
         };
+        let develop = |format| {
+            let pipeline = pipeline.clone();
+            Pipelines {
+                plain: pipeline("fs_develop", format, false),
+                layered: Arc::new(LazyLock::new(Box::new(move || {
+                    pipeline("fs_develop", format, true)
+                }))),
+            }
+        };
         Self {
             // The shader applies the sRGB curve itself, as egui picks a target
             // format without one wherever it can.
-            develop: pipeline("fs_develop", state.target_format),
-            develop_small: pipeline("fs_develop", READBACK_FORMAT),
-            develop_exact: pipeline("fs_develop", EXPORT_FORMAT),
-            downsample: pipeline("fs_downsample", FORMAT),
-            downsample_preview: pipeline("fs_downsample", PREVIEW_FORMAT),
+            develop: develop(state.target_format),
+            develop_small: develop(READBACK_FORMAT),
+            develop_exact: develop(EXPORT_FORMAT),
+            downsample: pipeline("fs_downsample", FORMAT, false),
+            downsample_preview: pipeline("fs_downsample", PREVIEW_FORMAT, false),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -174,7 +244,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         denoised: &wgpu::TextureView,
         guides: &wgpu::TextureView,
-        params: &wgpu::Buffer,
+        settings: &Settings,
     ) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("photo"),
@@ -190,7 +260,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: params.as_entire_binding(),
+                    resource: settings.params.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -199,6 +269,12 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(guides),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(
+                        &settings.tables.create_view(&Default::default()),
+                    ),
                 },
             ],
         })
@@ -244,8 +320,7 @@ impl Renderer {
     /// graphics card supports the size.
     pub fn upload_denoised(&self, image: &Image) -> wgpu::TextureView {
         let texture = self.upload_pixels(&image.pixels, image.width);
-        let params = self.params_buffer("unused settings");
-        self.build_mipmaps(&texture, &params);
+        self.build_mipmaps(&texture, &self.settings("unused settings"));
         texture.create_view(&Default::default())
     }
 
@@ -253,7 +328,7 @@ impl Renderer {
     pub fn add_denoised(&self, photo: &mut GpuPhoto, denoised: wgpu::TextureView) {
         for target in [&mut photo.main, &mut photo.small] {
             target.bind_group =
-                self.bind_group(&photo.view, &denoised, &photo.guides, &target.params);
+                self.bind_group(&photo.view, &denoised, &photo.guides, &target.settings);
         }
         photo.denoised = Some(denoised);
         // The histogram has to be made again.
@@ -279,13 +354,29 @@ impl Renderer {
         texture
     }
 
-    fn params_buffer(&self, label: &str) -> wgpu::Buffer {
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: (PARAMS * 4) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        })
+    fn settings(&self, label: &str) -> Settings {
+        Settings {
+            params: self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: (PARAMS * 4) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            tables: self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: TABLE_WIDTH as u32,
+                    height: MAX_LAYERS as u32,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: TABLE_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }),
+        }
     }
 
     /// Prepares an upright preview, which is shown as if it had the `size` of
@@ -326,29 +417,30 @@ impl Renderer {
         &self,
         photo: &GpuPhoto,
         corners: [Vec2; 3],
-        values: &Values,
+        stack: &Stack,
     ) -> (Readback, mpsc::Receiver<bool>) {
         let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let params = photo.params(corners, whole, values, Output::Photo);
+        let input = photo.input(corners, whole, stack, Output::Photo);
         self.draw(
             photo,
             &self.develop_small,
             READBACK_FORMAT,
             READBACK,
-            params,
+            &input,
         )
     }
 
-    /// The same for the colors before the color edits, in a small part of the photo.
+    /// The same for the colors before the color edits of a layer, in a small part of the photo.
     pub fn pick(
         &self,
         photo: &GpuPhoto,
         corners: [Vec2; 3],
-        values: &Values,
+        stack: &Stack,
+        layer: LayerId,
     ) -> (Readback, mpsc::Receiver<bool>) {
         let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let params = photo.params(corners, whole, values, Output::Picked);
-        self.draw(photo, &self.develop_exact, EXPORT_FORMAT, PICKED, params)
+        let input = photo.input(corners, whole, stack, Output::Picked(layer));
+        self.draw(photo, &self.develop_exact, EXPORT_FORMAT, PICKED, &input)
     }
 
     /// Develops a photo of this size in pixels, and waits for the result.
@@ -359,7 +451,7 @@ impl Renderer {
         photo: &GpuPhoto,
         [width, height]: [u32; 2],
         to_photo: impl Fn(Vec2) -> Vec2,
-        values: &Values,
+        stack: &Stack,
     ) -> Result<Picture, String> {
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
         for first in (0..height).step_by(ROWS_PER_DOWNLOAD as usize) {
@@ -368,9 +460,9 @@ impl Renderer {
             let (top, bottom) = (part(first), part(first + rows));
             let corners = [vec2(0.0, top), vec2(1.0, top), vec2(0.0, bottom)].map(&to_photo);
             let in_frame = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
-            let params = photo.params(corners, in_frame, values, Output::Photo);
-            let (pipeline, size) = (&self.develop_exact, [width, rows]);
-            let (readback, done) = self.draw(photo, pipeline, EXPORT_FORMAT, size, params);
+            let input = photo.input(corners, in_frame, stack, Output::Photo);
+            let (pipelines, size) = (&self.develop_exact, [width, rows]);
+            let (readback, done) = self.draw(photo, pipelines, EXPORT_FORMAT, size, &input);
             let start = Instant::now();
             // Waiting inside of wgpu could block the user interface.
             let done = loop {
@@ -405,10 +497,10 @@ impl Renderer {
     fn draw(
         &self,
         photo: &GpuPhoto,
-        pipeline: &wgpu::RenderPipeline,
+        pipelines: &Pipelines,
         format: wgpu::TextureFormat,
         [width, height]: [u32; 2],
-        params: [f32; PARAMS],
+        input: &Input,
     ) -> (Readback, mpsc::Receiver<bool>) {
         let size = wgpu::Extent3d {
             width,
@@ -425,10 +517,9 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let bytes = params.map(f32::to_ne_bytes);
-        // Not the one of the photo, which is about to be painted as well.
-        let params = self.params_buffer("result settings");
-        self.queue.write_buffer(&params, 0, bytes.as_flattened());
+        // Not those of the photo, which is about to be painted as well.
+        let settings = self.settings("result settings");
+        settings.write(&self.queue, input);
         let bytes_per_row = row_bytes(width, format);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("result pixels"),
@@ -438,7 +529,7 @@ impl Renderer {
         });
 
         let denoised = photo.denoised.as_ref().unwrap_or(&photo.view);
-        let bind_group = self.bind_group(&photo.view, denoised, &photo.guides, &params);
+        let bind_group = self.bind_group(&photo.view, denoised, &photo.guides, &settings);
         let view = target.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -450,7 +541,7 @@ impl Renderer {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(pipelines.get(input));
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
@@ -542,21 +633,21 @@ impl Renderer {
         lens: Result<Lens, &'static str>,
         can_denoise: Result<(), &'static str>,
     ) -> GpuPhoto {
-        let params = self.params_buffer("settings");
-        self.build_mipmaps(texture, &params);
-        let small_params = self.params_buffer("navigator settings");
+        let settings = self.settings("settings");
+        self.build_mipmaps(texture, &settings);
+        let small_settings = self.settings("navigator settings");
 
         let view = texture.create_view(&Default::default());
         let guides = self.upload_guides(around);
-        let target = |params: wgpu::Buffer| Target {
-            bind_group: self.bind_group(&view, &view, &guides, &params),
-            params,
+        let target = |settings: Settings| Target {
+            bind_group: self.bind_group(&view, &view, &guides, &settings),
+            settings,
         };
         let (transpose, flip_x, flip_y) = flips;
         GpuPhoto {
-            pipeline: self.develop.clone(),
-            main: target(params),
-            small: target(small_params),
+            pipelines: self.develop.clone(),
+            main: target(settings),
+            small: target(small_settings),
             view,
             guides,
             haze: around.haze,
@@ -587,7 +678,7 @@ impl Renderer {
     }
 
     /// Smaller copies of the photo, so it stays smooth when scaled down.
-    fn build_mipmaps(&self, texture: &wgpu::Texture, params: &wgpu::Buffer) {
+    fn build_mipmaps(&self, texture: &wgpu::Texture, settings: &Settings) {
         let pipeline = if texture.format() == FORMAT {
             &self.downsample
         } else {
@@ -603,7 +694,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for level in 1..texture.mip_level_count() {
             let source = level_view(level - 1);
-            let source = self.bind_group(&source, &source, &source, params);
+            let source = self.bind_group(&source, &source, &source, settings);
             let target = level_view(level);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -640,18 +731,53 @@ impl Readback {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// Where the `Input` is in GPU memory.
+#[derive(Clone)]
+struct Settings {
+    params: wgpu::Buffer,
+    tables: wgpu::Texture,
+}
+
+impl Settings {
+    fn write(&self, queue: &wgpu::Queue, input: &Input) {
+        let bytes = input.params.map(f32::to_ne_bytes);
+        queue.write_buffer(&self.params, 0, bytes.as_flattened());
+        if input.tables.is_empty() {
+            return;
+        }
+        let row = TABLE_WIDTH * 4;
+        let bytes: Vec<u8> = (input.tables.iter())
+            .flat_map(|value| value.to_ne_bytes())
+            .collect();
+        queue.write_texture(
+            self.tables.as_image_copy(),
+            &bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((row * 4) as u32),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: TABLE_WIDTH as u32,
+                height: (input.tables.len() / row) as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
 /// One place on the screen that shows a photo. Each has its own settings, as
 /// those of all places are written before anything is drawn.
 #[derive(Clone)]
 struct Target {
     bind_group: wgpu::BindGroup,
-    params: wgpu::Buffer,
+    settings: Settings,
 }
 
 /// A photo in GPU memory.
 #[derive(Clone)]
 pub struct GpuPhoto {
-    pipeline: wgpu::RenderPipeline,
+    pipelines: Pipelines,
     main: Target,
     small: Target,
     view: wgpu::TextureView,
@@ -725,10 +851,10 @@ impl GpuPhoto {
         rect: Rect,
         corners: [Vec2; 3],
         frame: Rect,
-        values: &Values,
+        stack: &Stack,
         output: Output,
     ) -> PaintCallback {
-        self.paint_to(&self.main, rect, corners, frame, values, output)
+        self.paint_to(&self.main, rect, corners, frame, stack, output)
     }
 
     /// The same for the navigator, which is visible together with the main view.
@@ -737,9 +863,9 @@ impl GpuPhoto {
         rect: Rect,
         corners: [Vec2; 3],
         frame: Rect,
-        values: &Values,
+        stack: &Stack,
     ) -> PaintCallback {
-        self.paint_to(&self.small, rect, corners, frame, values, Output::Photo)
+        self.paint_to(&self.small, rect, corners, frame, stack, Output::Photo)
     }
 
     fn paint_to(
@@ -748,39 +874,30 @@ impl GpuPhoto {
         rect: Rect,
         corners: [Vec2; 3],
         frame: Rect,
-        values: &Values,
+        stack: &Stack,
         output: Output,
     ) -> PaintCallback {
         let in_frame = Rect::from_min_size(
             ((rect.min - frame.min) / frame.size()).to_pos2(),
             rect.size() / frame.size(),
         );
-        let params = self.params(corners, in_frame, values, output);
+        let input = self.input(corners, in_frame, stack, output);
         let paint = PaintPhoto {
-            pipeline: self.pipeline.clone(),
-            target: target.clone(),
-            params,
+            pipeline: self.pipelines.get(&input).clone(),
+            settings: target.settings.clone(),
+            bind_group: target.bind_group.clone(),
+            input,
         };
         Callback::new_paint_callback(rect, paint)
     }
 
     /// `in_frame` is the painted part of the cropped photo, which is 0 to 1.
-    fn params(
-        &self,
-        corners: [Vec2; 3],
-        in_frame: Rect,
-        values: &Values,
-        output: Output,
-    ) -> [f32; PARAMS] {
+    fn input(&self, corners: [Vec2; 3], in_frame: Rect, stack: &Stack, output: Output) -> Input {
+        let values = &stack.background;
         let [corner, right, down] = corners;
         let (right, down) = (right - corner, down - corner);
         let mut params = [0.0; PARAMS];
-        params[..SETTINGS.len()].copy_from_slice(&shader_values(values));
-        if self.is_preview {
-            // Its pixels are bigger, and the camera has already sharpened them.
-            params[SHARPENING] = 0.0;
-        }
-        let dehaze = params[DEHAZE];
+        params[..SETTINGS.len()].copy_from_slice(&self.settings(values));
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);
@@ -791,36 +908,112 @@ impl GpuPhoto {
         let (min, size) = (in_frame.min, in_frame.size());
         rest[16..20].copy_from_slice(&[min.x, min.y, size.x, size.y]);
         rest[20..23].copy_from_slice(&self.haze.color);
-        rest[23] = self.haze.gain(dehaze);
         let (place, tables) = rest.split_at_mut(PLACE);
         let (lens, tables) = tables.split_at_mut(LENS);
-        let (curves, color_edits) = tables.split_at_mut(4 * STEPS);
+        let (curves, tables) = tables.split_at_mut(4 * STEPS);
+        let (color_edits, tables) = tables.split_at_mut(SHADER_TABLE);
+        let (gains, tables) = tables.split_at_mut(GAINS);
+        let (layering, layers) = tables.split_at_mut(4);
+        gains.copy_from_slice(&self.haze.gains);
         lens.copy_from_slice(&*self.lens_params);
         if values.curves != curve::UNEDITED {
             place[24] = 1.0;
             curves.copy_from_slice(&curve::shader_table(&values.curves));
         }
         let selection = match output {
-            Output::Selection(index) => Some(index),
+            Output::Selection(layer, index) => Some((layer, index)),
             _ => None,
         };
-        let (table, count, selection) = values.color_edits.shader_table(selection);
+        let selected_in = |id: LayerId| {
+            selection
+                .filter(|(layer, _)| *layer == id)
+                .map(|(_, index)| index)
+        };
+        let (table, count, mut selection) =
+            (values.color_edits).shader_table(selected_in(BACKGROUND));
         color_edits.copy_from_slice(&table);
         place[25] = count as f32;
         place[26] = match output {
             Output::Photo => 0.0,
-            Output::Selection(_) => 1.0,
-            Output::Picked => 2.0,
+            Output::Selection(..) => 1.0,
+            Output::Picked(_) => 2.0,
+            Output::Mask(_) => 3.0,
         };
+
+        // Those that change something, and the one that matters for the output.
+        let is_needed = |layer: &&Layer| {
+            let is_shown = layer.visible && layer.opacity > 0.0 && layer.values != UNEDITED;
+            is_shown || layer.id == output.layer()
+        };
+        let needed: Vec<&Layer> = stack.layers.get().iter().filter(is_needed).collect();
+        let uses = |setting: usize| {
+            values[setting] > 0.0 || needed.iter().any(|layer| layer.values[setting] > 0.0)
+        };
+        layering[1] = f32::from(uses(DENOISE));
+        layering[2] = f32::from(uses(SHARPENING) && !self.is_preview);
+        let mut tables = Vec::with_capacity(needed.len() * TABLE_WIDTH * 4);
+        for (i, (layer, target)) in needed
+            .iter()
+            .zip(layers.chunks_exact_mut(LAYER))
+            .enumerate()
+        {
+            let (table, count, selected) =
+                (layer.values.color_edits).shader_table(selected_in(layer.id));
+            if layer.id == output.layer() {
+                layering[3] = (i + 1) as f32;
+                selection = selected;
+            }
+            let has_curve = layer.values.curves != curve::UNEDITED;
+            if has_curve {
+                tables.extend_from_slice(&curve::shader_table(&layer.values.curves));
+            } else {
+                tables.resize(tables.len() + 4 * STEPS, 0.0);
+            }
+            tables.extend_from_slice(&table);
+
+            target[..SETTINGS.len()].copy_from_slice(&self.settings(&layer.values));
+            let distance = layer.mask.shape.distance(self.size);
+            let [x, y] = distance.rows.map(|row| row.map(|value| value as f32));
+            let opacity = if layer.visible {
+                layer.opacity as f32 / 100.0
+            } else {
+                0.0
+            };
+            target[MAX_SETTINGS..].copy_from_slice(&[
+                x[0],
+                x[1],
+                y[0],
+                y[1],
+                x[2],
+                y[2],
+                (1.0 - distance.feather) as f32,
+                f32::from(!distance.is_radial),
+                opacity,
+                f32::from(layer.mask.inverted),
+                count as f32,
+                f32::from(has_curve),
+            ]);
+        }
+        layering[0] = needed.len() as f32;
         place[27] = selection.map_or(-1.0, |index| index as f32);
-        params
+        Input { params, tables }
+    }
+
+    fn settings(&self, values: &Values) -> [f32; SETTINGS.len()] {
+        let mut settings = shader_values(values);
+        if self.is_preview {
+            // Its pixels are bigger, and the camera has already sharpened them.
+            settings[SHARPENING] = 0.0;
+        }
+        settings
     }
 }
 
 struct PaintPhoto {
     pipeline: wgpu::RenderPipeline,
-    target: Target,
-    params: [f32; PARAMS],
+    settings: Settings,
+    bind_group: wgpu::BindGroup,
+    input: Input,
 }
 
 impl CallbackTrait for PaintPhoto {
@@ -832,8 +1025,7 @@ impl CallbackTrait for PaintPhoto {
         _encoder: &mut wgpu::CommandEncoder,
         _resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let bytes = self.params.map(f32::to_ne_bytes);
-        queue.write_buffer(&self.target.params, 0, bytes.as_flattened());
+        self.settings.write(queue, &self.input);
         Vec::new()
     }
 
@@ -844,7 +1036,7 @@ impl CallbackTrait for PaintPhoto {
         _resources: &CallbackResources,
     ) {
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.target.bind_group, &[]);
+        pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

@@ -6,14 +6,14 @@ use eframe::egui::{Context, Vec2};
 
 use crate::{
     gpu::{GpuPhoto, Readback, Renderer},
-    tools::Values,
+    layers::{LayerId, Stack},
 };
 
 /// While the GPU is still busy, look again after this time.
 const POLL: Duration = Duration::from_millis(8);
 
-/// Photo, place and settings: all that changes the color.
-type Key = (u64, [Vec2; 3], Values);
+/// Photo, place, settings and layer: all that changes the color.
+type Key = (u64, [Vec2; 3], Stack, LayerId);
 
 pub struct Picker {
     renderer: Renderer,
@@ -43,12 +43,13 @@ impl Picker {
     }
 
     /// Reads the color at a place, if there is one. The `corners` are those of a
-    /// small area around it, as in `GpuPhoto::paint`. Returns the color the user has
+    /// small area around it, as in `GpuPhoto::paint`, and the layer the one that the color
+    /// is for. Returns the color the user has
     /// clicked, a few frames later.
     pub fn update(
         &mut self,
         ctx: &Context,
-        place: Option<(&GpuPhoto, [Vec2; 3], &Values)>,
+        place: Option<(&GpuPhoto, [Vec2; 3], &Stack, LayerId)>,
         clicked: bool,
     ) -> Option<[f32; 3]> {
         let mut picked = None;
@@ -64,13 +65,13 @@ impl Picker {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some((photo, corners, values)) = place {
-            let key = (photo.id(), corners, *values);
-            let is_new = self.pending.is_none() && self.key != Some(key);
+        if let Some((photo, corners, stack, layer)) = place {
+            let key = (photo.id(), corners, stack.clone(), layer);
+            let is_new = self.pending.is_none() && self.key.as_ref() != Some(&key);
             // Clicks do not wait for the color below the moving pointer.
             if is_new || clicked {
                 self.key = Some(key);
-                let (readback, ready) = self.renderer.pick(photo, corners, values);
+                let (readback, ready) = self.renderer.pick(photo, corners, stack, layer);
                 self.pending = Some((readback, ready, clicked));
             }
         }

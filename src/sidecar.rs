@@ -17,14 +17,26 @@ use crate::{
     color_editor::{ColorEdit, ColorEdits},
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
+    layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
     tools::{SETTINGS, UNEDITED, Values},
 };
 
 /// Everything the user changed on a photo.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Edits {
+    /// Those of the background.
     pub values: Values,
     pub crop: Option<Crop>,
+    pub layers: Layers,
+}
+
+impl Edits {
+    pub fn stack(&self) -> Stack {
+        Stack {
+            background: self.values,
+            layers: self.layers.clone(),
+        }
+    }
 }
 
 impl Default for Edits {
@@ -32,6 +44,7 @@ impl Default for Edits {
         Self {
             values: UNEDITED,
             crop: None,
+            layers: Layers::default(),
         }
     }
 }
@@ -93,22 +106,141 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
     };
     let edits = content.get("edits");
     Ok(Edits {
-        values: Values {
-            settings: std::array::from_fn(|i| {
-                edits
-                    .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
-                    .map_or(0.0, |value| SETTINGS[i].clamp(value))
-            }),
-            curves: CURVES.map(|name| {
-                edits
-                    .and_then(|edits| parse_curve(edits.get(name)?))
-                    .unwrap_or(Curve::NEUTRAL)
-            }),
-            color_edits: edits
-                .and_then(|edits| edits.get("color_edits"))
-                .map_or(ColorEdits::NONE, parse_color_edits),
-        },
+        values: parse_values(edits),
         crop: edits.and_then(|edits| parse_crop(edits.get("crop")?)),
+        layers: edits
+            .and_then(|edits| edits.get("layers"))
+            .map_or_else(Layers::default, parse_layers),
+    })
+}
+
+/// Without a value, or with one that makes no sense, a setting is neutral.
+fn parse_values(edits: Option<&Value>) -> Values {
+    Values {
+        settings: std::array::from_fn(|i| {
+            edits
+                .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
+                .map_or(0.0, |value| SETTINGS[i].clamp(value))
+        }),
+        curves: CURVES.map(|name| {
+            edits
+                .and_then(|edits| parse_curve(edits.get(name)?))
+                .unwrap_or(Curve::NEUTRAL)
+        }),
+        color_edits: edits
+            .and_then(|edits| edits.get("color_edits"))
+            .map_or(ColorEdits::NONE, parse_color_edits),
+    }
+}
+
+/// Replaces the values in `edits`, and keeps everything else.
+fn insert_values(edits: &mut Map<String, Value>, values: &Values) {
+    for (setting, value) in SETTINGS.iter().zip(&values.settings) {
+        if *value == 0.0 {
+            edits.remove(setting.key);
+        } else {
+            edits.insert(setting.key.to_owned(), json!(value));
+        }
+    }
+    for (name, curve) in CURVES.into_iter().zip(&values.curves) {
+        if *curve == Curve::NEUTRAL {
+            edits.remove(name);
+        } else {
+            edits.insert(name.to_owned(), json!(curve.points()));
+        }
+    }
+    let color_edits = values.color_edits.get();
+    if color_edits.is_empty() {
+        edits.remove("color_edits");
+    } else {
+        let list = color_edits.iter().map(color_edit_to_json).collect();
+        edits.insert("color_edits".to_owned(), Value::Array(list));
+    }
+}
+
+/// Leaves out what makes no sense.
+fn parse_layers(value: &Value) -> Layers {
+    let mut layers = Layers::default();
+    for value in value.as_array().into_iter().flatten() {
+        let Some(shape) = value.get("mask").and_then(parse_shape) else {
+            continue;
+        };
+        let switch = |value: Option<&Value>| value.and_then(Value::as_bool);
+        let layer = Layer {
+            id: BACKGROUND,
+            name: value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Layer")
+                .to_owned(),
+            visible: switch(value.get("visible")).unwrap_or(true),
+            opacity: value
+                .get("opacity")
+                .and_then(Value::as_f64)
+                .map_or(100.0, |opacity| opacity.clamp(0.0, 100.0)),
+            mask: Mask {
+                shape,
+                inverted: switch(value["mask"].get("inverted")).unwrap_or(false),
+            },
+            values: parse_values(value.get("edits")),
+        };
+        if layers.push(layer).is_none() {
+            break;
+        }
+    }
+    layers
+}
+
+/// A list, as there may be more than one shape in the future.
+fn parse_shape(mask: &Value) -> Option<Shape> {
+    let [shape] = mask.get("shapes")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let number = |name: &str| shape.get(name)?.as_f64();
+    let pair = |name: &str| match shape.get(name)?.as_array()?.as_slice() {
+        [a, b] => Some([a.as_f64()?, b.as_f64()?]),
+        _ => None,
+    };
+    let shape = match shape.get("type")?.as_str()? {
+        "linear" => Shape::Linear {
+            from: pair("from")?,
+            to: pair("to")?,
+        },
+        "radial" => Shape::Radial {
+            center: pair("center")?,
+            radii: pair("radii")?,
+            angle: number("angle").unwrap_or(0.0),
+            feather: number("feather").unwrap_or(0.0),
+        },
+        _ => return None,
+    };
+    shape.limited()
+}
+
+fn layer_to_json(layer: &Layer) -> Value {
+    let shape = match layer.mask.shape {
+        Shape::Linear { from, to } => json!({"type": "linear", "from": from, "to": to}),
+        Shape::Radial {
+            center,
+            radii,
+            angle,
+            feather,
+        } => json!({
+            "type": "radial",
+            "center": center,
+            "radii": radii,
+            "angle": angle,
+            "feather": feather,
+        }),
+    };
+    let mut edits = Map::new();
+    insert_values(&mut edits, &layer.values);
+    json!({
+        "name": layer.name,
+        "visible": layer.visible,
+        "opacity": layer.opacity,
+        "mask": {"inverted": layer.mask.inverted, "shapes": [shape]},
+        "edits": edits,
     })
 }
 
@@ -218,26 +350,12 @@ fn save(photo: &Path, new: &Edits) -> Result<(), String> {
             Some(Value::Object(edits)) => edits,
             _ => Map::new(),
         };
-        for (setting, value) in SETTINGS.iter().zip(&new.values.settings) {
-            if *value == 0.0 {
-                edits.remove(setting.key);
-            } else {
-                edits.insert(setting.key.to_owned(), json!(value));
-            }
-        }
-        for (name, curve) in CURVES.into_iter().zip(&new.values.curves) {
-            if *curve == Curve::NEUTRAL {
-                edits.remove(name);
-            } else {
-                edits.insert(name.to_owned(), json!(curve.points()));
-            }
-        }
-        let color_edits = new.values.color_edits.get();
-        if color_edits.is_empty() {
-            edits.remove("color_edits");
+        insert_values(&mut edits, &new.values);
+        if new.layers.is_empty() {
+            edits.remove("layers");
         } else {
-            let list = color_edits.iter().map(color_edit_to_json).collect();
-            edits.insert("color_edits".to_owned(), Value::Array(list));
+            let list = new.layers.get().iter().map(layer_to_json).collect();
+            edits.insert("layers".to_owned(), Value::Array(list));
         }
         match &new.crop {
             Some(crop) => edits.insert("crop".to_owned(), crop_to_json(crop)),
@@ -437,7 +555,10 @@ mod tests {
         let mut values = UNEDITED;
         values[0] = exposure;
         values[2] = contrast;
-        Edits { values, crop: None }
+        Edits {
+            values,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -580,6 +701,62 @@ mod tests {
                 fs::write(sidecar(photo), text).unwrap();
                 assert_eq!(load(photo).unwrap(), Edits::default());
             }
+            save(photo, &Edits::default()).unwrap();
+            assert!(!sidecar(photo).exists());
+        });
+    }
+
+    #[test]
+    fn layers_are_saved_and_nonsense_ignored() {
+        with_photo("layers", |photo| {
+            let mut edits = values(0.5, 0.0);
+            let linear = Shape::Linear {
+                from: [0.5, -0.2],
+                to: [0.25, 0.75],
+            };
+            let radial = Shape::Radial {
+                center: [0.3, 0.6],
+                radii: [0.2, 0.1],
+                angle: 30.0,
+                feather: 40.0,
+            };
+            edits.layers.add(linear).unwrap();
+            let id = edits.layers.add(radial).unwrap();
+            edits.layers.change(id, |layer| {
+                layer.name = "House".to_owned();
+                layer.visible = false;
+                layer.opacity = 70.0;
+                layer.mask.inverted = true;
+                layer.values[0] = 1.5;
+                let points = [[0.0, 0.0], [40.0, 50.0], [100.0, 100.0]];
+                layer.values.curves[1] = Curve::from_points(&points).unwrap();
+                layer.values.color_edits.add(ColorEdit::WHOLE);
+            });
+            save(photo, &edits).unwrap();
+            assert_eq!(load(photo).unwrap(), edits);
+            // The ones of the background stay where older versions look for them.
+            let text = fs::read_to_string(sidecar(photo)).unwrap();
+            let saved = serde_json::from_str::<Value>(&text).unwrap();
+            assert_eq!(saved["edits"]["exposure"], json!(0.5));
+
+            let text = r#"{"version": 1, "edits": {"layers": [7, {"name": "x"},
+                {"mask": {"shapes": []}}, {"mask": {"shapes": [{"type": "brush"}]}},
+                {"mask": {"shapes": [{"type": "linear", "from": [0, 0]}]}},
+                {"opacity": 900, "edits": {"exposure": 99}, "mask": {"shapes": [
+                    {"type": "radial", "center": [0, 99], "radii": [0, 1]}]}}]}}"#;
+            fs::write(sidecar(photo), text).unwrap();
+            let loaded = load(photo).unwrap().layers;
+            let [layer] = loaded.get() else {
+                panic!("{loaded:?}")
+            };
+            assert_eq!((layer.opacity, layer.values[0]), (100.0, 5.0));
+            let expected = Shape::Radial {
+                center: [0.0, 10.0],
+                radii: [0.005, 1.0],
+                angle: 0.0,
+                feather: 0.0,
+            };
+            assert_eq!(layer.mask.shape, expected);
             save(photo, &Edits::default()).unwrap();
             assert!(!sidecar(photo).exists());
         });

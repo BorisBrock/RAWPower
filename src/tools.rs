@@ -14,7 +14,7 @@ use std::{
 use eframe::egui::{
     Align, Align2, Button, Color32, CursorIcon, FontId, Frame, Grid, Id, Key, KeyboardShortcut,
     Label, Layout, Margin, Modifiers, Pos2, ProgressBar, Rect, Response, RichText, ScrollArea,
-    Sense, Shape, Stroke, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use serde_json::{Value, json};
 
@@ -25,6 +25,7 @@ use crate::{
     denoise::Status,
     histogram::{self, Bins},
     info::{Info, Row},
+    layers::{self, BACKGROUND, LayerId, Layers, List, Stack},
     lens::Source,
     navigator::{self, Picture},
     slider::SettingSlider,
@@ -454,34 +455,40 @@ pub fn shader_values(values: &Values) -> [f32; SETTINGS.len()] {
 /// Tools the photo is shown without, to see their effect. Their edits stay.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Hidden {
-    /// By name, with the values from when it was hidden: changing them shows
-    /// the tool again.
-    tools: BTreeMap<&'static str, Values>,
+    /// By layer and name, with the values from when it was hidden: changing them
+    /// shows the tool again.
+    tools: BTreeMap<(LayerId, &'static str), Values>,
 }
 
 impl Hidden {
     /// In the order of the panel.
-    fn tools(&self, values: &Values) -> impl Iterator<Item = &'static Tool> {
-        TOOLS.iter().filter(|tool| self.contains(tool, values))
+    fn tools(&self, layer: LayerId, values: &Values) -> impl Iterator<Item = &'static Tool> {
+        TOOLS
+            .iter()
+            .filter(move |tool| self.contains(layer, tool, values))
     }
 
-    fn contains(&self, tool: &Tool, values: &Values) -> bool {
-        let hidden = self.tools.get(tool.name);
+    fn contains(&self, layer: LayerId, tool: &Tool, values: &Values) -> bool {
+        let hidden = self.tools.get(&(layer, tool.name));
         hidden.is_some_and(|old| tool.is_same(old, values))
     }
 
-    fn toggle(&mut self, tool: &Tool, values: &Values) {
-        if self.contains(tool, values) {
-            self.tools.remove(tool.name);
+    fn toggle(&mut self, layer: LayerId, tool: &Tool, values: &Values) {
+        if self.contains(layer, tool, values) {
+            self.tools.remove(&(layer, tool.name));
         } else {
-            self.tools.insert(tool.name, *values);
+            self.tools.insert((layer, tool.name), *values);
         }
     }
 
     /// Forgets tools that have changed, so that undo does not hide them again.
-    pub fn update(&mut self, values: &Values) {
-        let kept = self.tools(values).map(|tool| tool.name).collect::<Vec<_>>();
-        self.tools.retain(|name, _| kept.contains(name));
+    pub fn update(&mut self, stack: &Stack) {
+        self.tools.retain(|(layer, name), old| {
+            let tool = TOOLS.iter().find(|tool| tool.name == *name);
+            let values = stack.values(*layer);
+            tool.zip(values)
+                .is_some_and(|(tool, values)| tool.is_same(old, values))
+        });
     }
 
     pub fn clear(&mut self) {
@@ -489,18 +496,32 @@ impl Hidden {
     }
 
     /// The values to show the photo with.
-    pub fn apply(&self, values: &Values) -> Values {
-        let mut shown = *values;
-        for tool in self.tools(values) {
-            tool.clear(&mut shown);
+    pub fn apply(&self, stack: &Stack) -> Stack {
+        let mut shown = stack.clone();
+        for tool in self.tools(BACKGROUND, &stack.background) {
+            tool.clear(&mut shown.background);
+        }
+        for layer in stack.layers.get() {
+            for tool in self.tools(layer.id, &layer.values) {
+                shown
+                    .layers
+                    .change(layer.id, |layer| tool.clear(&mut layer.values));
+            }
         }
         shown
     }
 
     /// Tells what is missing in the photo; `None` if nothing is.
-    pub fn message(&self, values: &Values) -> Option<String> {
-        let names: Vec<_> = self.tools(values).map(|tool| tool.name).collect();
-        match names[..] {
+    pub fn message(&self, stack: &Stack) -> Option<String> {
+        let background = self
+            .tools(BACKGROUND, &stack.background)
+            .map(|tool| tool.name.to_owned());
+        let layers = stack.layers.get().iter().flat_map(|layer| {
+            let name = |tool: &Tool| format!("{} of “{}”", tool.name, layer.name);
+            self.tools(layer.id, &layer.values).map(name)
+        });
+        let names: Vec<String> = background.chain(layers).collect();
+        match &names[..] {
             [] => None,
             [name] => Some(format!("Without {name}")),
             [first, second] => Some(format!("Without {first} and {second}")),
@@ -566,6 +587,12 @@ impl Tool {
             | Content::BlackWhite(settings) => settings,
             _ => &[],
         }
+    }
+
+    /// Whether it only works for the whole photo, and not for a layer.
+    fn is_for_whole_photo(&self) -> bool {
+        matches!(self.content, Content::Lens(_) | Content::Crop)
+            || self.settings().contains(&VIGNETTE)
     }
 
     fn is_planned(&self) -> bool {
@@ -766,7 +793,18 @@ const TOOLS: [Tool; 17] = [
 
 /// The current photo, as far as the panel needs it.
 pub struct PanelPhoto<'a> {
+    /// Those of the selected layer.
     pub values: &'a mut Values,
+    /// The ones of the background, unless that is selected.
+    pub background: Option<&'a mut Values>,
+    pub layers: &'a mut Layers,
+    pub selected: &'a mut LayerId,
+    /// The layer that `values` belong to. The user may have just selected another one.
+    pub layer: LayerId,
+    /// Whether the photo is shown with the mask of the selected layer.
+    pub show_mask: &'a mut bool,
+    /// All values the photo is shown with.
+    pub shown: Stack,
     pub crop: &'a mut Option<Crop>,
     /// In pixels, once it is loaded.
     pub size: Option<Vec2>,
@@ -785,6 +823,27 @@ pub struct PanelPhoto<'a> {
     pub picking: bool,
     /// Why that is not possible at the moment.
     pub pick_problem: Option<&'static str>,
+}
+
+impl PanelPhoto<'_> {
+    /// Tools for the whole photo change the background, whichever layer is selected.
+    fn with_tool<R>(&mut self, tool: &Tool, act: impl FnOnce(&mut Self) -> R) -> R {
+        if self.background.is_none() || !tool.is_for_whole_photo() {
+            return act(self);
+        }
+        let layer = std::mem::replace(&mut self.layer, BACKGROUND);
+        self.swap_background();
+        let result = act(self);
+        self.swap_background();
+        self.layer = layer;
+        result
+    }
+
+    fn swap_background(&mut self) {
+        if let Some(background) = self.background.as_deref_mut() {
+            std::mem::swap(self.values, background);
+        }
+    }
 }
 
 /// Something the user wants, which the panel cannot do itself.
@@ -812,6 +871,7 @@ pub struct ToolsPanel {
     show_selection: bool,
     /// Set until the color editor has been scrolled to.
     reveal_color_editor: bool,
+    layers: List,
     layout: PanelLayout,
     /// Where the layout is saved.
     file: Option<PathBuf>,
@@ -825,6 +885,7 @@ struct PanelLayout {
     favorites: BTreeSet<String>,
     histogram: bool,
     navigator: bool,
+    layers: bool,
 }
 
 impl Default for PanelLayout {
@@ -834,6 +895,7 @@ impl Default for PanelLayout {
             favorites: BTreeSet::new(),
             histogram: true,
             navigator: true,
+            layers: true,
         }
     }
 }
@@ -855,6 +917,7 @@ impl PanelLayout {
                 .collect(),
             histogram: json.get("histogram").and_then(Value::as_bool) != Some(false),
             navigator: json.get("navigator").and_then(Value::as_bool) != Some(false),
+            layers: json.get("layers").and_then(Value::as_bool) != Some(false),
         }
     }
 
@@ -864,6 +927,7 @@ impl PanelLayout {
             "favorites": self.favorites,
             "histogram": self.histogram,
             "navigator": self.navigator,
+            "layers": self.layers,
         })
     }
 
@@ -882,6 +946,7 @@ impl Default for ToolsPanel {
             color_edit: 0,
             show_selection: false,
             reveal_color_editor: false,
+            layers: List::default(),
             layout: PanelLayout::default(),
             file: None,
         }
@@ -913,7 +978,7 @@ impl ToolsPanel {
         self.color_edit = index;
     }
 
-    /// For another photo.
+    /// For another photo or layer.
     pub fn reset_selection(&mut self) {
         self.color_edit = 0;
         self.show_selection = false;
@@ -961,13 +1026,9 @@ impl ToolsPanel {
             _ => String::new(),
         };
         section(ui, "Navigator", &zoom, &mut self.layout.navigator, |ui| {
-            let values = if *photo.compare {
-                UNEDITED
-            } else {
-                photo.hidden.apply(photo.values)
-            };
-            navigator::show(ui, photo.view, &photo.picture, *photo.crop, &values);
+            navigator::show(ui, photo.view, &photo.picture, *photo.crop, &photo.shown);
         });
+        self.layers_section(ui, photo);
         let searching = !self.search.trim().is_empty();
         if !searching {
             self.tabs(ui, photo);
@@ -978,6 +1039,14 @@ impl ToolsPanel {
         let show_selection = std::mem::take(&mut self.show_selection);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let mut found = false;
+            if photo.layer != BACKGROUND && !searching && self.tab != Tab::Info {
+                card(ui, |ui| {
+                    // Without the state of the sliders of another layer.
+                    ui.push_id(("layer", photo.layer), |ui| {
+                        layers::settings(ui, photo.layers, photo.layer, photo.show_mask);
+                    });
+                });
+            }
             for tool in &TOOLS {
                 let shown = if searching {
                     tool.search(&self.search)
@@ -997,7 +1066,9 @@ impl ToolsPanel {
                             {
                                 self.show_selection = show_selection;
                             }
-                            let wanted = self.tool(ui, tool, &shown, searching, photo);
+                            let wanted = photo.with_tool(tool, |photo| {
+                                self.tool(ui, tool, &shown, searching, photo)
+                            });
                             request = request.or(wanted);
                         });
                     });
@@ -1023,8 +1094,36 @@ impl ToolsPanel {
         request
     }
 
+    /// Like the other sections, but with buttons at the right.
+    fn layers_section(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) {
+        card(ui, |ui| {
+            let open = &mut self.layout.layers;
+            let (rect, response) = header(ui, "Layers", Some(*open));
+            let left = rect.left_center() + vec2(18.0, 0.0);
+            let font = FontId::proportional(14.0);
+            ui.painter()
+                .text(left, Align2::LEFT_CENTER, "Layers", font, theme::text());
+            if response.clicked() {
+                *open = !*open;
+            }
+            let layout = Layout::right_to_left(Align::Center);
+            let mut right = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
+            if *open {
+                let crop = photo.crop.unwrap_or(Crop::WHOLE);
+                let new = layers::add_buttons(&mut right, photo.layers, photo.size, crop);
+                *photo.selected = new.unwrap_or(*photo.selected);
+                self.layers.ui(ui, photo.layers, photo.selected, photo.size);
+            } else if let Some(layer) = photo.layers.find(photo.layer) {
+                // It must always be clear what the tools change.
+                right.set_max_width(rect.width() - 80.0);
+                let text = RichText::new(&layer.name).color(theme::accent());
+                right.add(Label::new(text).truncate());
+            }
+        });
+    }
+
     /// The tabs share the whole width of the panel.
-    fn tabs(&mut self, ui: &mut Ui, photo: &PanelPhoto) {
+    fn tabs(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) {
         const GAP: f32 = 2.0;
         let font = FontId::proportional(13.5);
         let texts = Tab::ALL.map(|tab| {
@@ -1058,8 +1157,10 @@ impl ToolsPanel {
                 ui.painter().rect_filled(rect, 5.0, fill);
                 let corner = rect.center() - text.size() / 2.0;
                 ui.painter().galley(corner, text, theme::text());
-                let edited = |tool: &Tool| tool.tab == tab && tool.is_edited(photo);
-                if TOOLS.iter().any(edited) {
+                let mut edited = |tool: &Tool| {
+                    tool.tab == tab && photo.with_tool(tool, |photo| tool.is_edited(photo))
+                };
+                if TOOLS.iter().any(&mut edited) {
                     let dot = rect.right_top() + vec2(-4.0, 5.0);
                     ui.painter().circle_filled(dot, 2.0, theme::accent());
                 }
@@ -1086,6 +1187,10 @@ impl ToolsPanel {
         self.tool_header(ui, tool, open, searching, photo);
         if !open {
             return None;
+        }
+        if *photo.selected != BACKGROUND && tool.is_for_whole_photo() {
+            let text = RichText::new("For the whole photo").size(11.0);
+            ui.label(text.color(theme::text_dim()));
         }
         match (&tool.content, shown) {
             (_, Shown::Only(settings)) => show_settings(ui, settings, photo),
@@ -1185,7 +1290,7 @@ impl ToolsPanel {
             text = painter.text(at, Align2::LEFT_CENTER, tab, font, theme::text_dim());
         }
         let edited = tool.is_edited(photo);
-        let hidden = photo.hidden.contains(tool, photo.values);
+        let hidden = photo.hidden.contains(photo.layer, tool, photo.values);
         if edited {
             let dot = pos2(text.right() + 8.0, left.y);
             if hidden {
@@ -1232,7 +1337,7 @@ impl ToolsPanel {
         let (response, color) = icon_area(ui, center, &name, &name, hidden);
         paint_eye(ui, center, color, hidden);
         if response.clicked() {
-            photo.hidden.toggle(tool, photo.values);
+            photo.hidden.toggle(photo.layer, tool, photo.values);
             // Otherwise, nothing would seem to happen.
             *photo.compare = false;
         }
@@ -1358,7 +1463,13 @@ fn icon_button(
 }
 
 /// An icon button without its icon, and the color to paint it with.
-fn icon_area(ui: &Ui, center: Pos2, name: &str, hint: &str, active: bool) -> (Response, Color32) {
+pub fn icon_area(
+    ui: &Ui,
+    center: Pos2,
+    name: &str,
+    hint: &str,
+    active: bool,
+) -> (Response, Color32) {
     let rect = Rect::from_center_size(center, vec2(22.0, 22.0));
     let response = ui
         .interact(
@@ -1378,7 +1489,7 @@ fn icon_area(ui: &Ui, center: Pos2, name: &str, hint: &str, active: bool) -> (Re
 }
 
 /// Painted, because the eye of the font is much smaller than the other icons.
-fn paint_eye(ui: &Ui, center: Pos2, color: Color32, crossed: bool) {
+pub fn paint_eye(ui: &Ui, center: Pos2, color: Color32, crossed: bool) {
     const HALF: Vec2 = vec2(8.0, 5.0);
     const STEPS: i32 = 12;
     let lid = |step: i32, side: f32| {
@@ -1593,7 +1704,15 @@ fn planned_sliders(ui: &mut Ui, sliders: &[(&str, bool)]) {
 }
 
 fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
-    let gray = photo.hidden.apply(photo.values)[BLACK_WHITE] != 0.0;
+    // Nothing brings the colors back above a background without any.
+    let shown = [
+        Some(&photo.shown.background),
+        photo.shown.values(photo.layer),
+    ];
+    let gray = shown
+        .into_iter()
+        .flatten()
+        .any(|values| values[BLACK_WHITE] != 0.0);
     let unused = |i: usize| gray && matches!(i, VIBRANCE | SATURATION);
     for &i in settings {
         ui.add_enabled_ui(!unused(i), |ui| {

@@ -24,8 +24,8 @@ const HAZE_EDGES: f32 = 1e-3;
 /// Something within this distance is expected to be dark, unless there is haze.
 const PATCH: f32 = 0.012;
 
-/// How many values there are in `Haze::gains`.
-const GAINS: usize = 20;
+/// How many values there are in `Haze::gains`. Also in `develop.wgsl`.
+pub const GAINS: usize = 20;
 /// Only some pixels are used for those.
 const GAIN_STEP: usize = 7;
 const MAX_GAIN: f32 = 2.64;
@@ -56,18 +56,8 @@ pub struct Haze {
     /// Square roots of its color in Rec. 2020.
     pub color: [f32; 3],
     /// How much brighter the photo has to be when haze is removed, for evenly
-    /// spaced strengths up to 1.
-    gains: [f32; GAINS],
-}
-
-impl Haze {
-    /// For a slider value from -1 to 1.
-    pub fn gain(&self, value: f32) -> f32 {
-        let at = value.clamp(0.0, 1.0) * GAINS as f32;
-        let i = (at as usize).min(GAINS - 1);
-        let before = if i == 0 { 1.0 } else { self.gains[i - 1] };
-        before + (self.gains[i] - before) * (at - i as f32)
-    }
+    /// spaced strengths up to 1. The shader blends between them.
+    pub gains: [f32; GAINS],
 }
 
 /// `average` returns the light of an area. It gets the column and row of its first
@@ -452,9 +442,9 @@ mod tests {
         };
         assert!(haze(20) < 0.45 && haze(280) > 0.75);
         assert!(haze(100) > haze(20) + 0.1 && haze(280) > haze(100) + 0.1);
-        let gains = [0.0, 0.3, 0.6, 1.0].map(|value| measured.haze.gain(value));
-        assert_eq!(gains[0], 1.0);
-        assert!(gains.is_sorted() && gains[3] > 1.05, "{gains:?}");
+        let [weak, middle, full] = [5, 11, 19].map(|i| measured.haze.gains[i]);
+        let gains = [1.0, weak, middle, full];
+        assert!(gains.is_sorted() && full > 1.05, "{gains:?}");
     }
 
     #[test]

@@ -66,6 +66,15 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Change the range | Drag its borders on the wheel, with ++shift++ for fine control |
 | Reset the range | Double-click it |
 
+## Layers
+
+| Action | Keys or mouse |
+|---|---|
+| Show the mask of the selected layer | ++m++ |
+| Change the mask | Drag its points in the photo |
+| Keep the shape of a radial mask | ++shift++ while dragging its edge |
+| Rename a layer | Double-click it |
+
 ## Cropping
 
 | Action | Keys or mouse |

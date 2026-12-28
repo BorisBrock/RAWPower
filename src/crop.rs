@@ -78,6 +78,12 @@ impl Crop {
         let in_crop = self.rect.min.to_vec2() + position * self.rect.size();
         photo_uv((in_crop - Vec2::splat(0.5)) * photo, photo, self.angle)
     }
+
+    /// The other way round.
+    pub fn to_crop(self, place: Vec2, photo: Vec2) -> Vec2 {
+        let position = rotate((place - Vec2::splat(0.5)) * photo, self.angle);
+        (position / photo + Vec2::splat(0.5) - self.rect.min.to_vec2()) / self.rect.size()
+    }
 }
 
 /// Converts a position on the rotated photo to its place in it, from 0 to 1.
@@ -86,7 +92,7 @@ fn photo_uv(position: Vec2, photo: Vec2, angle: f64) -> Vec2 {
 }
 
 /// Rotates clockwise, as y points down.
-fn rotate(v: Vec2, degrees: f64) -> Vec2 {
+pub fn rotate(v: Vec2, degrees: f64) -> Vec2 {
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (sin, cos) = (sin as f32, cos as f32);
     vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos)

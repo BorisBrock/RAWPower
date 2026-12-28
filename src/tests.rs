@@ -1,6 +1,7 @@
 //! Drives the real UI with simulated mouse and keyboard input.
 
 use std::{
+    f32::consts::TAU,
     fs,
     path::PathBuf,
     time::{Duration, Instant},
@@ -23,7 +24,8 @@ use crate::{
     encode::Format,
     export::{Existing, Metadata, Options, Sharpening},
     export_dialog::ExportDialog,
-    gpu::Renderer,
+    gpu::{GpuPhoto, Renderer},
+    layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
@@ -608,24 +610,24 @@ fn hiding_a_tool_keeps_its_edits() {
     h.state_mut().compare = true;
     hide(&mut h);
     assert!(!h.state().compare);
-    assert_eq!(h.state().shown_values(), without_tone);
+    assert_eq!(h.state().shown_stack().background, without_tone);
     assert_eq!(h.state().values, edits, "exports and copies include it");
     h.get_by_label("Show the effect of Tone").click();
     h.run();
-    assert_eq!(h.state().shown_values(), edits);
+    assert_eq!(h.state().shown_stack().background, edits);
 
     // Changing another tool leaves it hidden, changing itself does not.
     hide(&mut h);
     h.state_mut().values[5] = 40.0;
     h.run();
-    assert_eq!(h.state().shown_values()[0], 0.0);
+    assert_eq!(h.state().shown_stack().background[0], 0.0);
     h.state_mut().values[2] = 10.0;
     h.run();
-    assert_eq!(h.state().shown_values(), h.state().values);
+    assert_eq!(h.state().shown_stack().background, h.state().values);
     // Not even when the change is taken back.
     h.state_mut().values[2] = 0.0;
     h.run();
-    assert_eq!(h.state().shown_values(), h.state().values);
+    assert_eq!(h.state().shown_stack().background, h.state().values);
 
     hide(&mut h);
     h.get_by_label("Reset all of Tone").click();
@@ -645,10 +647,10 @@ fn hidden_tools_return_with_the_next_photo() {
     h.run_steps(3);
     h.get_by_label("Hide the effect of Tone").click();
     h.run_steps(3);
-    assert_eq!(h.state().shown_values()[0], 0.0);
+    assert_eq!(h.state().shown_stack().background[0], 0.0);
     press(&mut h, Key::ArrowRight);
     press(&mut h, Key::ArrowLeft);
-    assert_eq!(h.state().shown_values()[0], 1.0);
+    assert_eq!(h.state().shown_stack().background[0], 1.0);
 }
 
 #[test]
@@ -672,7 +674,7 @@ fn in_curve(h: &Harness<'_, App>, color: &str, x: f32, y: f32) -> Pos2 {
 
 fn curve_app() -> Harness<'static, App> {
     let mut h = app(0.0);
-    h.set_size(vec2(SIZE.x, 1200.0));
+    h.set_size(vec2(SIZE.x, 1300.0));
     h.run();
     h.get_by_label("Tone curve").click();
     h.run();
@@ -733,7 +735,7 @@ fn tone_curve_is_changed_with_the_mouse() {
     assert!(near(points(&h, 3)[1], [50.0, 70.0]));
     h.get_by_label("Hide the effect of Tone curve").click();
     h.run();
-    assert_eq!(h.state().shown_values(), UNEDITED);
+    assert_eq!(h.state().shown_stack().background, UNEDITED);
     assert_eq!(points(&h, 3).len(), 3);
 }
 
@@ -851,7 +853,7 @@ fn color_edits_are_listed_and_can_be_undone() {
     // The other buttons for tools work, too.
     h.get_by_label("Hide the effect of Color editor").click();
     h.run_steps(5);
-    let shown = h.state().shown_values();
+    let shown = h.state().shown_stack().background;
     assert!(shown.color_edits.get().is_empty() && count(&h) == 2);
     h.get_by_label("Reset all of Color editor").click();
     h.run_steps(5);
@@ -1938,7 +1940,9 @@ fn tone_curves_change_the_tones_on_the_screen() {
     // Shows red, green, blue and grey.
     let photo = renderer.upload(&test_photo(Orientation::Normal)).unwrap();
     let parts = |values: &Values| {
-        let picture = renderer.export(&photo, FULL, |at| at, values).unwrap();
+        let picture = renderer
+            .export(&photo, FULL, |at| at, &(*values).into())
+            .unwrap();
         [(150, 100), (450, 100), (150, 300), (450, 300)]
             .map(|(x, y): (usize, usize)| picture.pixels[y * picture.width + x])
     };
@@ -2192,7 +2196,9 @@ fn with_color_edits(
         values.color_edits.add(*edit).unwrap();
     }
     let photo = renderer.upload(photo).unwrap();
-    let picture = renderer.export(&photo, FULL, |at| at, &values).unwrap();
+    let picture = renderer
+        .export(&photo, FULL, |at| at, &values.into())
+        .unwrap();
     move |x, y| picture.pixels[y * picture.width + x]
 }
 
@@ -2470,7 +2476,7 @@ fn color_edits_speed() {
         }
         let time = |_| {
             let start = Instant::now();
-            let picture = renderer.export(&photo, [3840, 2160], |at| at, &values);
+            let picture = renderer.export(&photo, [3840, 2160], |at| at, &values.into());
             assert!(picture.is_ok());
             start.elapsed()
         };
@@ -2511,7 +2517,9 @@ fn sharpening_changes_only_edges() {
     let row = |photo: &crate::gpu::GpuPhoto, size: [u32; 2], amount: f64| {
         let mut values = UNEDITED;
         values[SHARPENING] = amount;
-        let picture = renderer.export(photo, size, |at| at, &values).unwrap();
+        let picture = renderer
+            .export(photo, size, |at| at, &values.into())
+            .unwrap();
         let start = picture.pixels.len() / 2;
         picture.pixels[start..start + size[0] as usize].to_vec()
     };
@@ -2582,7 +2590,9 @@ fn developed(
         values[*setting] = *value;
     }
     let photo = renderer.upload(photo).unwrap();
-    let picture = renderer.export(&photo, size, |at| at, &values).unwrap();
+    let picture = renderer
+        .export(&photo, size, |at| at, &values.into())
+        .unwrap();
     move |x, y| picture.pixels[y * picture.width + x]
 }
 
@@ -2840,7 +2850,9 @@ fn clarity_and_haze_of_a_real_photo() {
         let part = vec2(1200.0, height as f32) / vec2(photo.width as f32, photo.height as f32);
         for (view, part) in [("", vec2(1.0, 1.0)), ("-middle", part)] {
             let to_photo = |at: Vec2| vec2(0.5, 0.5) + (at - vec2(0.5, 0.5)) * part;
-            let picture = renderer.export(&loaded, size, to_photo, &values).unwrap();
+            let picture = renderer
+                .export(&loaded, size, to_photo, &values.into())
+                .unwrap();
             let image = image::RgbImage::from_fn(1200, height, |x, y| {
                 let pixel = picture.pixels[(y * 1200 + x) as usize];
                 image::Rgb(pixel.map(|v| (v * 255.0).round() as u8))
@@ -2960,10 +2972,13 @@ fn denoise_strength_mixes_with_the_original() {
     h.state_mut().compare = false;
     h.run();
     assert_eq!(pixel(&mut h, 0.7, 0.7), half);
-    open_tab(&mut h, "Detail");
+    // Otherwise, it would be too far down.
+    h.state_mut().tools.search = "noise".to_owned();
+    h.run();
     h.get_by_label("Hide the effect of Noise reduction").click();
     h.run();
     h.render().unwrap().save("target/hidden.png").unwrap();
+    h.state_mut().tools.search.clear();
     // `pixel` needs the slider "Exposure".
     h.state_mut().tools.tab = Tab::Light;
     h.run();
@@ -4448,4 +4463,499 @@ fn export_sample() {
         let target = format!("target/export-sample.{}", format.extension());
         fs::copy(folder.0.join("Exported").join(name), target).unwrap();
     }
+}
+
+/// Everything in front of `from` belongs to the layer.
+fn linear(from: [f64; 2], to: [f64; 2]) -> Shape {
+    Shape::Linear { from, to }
+}
+
+/// Covers the whole photo.
+const EVERYWHERE: Shape = Shape::Linear {
+    from: [0.5, 5.0],
+    to: [0.5, 6.0],
+};
+
+fn add_layer(h: &mut Harness<'_, App>, shape: Shape) -> LayerId {
+    let id = h.state_mut().layers.add(shape).unwrap();
+    // Not `run`, which waits forever for a loading spinner.
+    h.run_steps(5);
+    id
+}
+
+/// Late enough not to be the second half of a double-click.
+fn slow_click(h: &mut Harness<'_, App>, pos: Pos2) {
+    h.run_steps(60);
+    click(h, pos);
+}
+
+fn layer_values(h: &Harness<'_, App>, id: LayerId) -> Values {
+    h.state().layers.find(id).unwrap().values
+}
+
+#[test]
+fn tools_change_only_the_selected_layer() {
+    let mut h = app(1.0);
+    h.set_size(vec2(SIZE.x, 1300.0));
+    let id = add_layer(&mut h, EVERYWHERE);
+    let row = |h: &Harness<'_, App>, name: &str| h.get_by_label(name).rect().center();
+    let at = row(&h, "Layer: Layer 1");
+    slow_click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().selected, id);
+    let contrast = track(&h, "Contrast");
+    slow_click(&mut h, contrast.lerp_inside(vec2(0.75, 0.5)));
+    h.run();
+    assert!(layer_values(&h, id)[2] > 40.0);
+    assert_eq!((h.state().values[0], h.state().values[2]), (1.0, 0.0));
+    assert_eq!(layer_values(&h, id)[0], 0.0);
+
+    // Hiding a tool is also only for this layer.
+    let hide = h.get_by_label("Hide the effect of Tone").rect().center();
+    slow_click(&mut h, hide);
+    h.run();
+    let shown = h.state().shown_stack();
+    assert_eq!(shown.values(id).unwrap()[2], 0.0);
+    assert_eq!(shown.background[0], 1.0);
+    let show = h.get_by_label("Show the effect of Tone").rect().center();
+    slow_click(&mut h, show);
+    h.run();
+    assert!(h.state().shown_stack() == h.state().stack());
+
+    // The vignette belongs to the photo.
+    open_tab(&mut h, "Detail");
+    let header = h.get_by_label("Vignette").rect().center();
+    slow_click(&mut h, header);
+    h.run();
+    h.get_by_label("For the whole photo");
+    let corners = track(&h, "Corners");
+    slow_click(&mut h, corners.lerp_inside(vec2(0.25, 0.5)));
+    h.run();
+    assert!(h.state().values[11] < -40.0);
+    assert_eq!(layer_values(&h, id)[11], 0.0);
+
+    let at = row(&h, "Background");
+    slow_click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().selected, BACKGROUND);
+    let remove = row(&h, "Remove layer: Layer 1");
+    slow_click(&mut h, remove);
+    h.run();
+    assert!(h.state().layers.is_empty());
+    assert_eq!(h.state().values[0], 1.0);
+}
+
+#[test]
+fn typed_values_stay_in_the_layer_they_were_typed_for() {
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 1300.0));
+    let first = add_layer(&mut h, EVERYWHERE);
+    let second = add_layer(&mut h, EVERYWHERE);
+    h.state_mut().selected = first;
+    h.run();
+    let at = field(&h, "Exposure");
+    slow_click(&mut h, at);
+    h.run();
+    type_text(&mut h, "2");
+    let at = h.get_by_label("Layer: Layer 2").rect().center();
+    slow_click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().selected, second);
+    assert_eq!(layer_values(&h, first)[0], 2.0);
+    assert_eq!(layer_values(&h, second)[0], 0.0);
+}
+
+#[test]
+fn layers_are_listed_hidden_moved_and_renamed() {
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 1300.0));
+    let ids = [(); 2].map(|()| add_layer(&mut h, EVERYWHERE));
+    let press_on = |h: &mut Harness<'_, App>, name: &str| {
+        let at = h.get_by_label(name).rect().center();
+        slow_click(h, at);
+        h.run();
+    };
+    let top = |h: &Harness<'_, App>, name: &str| h.get_by_label(name).rect().top();
+    // The topmost layer comes first.
+    assert!(top(&h, "Layer: Layer 2") < top(&h, "Layer: Layer 1"));
+    assert!(top(&h, "Layer: Layer 1") < top(&h, "Background"));
+    press_on(&mut h, "Layer: Layer 1");
+    press_on(&mut h, "Move up");
+    assert!(top(&h, "Layer: Layer 1") < top(&h, "Layer: Layer 2"));
+    assert_eq!(h.state().selected, ids[0]);
+    press_on(&mut h, "Hide the layer: Layer 1");
+    assert!(!h.state().layers.find(ids[0]).unwrap().visible);
+    press_on(&mut h, "Invert mask");
+    assert!(h.state().layers.find(ids[0]).unwrap().mask.inverted);
+
+    let at = h.get_by_label("Layer: Layer 1").rect().center();
+    slow_click(&mut h, at);
+    click(&mut h, at);
+    h.run();
+    type_text(&mut h, "Sky");
+    h.key_press(Key::Enter);
+    h.run();
+    h.get_by_label("Layer: Sky");
+    assert_eq!(h.state().layers.find(ids[0]).unwrap().name, "Sky");
+}
+
+#[test]
+fn layers_can_be_undone_and_are_not_copied() {
+    let folder = Folder::new("layers");
+    for name in ["a.ARW", "b.ARW"] {
+        fs::write(folder.0.join(name), fake_raw([90, 90, 90], 1)).unwrap();
+    }
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    let id = add_layer(&mut h, EVERYWHERE);
+    h.state_mut().selected = id;
+    h.state_mut().change_selected(|values| values[0] = 1.0);
+    h.state_mut().values[2] = 20.0;
+    h.run_steps(5);
+    h.state_mut().change_selected(|values| values[0] = 2.0);
+    h.run_steps(5);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(5);
+    assert_eq!(layer_values(&h, id)[0], 1.0);
+    assert_eq!(h.state().selected, id);
+
+    let ctx = h.ctx.clone();
+    h.state_mut().copy_edits(&ctx);
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(current(&h), "b.ARW");
+    assert!(h.state().layers.is_empty());
+    assert_eq!(h.state().selected, BACKGROUND);
+    h.state_mut().paste_edits();
+    h.run_steps(5);
+    assert_eq!(h.state().values[2], 20.0);
+    assert!(h.state().layers.is_empty());
+
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(layer_values(&h, id)[0], 1.0);
+    h.state_mut().paste_edits();
+    h.run_steps(5);
+    assert_eq!(layer_values(&h, id)[0], 1.0);
+    h.state_mut().reset_edits();
+    h.run_steps(5);
+    assert!(h.state().layers.is_empty());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(5);
+    // Undoing twice also takes back adding the layer.
+    assert_eq!(layer_values(&h, id)[0], 1.0);
+}
+
+/// Colors, brightness and details of all kinds.
+fn colorful_photo() -> Photo {
+    Photo {
+        pixels: (0..600 * 400)
+            .map(|i| {
+                let (x, y) = ((i % 600) as f32 / 600.0, (i / 600) as f32 / 400.0);
+                let spots = 1.0 + 0.3 * (x * 150.0).sin() * (y * 100.0).sin();
+                let stripes = if i % 40 < 20 { 1.0 } else { 1.4 };
+                let light = 0.02 * 40.0_f32.powf(y) * spots * stripes;
+                [0.0, 2.1, 4.2].map(|turn| light * (1.0 + 0.7 * (x * TAU + turn).cos()))
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    }
+}
+
+fn develop(renderer: &Renderer, photo: &GpuPhoto, stack: &Stack) -> Vec<[f32; 3]> {
+    renderer.export(photo, FULL, |at| at, stack).unwrap().pixels
+}
+
+fn farthest(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let (a, b) = (a.as_flattened(), b.as_flattened());
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max)
+}
+
+fn layered(shape: Shape, values: Values) -> Stack {
+    let mut stack = Stack::from(UNEDITED);
+    let id = stack.layers.add(shape).unwrap();
+    stack.layers.change(id, |layer| layer.values = values);
+    stack
+}
+
+#[test]
+#[ignore]
+fn layers_have_all_tools_of_the_background() {
+    let renderer = renderer();
+    let mut photo = renderer.upload(&colorful_photo()).unwrap();
+    let soft = Image {
+        width: 600,
+        pixels: vec![[0.2, 0.3, 0.1]; 600 * 400],
+    };
+    let denoised = renderer.upload_denoised(&soft);
+    renderer.add_denoised(&mut photo, denoised);
+    let unedited = develop(&renderer, &photo, &UNEDITED.into());
+
+    let mut edits: Vec<(String, Values)> = SETTINGS
+        .iter()
+        .enumerate()
+        // Those of the lens and the vignette are for the whole photo.
+        .filter(|(i, _)| ![11, 12, 13, 14, FILTER].contains(i))
+        .map(|(i, setting)| {
+            let mut values = UNEDITED;
+            values[i] = setting.clamp(40.0);
+            if i >= BRIGHTNESSES {
+                values[BLACK_WHITE] = 1.0;
+                values[FILTER] = 3.0;
+            }
+            (setting.key.to_owned(), values)
+        })
+        .collect();
+    let mut curves = UNEDITED;
+    curves.curves[0] = Curve::from_points(&[[0.0, 10.0], [40.0, 60.0], [100.0, 90.0]]).unwrap();
+    curves.curves[1] = Curve::from_points(&[[0.0, 0.0], [50.0, 30.0], [100.0, 100.0]]).unwrap();
+    edits.push(("curves".to_owned(), curves));
+    let mut colors = UNEDITED;
+    for hue in [20.0, 140.0, 260.0] {
+        colors.color_edits.add(ColorEdit {
+            hue,
+            before: 40.0,
+            after: 40.0,
+            hue_shift: 20.0,
+            lightness: -30.0,
+            ..ColorEdit::WHOLE
+        });
+    }
+    edits.push(("color edits".to_owned(), colors));
+
+    for (name, values) in edits {
+        let below = develop(&renderer, &photo, &values.into());
+        let above = develop(&renderer, &photo, &layered(EVERYWHERE, values));
+        assert!(farthest(&below, &unedited) > 0.01, "{name} does something");
+        let difference = farthest(&below, &above);
+        assert!(difference < 0.002, "{name}: {difference}");
+    }
+}
+
+#[test]
+#[ignore]
+fn layers_change_only_what_is_in_their_mask() {
+    let renderer = renderer();
+    let photo = renderer.upload(&grey_photo(|_, _| 0.05)).unwrap();
+    let grey =
+        |stack: &Stack, x: usize, y: usize| develop(&renderer, &photo, stack)[y * 600 + x][0];
+    let with = |exposure: f64| {
+        let mut values = UNEDITED;
+        values[0] = exposure;
+        values
+    };
+    let level = |exposure: f64| grey(&with(exposure).into(), 300, 200);
+    let close = |a: f32, b: f32| assert!((a - b).abs() < 0.003, "{a} {b}");
+
+    let gradient = linear([0.25, 0.5], [0.75, 0.5]);
+    let stack = layered(gradient, with(2.0));
+    close(grey(&stack, 100, 50), level(2.0));
+    close(grey(&stack, 300, 50), level(1.0));
+    close(grey(&stack, 500, 350), level(0.0));
+    // No steps in between.
+    let row = &develop(&renderer, &photo, &stack)[..600];
+    for pair in row.windows(2) {
+        let step = pair[0][0] - pair[1][0];
+        assert!((-1e-4..0.006).contains(&step), "{step}");
+    }
+
+    let id = stack.layers.get()[0].id;
+    let changed = |change: fn(&mut crate::layers::Layer)| {
+        let mut stack = stack.clone();
+        stack.layers.change(id, change);
+        stack
+    };
+    let half = changed(|layer| layer.opacity = 50.0);
+    close(grey(&half, 100, 50), level(1.0));
+    let inverted = changed(|layer| layer.mask.inverted = true);
+    close(grey(&inverted, 100, 50), level(0.0));
+    close(grey(&inverted, 500, 50), level(2.0));
+    let unedited = develop(&renderer, &photo, &UNEDITED.into());
+    for same in [
+        changed(|layer| layer.visible = false),
+        changed(|layer| layer.opacity = 0.0),
+        changed(|layer| layer.values = UNEDITED),
+    ] {
+        assert_eq!(develop(&renderer, &photo, &same), unedited);
+    }
+
+    // Layers build on each other, and on the background.
+    let mut both = stack.clone();
+    both.background = with(-1.0);
+    let radial = Shape::Radial {
+        center: [0.8, 0.5],
+        radii: [0.1, 0.1],
+        angle: 0.0,
+        feather: 50.0,
+    };
+    let id = both.layers.add(radial).unwrap();
+    both.layers.change(id, |layer| layer.values[0] = 1.5);
+    close(grey(&both, 100, 200), level(1.0));
+    close(grey(&both, 480, 200), level(0.5));
+    close(grey(&both, 480, 380), level(-1.0));
+}
+
+#[test]
+#[ignore]
+fn denoising_and_sharpening_can_be_in_a_layer_only() {
+    let renderer = renderer();
+    let mut photo = renderer.upload(&soft_edge()).unwrap();
+    let mut values = UNEDITED;
+    values[SHARPENING] = 100.0;
+    let everywhere = develop(&renderer, &photo, &values.into());
+    let unedited = develop(&renderer, &photo, &UNEDITED.into());
+    let top = linear([0.5, 0.4], [0.5, 0.6]);
+    let half = develop(&renderer, &photo, &layered(top, values));
+    let (upper, lower) = (..150 * 600, 250 * 600..);
+    assert!(farthest(&half[upper], &everywhere[upper]) < 1e-3);
+    assert!(farthest(&half[lower.clone()], &unedited[lower.clone()]) < 1e-3);
+    assert!(farthest(&everywhere, &unedited) > 0.01);
+
+    let image = Image {
+        width: 600,
+        pixels: vec![[0.5; 3]; 600 * 400],
+    };
+    let denoised = renderer.upload_denoised(&image);
+    renderer.add_denoised(&mut photo, denoised);
+    let mut values = UNEDITED;
+    values[DENOISE] = 100.0;
+    let everywhere = develop(&renderer, &photo, &values.into());
+    let half = develop(&renderer, &photo, &layered(top, values));
+    assert!(farthest(&half[upper], &everywhere[upper]) < 1e-3);
+    assert!(farthest(&half[lower.clone()], &unedited[lower]) < 1e-3);
+}
+
+/// Selects a new layer that makes everything above the middle brighter.
+fn bright_layer(h: &mut Harness<'_, App>) -> LayerId {
+    let id = add_layer(h, linear([0.5, 0.45], [0.5, 0.55]));
+    h.state_mut().selected = id;
+    h.state_mut().change_selected(|values| values[0] = 2.0);
+    h.run();
+    id
+}
+
+#[test]
+#[ignore]
+fn masks_stay_in_place_in_a_crop_and_can_be_dragged() {
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let id = bright_layer(&mut h);
+    h.state_mut().selected = BACKGROUND;
+    h.run();
+    let [bright, dark] = [0.3, 0.7].map(|y| pixel(&mut h, 0.4, y)[0]);
+    assert!(bright > dark + 60, "{bright} {dark}");
+    // Only the lower part is left.
+    h.state_mut().crop = Some(Crop {
+        rect: Rect::from_min_max(pos2(0.1, 0.6), pos2(0.9, 1.0)),
+        ..Crop::WHOLE
+    });
+    h.run();
+    let after = pixel(&mut h, 0.4, 0.4)[0];
+    assert!(after.abs_diff(dark) <= 1, "{after} {dark}");
+    h.state_mut().crop = None;
+    h.state_mut().selected = id;
+    h.run();
+
+    // The handle is dragged, and not the photo.
+    h.state_mut().view.set_zoom(1.5);
+    h.run();
+    let view = h.state().view;
+    let from = h.get_by_label("Move the mask").rect().center();
+    drag(&mut h, from, from + vec2(0.0, -90.0), Modifiers::NONE);
+    h.run();
+    assert_eq!(h.state().view, view);
+    let Shape::Linear { from: start, to } = h.state().layers.find(id).unwrap().mask.shape else {
+        unreachable!()
+    };
+    assert!(
+        (start[1] - 0.3).abs() < 0.01 && (to[1] - 0.4).abs() < 0.01,
+        "{start:?}"
+    );
+    // Everywhere else, the photo still moves.
+    let place = canvas(&h).lerp_inside(vec2(0.2, 0.8));
+    drag(&mut h, place, place + vec2(40.0, -30.0), Modifiers::NONE);
+    h.run();
+    assert_ne!(h.state().view, view);
+    // One step for the whole drag.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    let shape = h.state().layers.find(id).unwrap().mask.shape;
+    assert_eq!(shape, linear([0.5, 0.45], [0.5, 0.55]));
+}
+
+#[test]
+#[ignore]
+fn the_mask_and_the_colors_of_a_layer_can_be_shown() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let id = add_layer(&mut h, linear([0.5, 0.45], [0.5, 0.55]));
+    h.state_mut().selected = id;
+    h.run();
+    let before = pixel(&mut h, 0.4, 0.4);
+    let below = pixel(&mut h, 0.6, 0.6);
+    // Also for a hidden layer.
+    h.state_mut()
+        .layers
+        .change(id, |layer| layer.visible = false);
+    press(&mut h, Key::M);
+    assert!(h.state().show_mask);
+    let [r, g, b] = pixel(&mut h, 0.4, 0.4);
+    assert!(r > g + 80 && r > b + 80, "{r} {g} {b}");
+    assert_eq!(pixel(&mut h, 0.6, 0.6), below);
+    press(&mut h, Key::M);
+    assert_eq!(pixel(&mut h, 0.4, 0.4), before);
+}
+
+#[test]
+#[ignore]
+fn colors_are_picked_as_they_arrive_at_the_layer() {
+    let renderer = renderer();
+    let photo = renderer.upload(&grey_photo(|_, _| 0.1)).unwrap();
+    let mut stack = layered(EVERYWHERE, UNEDITED);
+    let id = stack.layers.get()[0].id;
+    let picked = |stack: &Stack, layer: LayerId| {
+        let corners = [vec2(0.4, 0.4), vec2(0.6, 0.4), vec2(0.4, 0.6)];
+        let (readback, done) = renderer.pick(&photo, corners, stack, layer);
+        while done.try_recv().is_err() {
+            renderer.poll();
+        }
+        let bytes = readback.pixels();
+        f32::from_ne_bytes(bytes[4..8].try_into().unwrap())
+    };
+    stack.background[0] = 1.0;
+    stack.background.color_edits.add(ColorEdit {
+        lightness: 100.0,
+        ..ColorEdit::WHOLE
+    });
+    stack.layers.change(id, |layer| {
+        layer.values[0] = 1.0;
+        layer.values.color_edits.add(ColorEdit {
+            lightness: 100.0,
+            ..ColorEdit::WHOLE
+        });
+    });
+    // Before the color edits of the background, and after them for the layer.
+    let lighter = 1.5_f32.exp2();
+    for (layer, expected) in [(BACKGROUND, 0.2), (id, 0.4 * lighter)] {
+        let color = picked(&stack, layer);
+        assert!((color / expected - 1.0).abs() < 0.01, "{color} {expected}");
+    }
+}
+
+#[test]
+#[ignore]
+fn layers_screenshot() {
+    let mut h = gpu_app(&colorful_photo());
+    for name in ["+ Linear", "+ Radial"] {
+        let at = h.get_by_label(name).rect().center();
+        click(&mut h, at);
+        h.run();
+    }
+    assert_eq!(h.state().layers.get().len(), 2);
+    h.state_mut().change_selected(|values| values[0] = 1.5);
+    let at = h.get_by_label("Right edge of the mask").rect().center();
+    drag(&mut h, at, at + vec2(40.0, 0.0), Modifiers::NONE);
+    let at = h.get_by_label("Turn the mask").rect().center();
+    drag(&mut h, at, at + vec2(30.0, 10.0), Modifiers::NONE);
+    h.run();
+    h.render().unwrap().save("target/layers.png").unwrap();
 }

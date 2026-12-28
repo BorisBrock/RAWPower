@@ -22,7 +22,8 @@
 6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
 7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are.
 8.  **Navigator.** Shows which part of the photo you see.
-9.  **Tabs with tools.** A dot marks tabs and tools you have used on this photo.
+9.  **Tabs with tools.** They change the whole photo, or the selected
+    [layer](../guide/layers.md) in the list above. A dot marks tabs and tools you have used on this photo.
 
 You can drag the lines between the three areas to make the side panels wider or
 narrower.
@@ -32,7 +33,7 @@ narrower.
 ![The tab Light with the tool Tone](../images/light-tab.png){ .rp-shot .rp-side width="329" }
 
 - **Collapse or expand** a tool by clicking its name. This also works for the
-  histogram and the navigator.
+  histogram, the navigator and the [layers](../guide/layers.md).
 - **Add it to your favorites** with its star. They are in the first tab.
 - **Reset the whole tool** with the round arrow next to the star. It appears
   once you have changed something.

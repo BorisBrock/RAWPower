@@ -11,9 +11,9 @@ use eframe::egui::{
 use crate::{
     crop::Crop,
     gpu::GpuPhoto,
+    layers::Stack,
     slider::SettingSlider,
     theme,
-    tools::Values,
     viewer::{View, zoom_input},
 };
 
@@ -31,7 +31,7 @@ pub enum Picture<'a> {
     Nothing,
 }
 
-pub fn show(ui: &mut Ui, view: &mut View, picture: &Picture, crop: Option<Crop>, values: &Values) {
+pub fn show(ui: &mut Ui, view: &mut View, picture: &Picture, crop: Option<Crop>, stack: &Stack) {
     let size = vec2(ui.available_width(), HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, 5.0, theme::field());
@@ -43,7 +43,7 @@ pub fn show(ui: &mut Ui, view: &mut View, picture: &Picture, crop: Option<Crop>,
                 .map(|corner| crop.to_photo(corner, photo.size()));
             navigate(ui, view, rect, image, |ui| {
                 ui.painter()
-                    .add(photo.paint_small(image, corners, image, values));
+                    .add(photo.paint_small(image, corners, image, stack));
             });
         }
         Picture::Thumbnail(thumbnail) => {
