@@ -21,6 +21,7 @@ there, work from top to bottom: first the exposure, then the rest.
 | Colors look pale | Vibrance to the right |
 | Only one color is wrong, such as the sky or the grass | [Color mixer](#color-mixer) |
 | Only a very specific color is wrong, such as a shirt or red skin | [Color editor](#color-editor) |
+| The photo should be black and white | [Black and white](#black-and-white) |
 
 You can also type the problem into the search above the tools.
 
@@ -71,8 +72,8 @@ photo, for example with blue shadows and yellow highlights.
     - **More contrast:** pull a point in the dark tones down a bit, and one in the
       bright tones up. The curve looks like an S.
     - **Faded look:** drag the left end up, so that black becomes gray.
-    - **Tinted black and white:** set the saturation in the tool "Color" to -100, and
-      bend the curve for red or blue.
+    - **Tinted black and white:** turn on [black and white](#black-and-white), and bend
+      the curve for red or blue.
 
 The curve is applied after all other tools.
 
@@ -93,7 +94,39 @@ Vibrance
     the safer choice.
 
 Saturation
-:   Changes all colors equally. At -100, the photo is black and white.
+:   Changes all colors equally. At -100, no color is left. For black and white photos,
+    the [tool for that](#black-and-white) gives you more control.
+
+## Black and white
+
+Turns the photo into a black and white one. You decide how bright each color becomes.
+You find it in the tab "Color".
+
+1.  Expand "Black and white" and check "Convert to black and white".
+2.  Choose a filter. It works like colored glass in front of black and white film: its
+    own color becomes brighter, and the opposite ones become darker.
+3.  Drag the sliders to make single colors brighter or darker.
+
+| Filter | Good for |
+|---|---|
+| None | Colors as bright as they look |
+| Yellow | A slightly darker sky, still natural |
+| Orange | Clear clouds and smooth skin |
+| Red | A dramatic, dark sky and very bright skin |
+| Green | Brighter leaves, darker skin and lips |
+| Blue | A pale sky and more haze, as in very old photos |
+
+Gray and white areas stay as they are, whatever you choose. Pale colors change less than
+strong ones.
+
+Without the check mark, the photo is in color again, but the filter and the sliders are
+kept for later. Vibrance and saturation have no effect in black and white. All other
+tools still work: the [tone curve](#tone-curve) for red or blue can tint the photo.
+
+!!! tip "Dark sky without noise"
+
+    Start with the orange or red filter. Then make blue a bit darker, only if it is not
+    enough. Strong changes with the sliders can make noise visible.
 
 ## Color mixer
 
@@ -119,11 +152,6 @@ Lightness
 
     Skin is mostly orange, and grass is often between yellow and green. If a slider
     does too little, try the color next to it.
-
-!!! tip "Black and white"
-
-    Set the saturation in the tool "Color" to -100. The lightness in the mixer then
-    controls how bright each color becomes: darker blue makes a dramatic sky.
 
 ## Color editor
 

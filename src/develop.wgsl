@@ -1,6 +1,6 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
-    values: array<vec4f, 11>,
+    values: array<vec4f, 14>,
     // Orientation: transpose, flip x, flip y; and 1 if the camera has
     // already applied its curve.
     flips: vec4f,
@@ -73,11 +73,28 @@ const MIXER = 16u;
 const SHARPENING = 40u;
 const CLARITY = 41u;
 const DEHAZE = 42u;
+const BLACK_WHITE = 43u;
+// A number in `FILTERS`.
+const FILTER = 44u;
+// Brightness in black and white for each of the colours below.
+const BRIGHTNESSES = 45u;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
 // magenta. The same as the colours in tools.rs.
 const MIXER_HUES = array<f32, MIXER_COLORS>(25.0, 59.0, 100.0, 144.0, 198.0, 264.0, 301.0, 341.0);
+
+// How bright red, green and blue become in black and white: without a filter, and
+// with a yellow, orange, red, green and blue one. The same order as in tools.rs.
+// Each adds up to 1, which keeps the brightness of grey.
+const FILTERS = array<vec3f, 6>(
+    vec3f(0.2126, 0.7152, 0.0722),
+    vec3f(0.35, 0.65, 0.0),
+    vec3f(0.6, 0.4, 0.0),
+    vec3f(0.9, 0.1, 0.0),
+    vec3f(0.0, 0.95, 0.05),
+    vec3f(0.0, 0.25, 0.75),
+);
 
 @group(0) @binding(0) var photo: texture_2d<f32>;
 @group(0) @binding(1) var photo_sampler: sampler;
@@ -293,15 +310,16 @@ fn mixer(color: u32) -> vec3f {
     return vec3f(value(first), value(first + 1u), value(first + 2u));
 }
 
-// Changes the hue, saturation and lightness of some colours only.
-fn mix_colors(color: vec3f) -> vec3f {
-    let lab = to_oklab(color);
-    let chroma = length(lab.yz);
-    if chroma <= 1e-5 {
-        return color;
-    }
-    // Between which two of the colours it is, and where: from 0 to 1.
-    let hue = degrees(atan2(lab.z, lab.y));
+// Two neighbours of the mixer's colours, how far apart they are in degrees, and where
+// between them a hue is, from 0 to 1.
+struct Between {
+    color: u32,
+    next: u32,
+    gap: f32,
+    at: f32,
+}
+
+fn between_colors(hue: f32) -> Between {
     var hues = MIXER_HUES;
     var i = MIXER_COLORS - 1u;
     for (var k = 0u; k < MIXER_COLORS - 1u; k++) {
@@ -312,6 +330,42 @@ fn mix_colors(color: vec3f) -> vec3f {
     let next = (i + 1u) % MIXER_COLORS;
     let gap = fract((hues[next] - hues[i]) / 360.0) * 360.0;
     let at = clamp(fract((hue - hues[i]) / 360.0) * 360.0 / gap, 0.0, 1.0);
+    return Between(i, next, gap, at);
+}
+
+fn black_and_white(color: vec3f) -> vec3f {
+    var filters = FILTERS;
+    let grey = max(dot(color, filters[u32(value(FILTER))]), 0.0);
+    let lab = to_oklab(color);
+    let chroma = length(lab.yz);
+    if chroma <= 1e-5 {
+        return vec3f(grey);
+    }
+    let place = between_colors(degrees(atan2(lab.z, lab.y)));
+    let amount = mix(
+        value(BRIGHTNESSES + place.color),
+        value(BRIGHTNESSES + place.next),
+        smoothstep(0.0, 1.0, place.at),
+    );
+    // The paler a colour, the less reliable is its hue. A softer limit than for the
+    // mixer, as noise is easier to see without colours.
+    let colorfulness = smoothstep(0.0, 0.2, chroma / max(lab.x, 1e-5));
+    return vec3f(grey * exp2(2.0 * amount * colorfulness));
+}
+
+// Changes the hue, saturation and lightness of some colours only.
+fn mix_colors(color: vec3f) -> vec3f {
+    let lab = to_oklab(color);
+    let chroma = length(lab.yz);
+    if chroma <= 1e-5 {
+        return color;
+    }
+    let place = between_colors(degrees(atan2(lab.z, lab.y)));
+    let i = place.color;
+    let next = place.next;
+    let at = place.at;
+    let gap = place.gap;
+    var hues = MIXER_HUES;
     let before = hues[i] - hues[(i + MIXER_COLORS - 1u) % MIXER_COLORS];
     let after = hues[(next + 1u) % MIXER_COLORS] - hues[next];
     let a = mixer(i);
@@ -536,16 +590,20 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         selected = edited.a;
     }
 
-    // Before the saturation, so that it also controls how bright each colour gets
+    // Before the colours are removed, so that it also controls how bright each one gets
     // in black and white.
     color = mix_colors(color);
 
-    // Vibrance mostly affects colours that are not saturated yet.
-    let high = max(color.r, max(color.g, color.b));
-    let low = min(color.r, min(color.g, color.b));
-    let saturation = clamp((high - low) / max(high, 1e-5), 0.0, 1.0);
-    let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
-    color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
+    // The colours of a color edit can only be shown in colour.
+    if value(BLACK_WHITE) > 0.5 && params.extras.z != SELECTION {
+        color = black_and_white(color);
+    } else {
+        // Vibrance mostly affects colours that are not saturated yet.
+        let high = highest(color);
+        let saturation = clamp((high - lowest(color)) / max(high, 1e-5), 0.0, 1.0);
+        let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
+        color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
+    }
 
     // Vignette: up to 2 stops in the corners of the cropped photo.
     let from_center = 2.0 * (params.frame.xy + in.uv * params.frame.zw) - 1.0;

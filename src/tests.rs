@@ -30,7 +30,8 @@ use crate::{
     settings::SettingsDialog,
     theme::{self, Accent, Look, Theme},
     tools::{
-        CLARITY, DEHAZE, DENOISE, MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, FILTER, Kind, MIXER, SETTINGS,
+        SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
     },
 };
 
@@ -210,16 +211,16 @@ fn arrow_keys_nudge_track_and_field() {
 #[test]
 fn each_slider_changes_only_its_own_value() {
     for (i, setting) in SETTINGS.iter().enumerate() {
-        if setting.is_switch {
+        if setting.kind != Kind::Slider {
             continue;
         }
         let name = setting.name;
         let mut h = app(0.0);
         // High enough to reach all sliders without scrolling.
-        h.set_size(vec2(SIZE.x, 1100.0));
+        h.set_size(vec2(SIZE.x, 1700.0));
         h.run();
         let tab = match i {
-            5..=8 | MIXER..SHARPENING => "Color",
+            5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
             11 | 15 | SHARPENING..=DEHAZE => "Detail",
             _ => "Light",
         };
@@ -235,8 +236,15 @@ fn each_slider_changes_only_its_own_value() {
             h.get_by_label(name.split(' ').next().unwrap()).click();
             h.run();
         }
+        if i >= BRIGHTNESSES {
+            h.get_by_label("Black and white").click();
+            h.run();
+            h.get_by_label("Convert to black and white").click();
+            h.run();
+        }
         let (center, right) = (center(&h, name), right(&h, name));
         drag(&mut h, center, right, Modifiers::NONE);
+        h.state_mut().values[BLACK_WHITE] = 0.0;
         for (j, value) in h.state().values.settings.into_iter().enumerate() {
             assert_eq!(value > 0.0, i == j, "{name}: {:?}", h.state().values);
         }
@@ -310,7 +318,11 @@ fn search_understands_problems_and_opens_collapsed_tools() {
         // Collapsed by default.
         ("corners", "Corners", "Exposure"),
         ("perspective", "Vertical", "Distortion"),
+        // Its sliders only appear when it is turned on.
+        ("black and white", "Red", "Saturation"),
     ] {
+        let is_on = search == "black and white";
+        h.state_mut().values[BLACK_WHITE] = f64::from(u8::from(is_on));
         h.state_mut().tools.search = search.to_owned();
         h.run();
         assert!(has_slider(&h, found), "{search}");
@@ -320,6 +332,50 @@ fn search_understands_problems_and_opens_collapsed_tools() {
     h.state_mut().tools.tab = Tab::Detail;
     h.run();
     assert!(!has_slider(&h, "Corners"), "still collapsed");
+}
+
+#[test]
+fn black_and_white_keeps_its_values_while_it_is_off() {
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 1600.0));
+    h.run();
+    open_tab(&mut h, "Color");
+    h.get_by_label("Black and white").click();
+    h.run();
+    assert!(!has_slider(&h, "Blue"));
+    let note = "No effect in black and white";
+    assert!(h.query_by_label(note).is_none());
+    let switch = |h: &mut Harness<'_, App>| {
+        h.get_by_label("Convert to black and white").click();
+        h.run();
+    };
+    switch(&mut h);
+    assert_eq!(h.state().values[BLACK_WHITE], 1.0);
+    assert!(h.query_by_label(note).is_some());
+    h.get_by_label("Red filter").click();
+    h.run();
+    assert_eq!(h.state().values[FILTER], 3.0);
+    let (from, to) = (center(&h, "Blue"), track(&h, "Blue").left_center());
+    drag(&mut h, from, to, Modifiers::NONE);
+    let blue = h.state().values[BRIGHTNESSES + 5];
+    assert!(blue < -90.0, "{blue}");
+
+    // Without the effect, the photo is in color, and these sliders work again.
+    h.get_by_label("Hide the effect of Black and white").click();
+    h.run();
+    assert!(h.query_by_label(note).is_none());
+    h.get_by_label("Show the effect of Black and white").click();
+    h.run();
+
+    switch(&mut h);
+    assert!(!has_slider(&h, "Blue"));
+    assert!(h.query_by_label("Reset all of Black and white").is_none());
+    switch(&mut h);
+    assert_eq!(h.state().values[FILTER], 3.0);
+    assert_eq!(h.state().values[BRIGHTNESSES + 5], blue);
+    h.get_by_label("Reset all of Black and white").click();
+    h.run();
+    assert!(h.state().values == UNEDITED);
 }
 
 #[test]
@@ -2008,6 +2064,121 @@ fn color_mixer_has_no_visible_edges() {
     }
 }
 
+#[test]
+#[ignore]
+fn black_and_white_is_controlled_by_filter_and_sliders() {
+    let renderer = renderer();
+    let photo = test_photo(Orientation::Normal);
+    let parts = |edits: &[(usize, f64)]| {
+        let pixels = developed(&renderer, &photo, FULL, edits);
+        PARTS.map(|(x, y)| pixels(x, y))
+    };
+    let gray = |edits: &[(usize, f64)]| {
+        let edits = [&[(BLACK_WHITE, 1.0)], edits].concat();
+        parts(&edits).map(|[r, g, b]| {
+            assert!((r - g).abs() < 1e-3 && (g - b).abs() < 1e-3, "{r} {g} {b}");
+            g
+        })
+    };
+    let color = parts(&[]);
+    let close = |a: f32, b: f32| (a - b).abs() < 2e-3;
+    // Without a filter, it is the same as without saturation.
+    let plain = gray(&[]);
+    let pale = parts(&[(8, -100.0)]);
+    assert!((0..4).all(|i| close(plain[i], pale[i][1])), "{plain:?}");
+    // Vibrance and saturation do not matter.
+    assert_eq!(gray(&[(7, 80.0), (8, -100.0)]), plain);
+
+    for filter in 0..6 {
+        let filtered = gray(&[(FILTER, f64::from(filter))]);
+        assert!(close(filtered[3], color[3][1]), "{filter}: {filtered:?}");
+        // Red, green and blue become brightest behind their own filter.
+        if let Some(own) = [3, 4, 5].iter().position(|f| *f == filter) {
+            let brighter = (0..3).all(|i| i == own || filtered[i] < filtered[own]);
+            assert!(brighter && filtered[own] > plain[own], "{filtered:?}");
+        }
+    }
+
+    // Red, green and blue in the mixer.
+    for (part, slider) in [0, 3, 5].into_iter().enumerate() {
+        let changed = |value: f64| gray(&[(BRIGHTNESSES + slider, value)]);
+        let (dark, bright) = (changed(-100.0), changed(100.0));
+        assert!(dark[part] < plain[part] - 0.05, "{dark:?} {plain:?}");
+        assert!(bright[part] > plain[part] + 0.05, "{bright:?} {plain:?}");
+        for other in (0..4).filter(|other| *other != part) {
+            assert!(close(dark[other], plain[other]), "{slider}: {dark:?}");
+            assert!(close(bright[other], plain[other]), "{slider}: {bright:?}");
+        }
+    }
+
+    // While it is off, the rest does nothing.
+    let mut off = vec![(FILTER, 3.0)];
+    off.extend((0..8).map(|i| (BRIGHTNESSES + i, 100.0)));
+    assert_eq!(parts(&off), color);
+}
+
+/// All hues side by side, with the opposite changes for neighboring colors.
+#[test]
+#[ignore]
+fn black_and_white_has_no_visible_edges() {
+    let renderer = renderer();
+    let photo = Photo {
+        pixels: (0..600 * 400)
+            .map(|i| {
+                let turn = (i % 600) as f32 / 600.0;
+                [0.0, 2.0, 1.0].map(|shift| {
+                    let wave = (std::f32::consts::TAU * (turn + shift / 3.0)).cos();
+                    0.2 + 0.07 * wave
+                })
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    for sign in [-100.0, 100.0] {
+        let mut edits = vec![(BLACK_WHITE, 1.0)];
+        edits.extend((0..8).map(|i| (BRIGHTNESSES + i, if i % 2 == 0 { sign } else { -sign })));
+        let pixels = developed(&renderer, &photo, FULL, &edits);
+        for x in 1..600 {
+            let step = (pixels(x, 200)[0] - pixels(x - 1, 200)[0]).abs();
+            assert!(step < 0.04, "{sign} at {x}: {step}");
+        }
+    }
+}
+
+/// Noise in a pale sky must not turn into bright and dark spots.
+#[test]
+#[ignore]
+fn black_and_white_keeps_pale_areas_smooth() {
+    let renderer = renderer();
+    let mut state = 1_u32;
+    let mut noise = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 16) as f32 / 65_535.0 - 0.5
+    };
+    let photo = Photo {
+        pixels: (0..600 * 400)
+            .map(|_| [0.40, 0.55, 0.75].map(|light| light * (1.0 + 0.1 * noise())))
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let spread = |edits: &[(usize, f64)]| {
+        let edits = [&[(BLACK_WHITE, 1.0)], edits].concat();
+        let pixels = developed(&renderer, &photo, FULL, &edits);
+        let tones: Vec<f32> = (0..20_000)
+            .map(|i| pixels(200 + i % 200, 100 + i / 200)[0])
+            .collect();
+        let mean = tones.iter().sum::<f32>() / tones.len() as f32;
+        let squares = tones.iter().map(|tone| (tone - mean).powi(2));
+        (squares.sum::<f32>() / tones.len() as f32).sqrt() / mean
+    };
+    let plain = spread(&[]);
+    let red = spread(&[(FILTER, 3.0)]);
+    let dark = spread(&[(BRIGHTNESSES + 4, -100.0), (BRIGHTNESSES + 5, -100.0)]);
+    println!("no filter {plain}, red filter {red}, dark blue {dark}");
+    assert!(red < 2.5 * plain, "{red} {plain}");
+    assert!(dark < 4.0 * plain, "{dark} {plain}");
+}
+
 /// Exports with these color edits, and returns a function for its pixels.
 fn with_color_edits(
     renderer: &Renderer,
@@ -2257,6 +2428,12 @@ fn only_the_selected_colors_can_be_shown() {
     h.get_by_label("Show selection").click();
     h.run();
     assert_eq!(part(&mut h, 0.4, 0.6), blue);
+    // Black and white would hide it.
+    h.state_mut().values[BLACK_WHITE] = 1.0;
+    h.run();
+    assert_eq!(part(&mut h, 0.4, 0.6), blue);
+    h.state_mut().values[BLACK_WHITE] = 0.0;
+    h.run();
     let [r, g, b] = part(&mut h, 0.4, 0.4);
     assert!(r == g && g == b && r > 0, "red is gray: {:?}", [r, g, b]);
     // It ends when its button is no longer visible.
@@ -3521,6 +3698,22 @@ fn screenshot() {
     h.run_steps(30);
     h.render().unwrap().save("target/mixer.png").unwrap();
     h.state_mut().values[MIXER + 5 * 3 + 2] = 0.0;
+    h.state_mut().tools.search = "black and white".to_owned();
+    h.state_mut().values[BLACK_WHITE] = 1.0;
+    h.state_mut().values[FILTER] = 3.0;
+    h.state_mut().values[BRIGHTNESSES + 3] = 40.0;
+    h.set_size(vec2(SIZE.x, 1300.0));
+    h.run_steps(30);
+    h.render().unwrap().save("target/black-white.png").unwrap();
+    h.state_mut().tools.search.clear();
+    h.state_mut().tools.tab = Tab::Color;
+    h.run_steps(30);
+    h.render()
+        .unwrap()
+        .save("target/black-white-tab.png")
+        .unwrap();
+    h.set_size(SIZE);
+    h.state_mut().values = UNEDITED;
     h.state_mut().tools.search = "tone curve".to_owned();
     let unedited = h.state().values.curves;
     h.state_mut().values.curves[0] =

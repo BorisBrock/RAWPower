@@ -67,7 +67,18 @@ impl Tab {
     }
 }
 
-/// A slider whose value is saved with the photo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Slider,
+    /// A checkbox that is on at 0 and off at 1.
+    Correction,
+    /// A checkbox that is off at 0 and on at 1.
+    Effect,
+    /// One of several, by its number.
+    Choice,
+}
+
+/// Something the user can change, whose value is saved with the photo.
 pub struct Setting {
     /// Name in sidecar files; changing it loses saved edits.
     pub key: &'static str,
@@ -82,8 +93,7 @@ pub struct Setting {
     decimals: usize,
     /// Converts the slider value to the shader value.
     scale: f64,
-    /// A checkbox instead of a slider, which is on at 0 and off at 1.
-    pub is_switch: bool,
+    pub kind: Kind,
     /// Colors along the slider, which show what it does.
     track: Option<[Color32; 3]>,
 }
@@ -101,7 +111,7 @@ impl Setting {
             step: 1.0,
             decimals: 0,
             scale: 0.01,
-            is_switch: false,
+            kind: Kind::Slider,
             track: None,
         }
     }
@@ -165,21 +175,52 @@ impl Setting {
             lowest: 0.0,
             limit: 1.0,
             scale: 1.0,
-            is_switch: true,
+            kind: Kind::Correction,
             ..Self::percent(key, name, keywords)
         }
     }
 
-    /// Brings a value from a file into the slider's range.
+    /// Something that is off until the user turns it on.
+    const fn effect(key: &'static str, name: &'static str, keywords: &'static str) -> Self {
+        Self {
+            kind: Kind::Effect,
+            ..Self::switch(key, name, keywords)
+        }
+    }
+
+    /// One of `count` possibilities, of which the first one is neutral.
+    const fn choice(key: &'static str, name: &'static str, count: usize) -> Self {
+        Self {
+            limit: (count - 1) as f64,
+            kind: Kind::Choice,
+            ..Self::switch(key, name, "")
+        }
+    }
+
+    /// How bright one of the `MIXER_COLORS` is in black and white.
+    const fn brightness(key: &'static str, keywords: &'static str, color: usize) -> Self {
+        let (name, own) = MIXER_COLORS[color];
+        Self {
+            track: Some([Color32::BLACK, own, Color32::WHITE]),
+            ..Self::percent(key, name, keywords)
+        }
+    }
+
+    /// Turns a value from a file into one that is possible here.
     pub fn clamp(&self, value: f64) -> f64 {
-        value.clamp(self.lowest, self.limit)
+        let value = value.clamp(self.lowest, self.limit);
+        match self.kind {
+            Kind::Slider => value,
+            _ => value.round(),
+        }
     }
 
     fn show(&self, ui: &mut Ui, value: &mut f64) {
-        if self.is_switch {
-            let mut on = *value <= 0.5;
+        if matches!(self.kind, Kind::Correction | Kind::Effect) {
+            let on_at_zero = self.kind == Kind::Correction;
+            let mut on = (*value == 0.0) == on_at_zero;
             if ui.checkbox(&mut on, self.name).changed() {
-                *value = if on { 0.0 } else { 1.0 };
+                *value = if on == on_at_zero { 0.0 } else { 1.0 };
             }
             return;
         }
@@ -219,6 +260,16 @@ const MIXER_COLORS: [(&str, Color32); 8] = [
     ("Purple", Color32::from_rgb(146, 92, 214)),
     ("Magenta", Color32::from_rgb(214, 84, 176)),
 ];
+/// Colored glass in front of black and white film. How much each one lets through
+/// is in `develop.wgsl`.
+const FILTERS: [(&str, &str, Color32); 6] = [
+    ("None", "No filter", Color32::from_gray(138)),
+    ("Yellow", "Yellow filter", MIXER_COLORS[2].1),
+    ("Orange", "Orange filter", MIXER_COLORS[1].1),
+    ("Red", "Red filter", MIXER_COLORS[0].1),
+    ("Green", "Green filter", MIXER_COLORS[3].1),
+    ("Blue", "Blue filter", MIXER_COLORS[5].1),
+];
 /// What the tone curves are for, in the order of `Curves`.
 const CURVE_COLORS: [(&str, Color32); 4] = [
     ("All colors", Color32::from_gray(160)),
@@ -250,6 +301,12 @@ pub const MIXER: usize = 16;
 pub const SHARPENING: usize = 40;
 pub const CLARITY: usize = 41;
 pub const DEHAZE: usize = 42;
+pub const BLACK_WHITE: usize = 43;
+pub const FILTER: usize = 44;
+/// The first of the brightness in black and white, one for each color of the mixer.
+pub const BRIGHTNESSES: usize = 45;
+const BLACK_WHITE_SETTINGS: [usize; 2 + MIXER_COLORS.len()] =
+    [BLACK_WHITE, FILTER, 45, 46, 47, 48, 49, 50, 51, 52];
 const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
     let mut settings = [MIXER; MIXER_COLORS.len() * SLIDERS_PER_COLOR];
     let mut i = 0;
@@ -263,7 +320,7 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 43] = [
+pub const SETTINGS: [Setting; 53] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -274,7 +331,7 @@ pub const SETTINGS: [Setting; 43] = [
         step: 0.1,
         decimals: 2,
         scale: 1.0,
-        is_switch: false,
+        kind: Kind::Slider,
         track: None,
     },
     Setting::percent("brightness", "Brightness", "midtones gamma too dark"),
@@ -284,11 +341,7 @@ pub const SETTINGS: [Setting; 43] = [
     Setting::percent("temperature", "Temperature", "warm cold yellow orange blue"),
     Setting::percent("tint", "Tint", "green magenta pink"),
     Setting::percent("vibrance", "Vibrance", "saturation dull pale"),
-    Setting::percent(
-        "saturation",
-        "Saturation",
-        "vibrance black and white grey gray",
-    ),
+    Setting::percent("saturation", "Saturation", "vibrance"),
     Setting::percent("whites", "Whites", "white point bright"),
     Setting::percent("blacks", "Blacks", "black point dark"),
     Setting::percent("vignette", "Corners", ""),
@@ -352,6 +405,16 @@ pub const SETTINGS: [Setting; 43] = [
     Setting::amount("sharpening", "Amount", ""),
     Setting::percent("clarity", "Clarity", "flat dull soft skin"),
     Setting::percent("dehaze", "Remove haze", "add flat dull"),
+    Setting::effect("black_white", "Convert to black and white", ""),
+    Setting::choice("black_white_filter", "Filter", FILTERS.len()),
+    Setting::brightness("black_white_red", "lips", 0),
+    Setting::brightness("black_white_orange", "skin faces", 1),
+    Setting::brightness("black_white_yellow", "leaves sun", 2),
+    Setting::brightness("black_white_green", "grass trees leaves plants", 3),
+    Setting::brightness("black_white_aqua", "cyan turquoise sea water", 4),
+    Setting::brightness("black_white_blue", "sky water", 5),
+    Setting::brightness("black_white_purple", "violet", 6),
+    Setting::brightness("black_white_magenta", "pink flowers", 7),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -454,6 +517,7 @@ enum Content {
     Lens(&'static [usize]),
     Denoise(&'static [usize]),
     Mixer(&'static [usize]),
+    BlackWhite(&'static [usize]),
     Curve,
     ColorEditor,
     Crop,
@@ -498,7 +562,8 @@ impl Tool {
             | Content::WhiteBalance(settings)
             | Content::Lens(settings)
             | Content::Denoise(settings)
-            | Content::Mixer(settings) => settings,
+            | Content::Mixer(settings)
+            | Content::BlackWhite(settings) => settings,
             _ => &[],
         }
     }
@@ -531,6 +596,8 @@ impl Tool {
     fn is_edited(&self, photo: &PanelPhoto) -> bool {
         match self.content {
             Content::Crop => photo.crop.is_some(),
+            // The other values are kept for when it is turned on again.
+            Content::BlackWhite(_) => photo.values[BLACK_WHITE] != 0.0,
             _ => !self.is_same(photo.values, &UNEDITED),
         }
     }
@@ -554,7 +621,12 @@ impl Tool {
             matches(&text, search)
         });
         let found: Vec<usize> = found.collect();
-        (!found.is_empty()).then_some(Shown::Only(found))
+        match self.content {
+            _ if found.is_empty() => None,
+            // Its sliders do nothing without the checkbox.
+            Content::BlackWhite(_) => Some(Shown::All),
+            _ => Some(Shown::Only(found)),
+        }
     }
 }
 
@@ -566,7 +638,7 @@ enum Shown {
 
 const COLOR_EDITOR: &str = "Color editor";
 
-const TOOLS: [Tool; 16] = [
+const TOOLS: [Tool; 17] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -597,6 +669,13 @@ const TOOLS: [Tool; 16] = [
         true,
         "colour",
         Content::Settings(&[VIBRANCE, SATURATION]),
+    ),
+    Tool::new(
+        "Black and white",
+        Tab::Color,
+        false,
+        "b&w bw monochrome grayscale greyscale gray grey film",
+        Content::BlackWhite(&BLACK_WHITE_SETTINGS),
     ),
     Tool::new(
         "Color mixer",
@@ -1009,16 +1088,9 @@ impl ToolsPanel {
             return None;
         }
         match (&tool.content, shown) {
-            (_, Shown::Only(settings)) => {
-                for i in settings {
-                    SETTINGS[*i].show(ui, &mut photo.values[*i]);
-                }
-            }
-            (Content::Settings(settings), Shown::All) => {
-                for i in *settings {
-                    SETTINGS[*i].show(ui, &mut photo.values[*i]);
-                }
-            }
+            (_, Shown::Only(settings)) => show_settings(ui, settings, photo),
+            (Content::Settings(settings), Shown::All) => show_settings(ui, settings, photo),
+            (Content::BlackWhite(_), Shown::All) => black_white_content(ui, photo.values),
             (Content::WhiteBalance(settings), Shown::All) => {
                 for i in *settings {
                     SETTINGS[*i].show(ui, &mut photo.values[*i]);
@@ -1520,6 +1592,53 @@ fn planned_sliders(ui: &mut Ui, sliders: &[(&str, bool)]) {
     }
 }
 
+fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
+    let gray = photo.hidden.apply(photo.values)[BLACK_WHITE] != 0.0;
+    let unused = |i: usize| gray && matches!(i, VIBRANCE | SATURATION);
+    for &i in settings {
+        ui.add_enabled_ui(!unused(i), |ui| {
+            SETTINGS[i].show(ui, &mut photo.values[i]);
+        });
+    }
+    if settings.iter().any(|i| unused(*i)) {
+        let text = "No effect in black and white";
+        ui.label(RichText::new(text).size(11.0).color(theme::text_dim()));
+    }
+}
+
+fn black_white_content(ui: &mut Ui, values: &mut Values) {
+    SETTINGS[BLACK_WHITE].show(ui, &mut values[BLACK_WHITE]);
+    if values[BLACK_WHITE] == 0.0 {
+        return;
+    }
+    let heading = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).size(12.0).color(theme::text_dim()));
+    };
+    heading(ui, SETTINGS[FILTER].name);
+    let size = vec2(ui.available_width() / FILTERS.len() as f32, 42.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, (short, name, color)) in FILTERS.into_iter().enumerate() {
+            let selected = values[FILTER] == i as f64;
+            let (center, response) = color_dot(ui, size, name, color, selected);
+            if response.clicked() {
+                values[FILTER] = i as f64;
+            }
+            let color = match selected {
+                true => theme::text(),
+                false => theme::text_dim(),
+            };
+            let (at, font) = (center + vec2(0.0, 22.0), FontId::proportional(11.0));
+            ui.painter()
+                .text(at, Align2::CENTER_CENTER, short, font, color);
+        }
+    });
+    heading(ui, "Brightness of each color");
+    for i in BRIGHTNESSES..BRIGHTNESSES + MIXER_COLORS.len() {
+        SETTINGS[i].show(ui, &mut values[i]);
+    }
+}
+
 /// One curve at a time, as in the color mixer.
 fn curve_content(ui: &mut Ui, curves: &mut Curves, selected: &mut usize) {
     let edited = curves.map(|curve| curve != Curve::NEUTRAL);
@@ -1538,35 +1657,45 @@ fn color_dots(ui: &mut Ui, colors: &[(&str, Color32)], edited: &[bool], selected
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, (name, color)) in colors.iter().enumerate() {
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let (center, response) = color_dot(ui, size, name, *color, *selected == i);
             if response.clicked() {
                 *selected = i;
             }
-            let is_selected = *selected == i;
-            response.widget_info(|| {
-                WidgetInfo::selected(WidgetType::RadioButton, true, is_selected, *name)
-            });
-            let painter = ui.painter();
-            let center = rect.center_top() + vec2(0.0, 14.0);
-            painter.circle_filled(center, 9.0, *color);
-            let ring = if is_selected {
-                Some(theme::text())
-            } else if response.hovered() || response.has_focus() {
-                Some(theme::text_dim())
-            } else {
-                None
-            };
-            if let Some(ring) = ring {
-                painter.circle_stroke(center, 12.0, Stroke::new(1.5_f32, ring));
-            }
             if edited[i] {
-                painter.circle_filled(center + vec2(0.0, 17.0), 2.0, theme::accent());
+                let mark = center + vec2(0.0, 17.0);
+                ui.painter().circle_filled(mark, 2.0, theme::accent());
             }
-            response
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(*name);
         }
     });
+}
+
+/// One of several colors to choose from. Also returns the middle of its dot.
+fn color_dot(
+    ui: &mut Ui,
+    size: Vec2,
+    name: &str,
+    color: Color32,
+    selected: bool,
+) -> (Pos2, Response) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, name));
+    let painter = ui.painter();
+    let center = rect.center_top() + vec2(0.0, 14.0);
+    painter.circle_filled(center, 9.0, color);
+    let ring = if selected {
+        Some(theme::text())
+    } else if response.hovered() || response.has_focus() {
+        Some(theme::text_dim())
+    } else {
+        None
+    };
+    if let Some(ring) = ring {
+        painter.circle_stroke(center, 12.0, Stroke::new(1.5_f32, ring));
+    }
+    let response = response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(name);
+    (center, response)
 }
 
 /// One color at a time, as all sliders together would be too many.

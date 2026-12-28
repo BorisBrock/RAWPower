@@ -422,6 +422,7 @@ impl Drop for Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::{BLACK_WHITE, FILTER};
 
     /// Runs a test with the path of a photo in an empty temporary folder.
     fn with_photo(name: &str, test: impl FnOnce(&Path)) {
@@ -450,6 +451,21 @@ mod tests {
             save(photo, &Edits::default()).unwrap();
             assert_eq!(fs::read_dir(photo.parent().unwrap()).unwrap().count(), 0);
             assert_eq!(load(photo).unwrap(), Edits::default());
+        });
+    }
+
+    #[test]
+    fn switches_and_choices_are_always_valid() {
+        with_photo("choices", |photo| {
+            for (saved, expected) in [("3", 3.0), ("2.6", 3.0), ("-4", 0.0), ("99", 5.0)] {
+                let text = format!(
+                    r#"{{"version": 1, "edits": {{"black_white": 1, "black_white_filter": {saved}}}}}"#
+                );
+                fs::write(sidecar(photo), text).unwrap();
+                let values = load(photo).unwrap().values;
+                assert_eq!(values[BLACK_WHITE], 1.0);
+                assert_eq!(values[FILTER], expected, "{saved}");
+            }
         });
     }
 
