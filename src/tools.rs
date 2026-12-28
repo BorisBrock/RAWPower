@@ -6,7 +6,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
+    ops::{Index, IndexMut},
     path::PathBuf,
+    slice::SliceIndex,
 };
 
 use eframe::egui::{
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     crop::Crop,
+    curve::{self, Curve, Curves},
     denoise::Status,
     histogram::{self, Bins},
     info::{Info, Row},
@@ -215,6 +218,13 @@ const MIXER_COLORS: [(&str, Color32); 8] = [
     ("Purple", Color32::from_rgb(146, 92, 214)),
     ("Magenta", Color32::from_rgb(214, 84, 176)),
 ];
+/// What the tone curves are for, in the order of `Curves`.
+const CURVE_COLORS: [(&str, Color32); 4] = [
+    ("All colors", Color32::from_gray(160)),
+    MIXER_COLORS[0],
+    MIXER_COLORS[3],
+    MIXER_COLORS[5],
+];
 /// Hue, saturation and lightness.
 const SLIDERS_PER_COLOR: usize = 3;
 
@@ -343,10 +353,33 @@ pub const SETTINGS: [Setting; 43] = [
     Setting::percent("dehaze", "Remove haze", "add flat dull"),
 ];
 
-/// One value per setting; all zero is the unedited photo.
-pub type Values = [f64; SETTINGS.len()];
+/// What the tools do to a photo, except for its crop. The settings can be accessed
+/// by their index.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Values {
+    /// One value per setting; zero changes nothing.
+    pub settings: [f64; SETTINGS.len()],
+    pub curves: Curves,
+}
 
-pub const UNEDITED: Values = [0.0; SETTINGS.len()];
+pub const UNEDITED: Values = Values {
+    settings: [0.0; SETTINGS.len()],
+    curves: curve::UNEDITED,
+};
+
+impl<I: SliceIndex<[f64]>> Index<I> for Values {
+    type Output = I::Output;
+
+    fn index(&self, index: I) -> &I::Output {
+        &self.settings[index]
+    }
+}
+
+impl<I: SliceIndex<[f64]>> IndexMut<I> for Values {
+    fn index_mut(&mut self, index: I) -> &mut I::Output {
+        &mut self.settings[index]
+    }
+}
 
 pub fn shader_values(values: &Values) -> [f32; SETTINGS.len()] {
     std::array::from_fn(|i| (values[i] * SETTINGS[i].scale) as f32)
@@ -368,7 +401,7 @@ impl Hidden {
 
     fn contains(&self, tool: &Tool, values: &Values) -> bool {
         let hidden = self.tools.get(tool.name);
-        hidden.is_some_and(|old| tool.settings().iter().all(|i| old[*i] == values[*i]))
+        hidden.is_some_and(|old| tool.is_same(old, values))
     }
 
     fn toggle(&mut self, tool: &Tool, values: &Values) {
@@ -392,8 +425,8 @@ impl Hidden {
     /// The values to show the photo with.
     pub fn apply(&self, values: &Values) -> Values {
         let mut shown = *values;
-        for i in self.tools(values).flat_map(Tool::settings) {
-            shown[*i] = 0.0;
+        for tool in self.tools(values) {
+            tool.clear(&mut shown);
         }
         shown
     }
@@ -418,13 +451,13 @@ enum Content {
     Lens(&'static [usize]),
     Denoise(&'static [usize]),
     Mixer(&'static [usize]),
+    Curve,
     Crop,
     Camera,
     File,
     Location,
     /// Not working yet: names of its sliders, and whether they go below zero.
     Planned(&'static [(&'static str, bool)]),
-    PlannedCurve,
 }
 
 struct Tool {
@@ -467,13 +500,31 @@ impl Tool {
     }
 
     fn is_planned(&self) -> bool {
-        matches!(self.content, Content::Planned(_) | Content::PlannedCurve)
+        matches!(self.content, Content::Planned(_))
+    }
+
+    /// Whether both have the same edits of this tool.
+    fn is_same(&self, a: &Values, b: &Values) -> bool {
+        match self.content {
+            Content::Curve => a.curves == b.curves,
+            _ => self.settings().iter().all(|i| a[*i] == b[*i]),
+        }
+    }
+
+    /// Removes the edits of this tool.
+    fn clear(&self, values: &mut Values) {
+        if matches!(self.content, Content::Curve) {
+            values.curves = curve::UNEDITED;
+        }
+        for i in self.settings() {
+            values[*i] = 0.0;
+        }
     }
 
     fn is_edited(&self, photo: &PanelPhoto) -> bool {
         match self.content {
             Content::Crop => photo.crop.is_some(),
-            _ => self.settings().iter().any(|i| photo.values[*i] != 0.0),
+            _ => !self.is_same(photo.values, &UNEDITED),
         }
     }
 
@@ -481,9 +532,7 @@ impl Tool {
         if matches!(self.content, Content::Crop) {
             *photo.crop = None;
         }
-        for i in self.settings() {
-            photo.values[*i] = 0.0;
-        }
+        self.clear(photo.values);
     }
 
     /// What a search shows of it; `None` if nothing.
@@ -522,8 +571,9 @@ const TOOLS: [Tool; 15] = [
         "Tone curve",
         Tab::Light,
         false,
-        "gradation contrast",
-        Content::PlannedCurve,
+        // Not the names of the colors, as for the mixer.
+        "gradation contrast s-curve points channels matte faded",
+        Content::Curve,
     ),
     Tool::new(
         "White balance",
@@ -653,6 +703,8 @@ pub struct ToolsPanel {
     pub search: String,
     /// Selected in the color mixer, as an index in `MIXER_COLORS`.
     mixer_color: usize,
+    /// Selected in the tone curve, as an index in `CURVE_COLORS`.
+    curve_color: usize,
     layout: PanelLayout,
     /// Where the layout is saved.
     file: Option<PathBuf>,
@@ -719,6 +771,7 @@ impl Default for ToolsPanel {
             tab: Tab::Light,
             search: String::new(),
             mixer_color: 0,
+            curve_color: 0,
             layout: PanelLayout::default(),
             file: None,
         }
@@ -916,6 +969,9 @@ impl ToolsPanel {
             (Content::Mixer(_), Shown::All) => {
                 mixer_content(ui, photo.values, &mut self.mixer_color);
             }
+            (Content::Curve, Shown::All) => {
+                curve_content(ui, &mut photo.values.curves, &mut self.curve_color);
+            }
             (Content::Lens(_), Shown::All) => lens_content(ui, photo),
             (Content::Denoise(_), Shown::All) => return denoise_content(ui, photo),
             (Content::Crop, Shown::All) => {
@@ -943,7 +999,6 @@ impl ToolsPanel {
             (Content::Planned(sliders), Shown::All) => {
                 ui.add_enabled_ui(false, |ui| planned_sliders(ui, sliders));
             }
-            (Content::PlannedCurve, Shown::All) => planned_curve(ui),
         }
         None
     }
@@ -1011,7 +1066,7 @@ impl ToolsPanel {
                 tool.reset(photo);
             }
             // Like when comparing, the crop always stays.
-            if !tool.settings().is_empty() {
+            if !matches!(tool.content, Content::Crop) {
                 Self::hide_button(ui, center - vec2(26.0, 0.0), tool, hidden, photo);
             }
         }
@@ -1360,46 +1415,35 @@ fn planned_sliders(ui: &mut Ui, sliders: &[(&str, bool)]) {
     }
 }
 
-fn planned_curve(ui: &mut Ui) {
-    ui.add_enabled_ui(false, |ui| {
-        let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(width, width * 0.7), Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 5.0, theme::field());
-        for i in 1..4 {
-            let at = rect.min + rect.size() * (i as f32 / 4.0);
-            painter.vline(at.x, rect.y_range(), (1.0, theme::outline()));
-            painter.hline(rect.x_range(), at.y, (1.0, theme::outline()));
-        }
-        let ends = [rect.left_bottom(), rect.right_top()];
-        painter.line_segment(ends, Stroke::new(2.0_f32, theme::accent()));
-        for t in [0.25, 0.5, 0.75] {
-            painter.circle_filled(ends[0].lerp(ends[1], t), 4.0, theme::thumb());
-        }
-    });
+/// One curve at a time, as in the color mixer.
+fn curve_content(ui: &mut Ui, curves: &mut Curves, selected: &mut usize) {
+    let edited = curves.map(|curve| curve != Curve::NEUTRAL);
+    color_dots(ui, &CURVE_COLORS, &edited, selected);
+    let mut colors = CURVE_COLORS.map(|(_, color)| color);
+    // Visible in both themes.
+    colors[0] = theme::accent();
+    let name = CURVE_COLORS[*selected].0;
+    curve::show(ui, curves, *selected, name, colors);
 }
 
-/// One color at a time, as all sliders together would be too many.
-fn mixer_content(ui: &mut Ui, values: &mut Values, selected: &mut usize) {
-    let settings = |color: usize| {
-        let first = MIXER + color * SLIDERS_PER_COLOR;
-        first..first + SLIDERS_PER_COLOR
-    };
+/// A row to choose one of several colors. Those with edits get a small mark.
+fn color_dots(ui: &mut Ui, colors: &[(&str, Color32)], edited: &[bool], selected: &mut usize) {
+    // As in the color mixer, which fills the whole row.
     let size = vec2(ui.available_width() / MIXER_COLORS.len() as f32, 34.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for (i, (name, color)) in MIXER_COLORS.into_iter().enumerate() {
+        for (i, (name, color)) in colors.iter().enumerate() {
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             if response.clicked() {
                 *selected = i;
             }
             let is_selected = *selected == i;
             response.widget_info(|| {
-                WidgetInfo::selected(WidgetType::RadioButton, true, is_selected, name)
+                WidgetInfo::selected(WidgetType::RadioButton, true, is_selected, *name)
             });
             let painter = ui.painter();
             let center = rect.center_top() + vec2(0.0, 14.0);
-            painter.circle_filled(center, 9.0, color);
+            painter.circle_filled(center, 9.0, *color);
             let ring = if is_selected {
                 Some(theme::text())
             } else if response.hovered() || response.has_focus() {
@@ -1410,14 +1454,25 @@ fn mixer_content(ui: &mut Ui, values: &mut Values, selected: &mut usize) {
             if let Some(ring) = ring {
                 painter.circle_stroke(center, 12.0, Stroke::new(1.5_f32, ring));
             }
-            if values[settings(i)].iter().any(|value| *value != 0.0) {
+            if edited[i] {
                 painter.circle_filled(center + vec2(0.0, 17.0), 2.0, theme::accent());
             }
             response
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(name);
+                .on_hover_text(*name);
         }
     });
+}
+
+/// One color at a time, as all sliders together would be too many.
+fn mixer_content(ui: &mut Ui, values: &mut Values, selected: &mut usize) {
+    let settings = |color: usize| {
+        let first = MIXER + color * SLIDERS_PER_COLOR;
+        first..first + SLIDERS_PER_COLOR
+    };
+    let edited: [bool; MIXER_COLORS.len()] =
+        std::array::from_fn(|i| values[settings(i)].iter().any(|value| *value != 0.0));
+    color_dots(ui, &MIXER_COLORS, &edited, selected);
     for i in settings(*selected) {
         SETTINGS[i].show(ui, &mut values[i]);
     }

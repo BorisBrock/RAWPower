@@ -47,6 +47,15 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Apply or cancel what you typed | ++enter++ or ++esc++ |
 | One step up or down while typing | ++arrow-up++ ++arrow-down++ |
 
+## Tone curve
+
+| Action | Keys or mouse |
+|---|---|
+| Add a point | Click the graph |
+| Move a point | Drag, with ++shift++ for fine control |
+| Move the selected point a little | ++arrow-left++ ++arrow-right++ ++arrow-up++ ++arrow-down++, with ++shift++ for smaller steps |
+| Remove a point | Double-click, or ++delete++ for the selected one |
+
 ## Cropping
 
 | Action | Keys or mouse |

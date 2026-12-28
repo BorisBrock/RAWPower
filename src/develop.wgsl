@@ -16,6 +16,8 @@ struct Params {
     // Square roots of the colour of the haze in Rec. 2020, and how much brighter
     // the photo gets when it is removed. See local.rs.
     haze: vec4f,
+    // The first value is 1 if there is a tone curve of the user.
+    has_curves: vec4f,
     // Between linear sRGB and the colours of the sensor. The rows are stored as
     // columns, so the colour has to come first when multiplying.
     to_camera: mat3x3f,
@@ -23,9 +25,12 @@ struct Params {
     // For distances from the middle to the corner: the distortion, the places of
     // red and blue, and the brightness. See lens.rs.
     lens: array<vec4f, LENS_KNOTS>,
+    // The user's tone curves for all colours, red, green and blue. See curve.rs.
+    curves: array<vec4f, CURVE_STEPS>,
 }
 
 const LENS_KNOTS = 61u;
+const CURVE_STEPS = 256u;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -195,6 +200,26 @@ fn tone_curve(color: vec3f) -> vec3f {
     let middle = params.down.w;
     let c = pow(max(color, vec3f(0.0)), vec3f(params.down.z));
     return (1.0 + middle) * c / (c + middle);
+}
+
+fn curves_at(tone: f32) -> vec4f {
+    let at = clamp(tone, 0.0, 1.0) * f32(CURVE_STEPS - 1u);
+    let i = min(u32(at), CURVE_STEPS - 2u);
+    return mix(params.curves[i], params.curves[i + 1u], at - f32(i));
+}
+
+// The curves of the user, for a colour as it is on the screen.
+fn apply_curves(color: vec3f) -> vec3f {
+    if params.has_curves.x < 0.5 {
+        return color;
+    }
+    // The one for all colours changes the highest and lowest part. The other one
+    // keeps its place between them, and with that the hue.
+    let high = highest(color);
+    let low = lowest(color);
+    let place = (color - low) / max(high - low, 1e-6);
+    let c = mix(vec3f(curves_at(low).x), vec3f(curves_at(high).x), place);
+    return vec3f(curves_at(c.r).y, curves_at(c.g).z, curves_at(c.b).w);
 }
 
 fn inverse_tone_curve(color: vec3f) -> vec3f {
@@ -436,5 +461,8 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let edge = smoothstep(0.3, 1.0, length(from_center) / sqrt(2.0));
     color *= exp2(2.0 * value(VIGNETTE) * edge);
 
-    return vec4f(mix(params.background.rgb, srgb_curve(tone_curve(color)), coverage), 1.0);
+    // The curves come last, so that their graph has the tones seen on the screen,
+    // and can also tint black and white photos.
+    let shown = apply_curves(srgb_curve(tone_curve(color)));
+    return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
 }

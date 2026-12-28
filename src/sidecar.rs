@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     crop::{ASPECTS, Crop, MAX_ANGLE},
+    curve::Curve,
     tools::{SETTINGS, UNEDITED, Values},
 };
 
@@ -46,6 +47,9 @@ pub const MAX_STARS: u8 = 5;
 
 /// Increase when saved values change their meaning, and convert old ones.
 const VERSION: u64 = 1;
+
+/// Names of the tone curves, in the order of `Curves`.
+const CURVES: [&str; 4] = ["curve", "red_curve", "green_curve", "blue_curve"];
 
 pub fn sidecar(photo: &Path) -> PathBuf {
     let mut name = photo.as_os_str().to_owned();
@@ -88,11 +92,18 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
     };
     let edits = content.get("edits");
     Ok(Edits {
-        values: std::array::from_fn(|i| {
-            edits
-                .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
-                .map_or(0.0, |value| SETTINGS[i].clamp(value))
-        }),
+        values: Values {
+            settings: std::array::from_fn(|i| {
+                edits
+                    .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
+                    .map_or(0.0, |value| SETTINGS[i].clamp(value))
+            }),
+            curves: CURVES.map(|name| {
+                edits
+                    .and_then(|edits| parse_curve(edits.get(name)?))
+                    .unwrap_or(Curve::NEUTRAL)
+            }),
+        },
         crop: edits.and_then(|edits| parse_crop(edits.get("crop")?)),
     })
 }
@@ -107,6 +118,16 @@ pub fn load_mark(photo: &Path) -> Mark {
         stars: stars.min(MAX_STARS.into()) as u8,
         rejected: content.get("rejected").and_then(Value::as_bool) == Some(true),
     }
+}
+
+/// Returns `None` if it makes no sense.
+fn parse_curve(value: &Value) -> Option<Curve> {
+    let point = |point: &Value| match point.as_array()?.as_slice() {
+        [x, y] => Some([x.as_f64()?, y.as_f64()?]),
+        _ => None,
+    };
+    let points: Option<Vec<_>> = value.as_array()?.iter().map(point).collect();
+    Curve::from_points(&points?)
 }
 
 /// Returns `None` if it makes no sense.
@@ -145,11 +166,18 @@ fn save(photo: &Path, new: &Edits) -> Result<(), String> {
             Some(Value::Object(edits)) => edits,
             _ => Map::new(),
         };
-        for (setting, value) in SETTINGS.iter().zip(&new.values) {
+        for (setting, value) in SETTINGS.iter().zip(&new.values.settings) {
             if *value == 0.0 {
                 edits.remove(setting.key);
             } else {
                 edits.insert(setting.key.to_owned(), json!(value));
+            }
+        }
+        for (name, curve) in CURVES.into_iter().zip(&new.values.curves) {
+            if *curve == Curve::NEUTRAL {
+                edits.remove(name);
+            } else {
+                edits.insert(name.to_owned(), json!(curve.points()));
             }
         }
         match &new.crop {
@@ -418,6 +446,27 @@ mod tests {
                 r#"{"left": 0, "top": 0, "right": 1e99, "bottom": 1}"#,
             ] {
                 let text = format!(r#"{{"version": 1, "edits": {{"crop": {bad}}}}}"#);
+                fs::write(sidecar(photo), text).unwrap();
+                assert_eq!(load(photo).unwrap(), Edits::default());
+            }
+        });
+    }
+
+    #[test]
+    fn curves_are_saved_and_nonsense_ignored() {
+        with_photo("curve", |photo| {
+            let mut edits = Edits::default();
+            let points = [[0.0, 0.0], [30.5, 20.1], [100.0, 90.0]];
+            edits.values.curves[0] = Curve::from_points(&points).unwrap();
+            edits.values.curves[3] = Curve::from_points(&points[1..]).unwrap();
+            save(photo, &edits).unwrap();
+            let text = fs::read_to_string(sidecar(photo)).unwrap();
+            let expected = json!({"curve": points, "blue_curve": points[1..]});
+            let saved = serde_json::from_str::<Value>(&text).unwrap();
+            assert_eq!(saved["edits"], expected);
+            assert_eq!(load(photo).unwrap(), edits);
+            for bad in ["7", "[]", "[[0, 0], [1]]", r#"[[0, 0], ["1", 1]]"#] {
+                let text = format!(r#"{{"version": 1, "edits": {{"curve": {bad}}}}}"#);
                 fs::write(sidecar(photo), text).unwrap();
                 assert_eq!(load(photo).unwrap(), Edits::default());
             }

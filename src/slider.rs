@@ -21,7 +21,8 @@ const HEADER_HEIGHT: f32 = 24.0;
 const TRACK_HEIGHT: f32 = 24.0;
 const FIELD_WIDTH: f32 = 64.0;
 const THUMB_RADIUS: f32 = 7.0;
-const FINE: f64 = 0.1;
+/// Speed of drags and steps while holding Shift.
+pub const FINE: f64 = 0.1;
 
 pub struct SettingSlider<'a> {
     value: &'a mut f64,
@@ -381,7 +382,7 @@ impl Widget for SettingSlider<'_> {
 }
 
 /// Consumes arrow key presses and returns the steps to move; Shift is finer.
-fn take_steps(ui: &Ui, keys: &[(Key, f64)]) -> f64 {
+pub fn take_steps(ui: &Ui, keys: &[(Key, f64)]) -> f64 {
     ui.input_mut(|i| {
         keys.iter()
             .map(|&(key, direction)| {

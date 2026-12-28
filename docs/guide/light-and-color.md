@@ -11,6 +11,7 @@ there, work from top to bottom: first the exposure, then the rest.
 | The sky is too bright | Highlights to the left |
 | Faces are in the shade | Shadows to the right |
 | The photo looks flat | Contrast to the right |
+| The contrast needs finer control, or the photo should look faded | [Tone curve](#tone-curve) |
 | Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
 | Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
 | Black looks gray | Blacks to the left |
@@ -45,6 +46,34 @@ Shadows
 
 Whites and Blacks
 :   Change the very ends: the brightest and the darkest areas.
+
+## Tone curve
+
+Changes any range of tones exactly as you want. You find it in the tab "Light".
+
+1.  Expand "Tone curve". The graph has the tones of the photo from left (black) to
+    right (white), and how bright they become from bottom to top.
+2.  Click the graph to add a point, and drag it: up makes these tones brighter, down
+    makes them darker. Hold ++shift++ for fine control.
+3.  Double-click a point to remove it.
+
+The numbers below the graph show the brightness of these tones before and after, from
+0 to 100. You can also drag the points at the two ends. Double-clicking one of them
+moves it back to its corner.
+
+The dots above the graph choose what the curve is for: all colors together, or only
+red, green or blue. The curve for all colors keeps their hue. The others tint the
+photo, for example with blue shadows and yellow highlights.
+
+!!! tip "Three common curves"
+
+    - **More contrast:** pull a point in the dark tones down a bit, and one in the
+      bright tones up. The curve looks like an S.
+    - **Faded look:** drag the left end up, so that black becomes gray.
+    - **Tinted black and white:** set the saturation in the tool "Color" to -100, and
+      bend the curve for red or blue.
+
+The curve is applied after all other tools.
 
 ## White balance
 
@@ -97,5 +126,4 @@ Lightness
 
 ## Not working yet
 
-The tone curve, and picking a gray area for the white balance, are marked with
-"Soon".
+Picking a gray area for the white balance is marked with "Soon".

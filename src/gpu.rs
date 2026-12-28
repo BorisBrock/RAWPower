@@ -20,6 +20,7 @@ use std::{
 };
 
 use crate::{
+    curve::{self, STEPS},
     denoise::Image,
     lens::{IDENTITY, KNOTS, Lens},
     local::{self, Haze, Surroundings},
@@ -36,12 +37,13 @@ const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 44;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
-/// Orientation, visible part, background, frame and haze.
-const PLACE: usize = 24;
+/// Orientation, visible part, background, frame, haze and whether there is a tone
+/// curve.
+const PLACE: usize = 28;
 /// Two matrices, whose rows are filled up to four values, and the table.
 const LENS: usize = 24 + 4 * KNOTS;
-/// All of that and the settings.
-const PARAMS: usize = MAX_SETTINGS + PLACE + LENS;
+/// All of that, the settings and the tone curves.
+const PARAMS: usize = MAX_SETTINGS + PLACE + LENS + 4 * STEPS;
 /// Size of the small copy that is read back for the histogram. Its rows need no
 /// filling up, see `row_bytes`.
 const READBACK: [u32; 2] = [256, 192];
@@ -756,7 +758,13 @@ impl GpuPhoto {
         rest[16..20].copy_from_slice(&[min.x, min.y, size.x, size.y]);
         rest[20..23].copy_from_slice(&self.haze.color);
         rest[23] = self.haze.gain(dehaze);
-        rest[PLACE..].copy_from_slice(&*self.lens_params);
+        let (place, tables) = rest.split_at_mut(PLACE);
+        let (lens, curves) = tables.split_at_mut(LENS);
+        lens.copy_from_slice(&*self.lens_params);
+        if values.curves != curve::UNEDITED {
+            place[24] = 1.0;
+            curves.copy_from_slice(&curve::shader_table(&values.curves));
+        }
         params
     }
 }

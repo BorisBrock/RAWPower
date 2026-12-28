@@ -17,6 +17,7 @@ use rayon::prelude::*;
 use crate::{
     App,
     crop::Crop,
+    curve::Curve,
     denoise::Image,
     encode::Format,
     export::{Existing, Metadata, Options, Sharpening},
@@ -27,7 +28,9 @@ use crate::{
     raw::{self, Photo},
     settings::SettingsDialog,
     theme::{self, Accent, Look, Theme},
-    tools::{CLARITY, DEHAZE, DENOISE, MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED},
+    tools::{
+        CLARITY, DEHAZE, DENOISE, MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
+    },
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -233,7 +236,7 @@ fn each_slider_changes_only_its_own_value() {
         }
         let (center, right) = (center(&h, name), right(&h, name));
         drag(&mut h, center, right, Modifiers::NONE);
-        for (j, value) in h.state().values.into_iter().enumerate() {
+        for (j, value) in h.state().values.settings.into_iter().enumerate() {
             assert_eq!(value > 0.0, i == j, "{name}: {:?}", h.state().values);
         }
     }
@@ -599,6 +602,104 @@ fn planned_tools_change_nothing() {
     h.run_steps(3);
     let (from, to) = (center(&h, "Vertical"), right(&h, "Vertical"));
     drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(h.state().values, UNEDITED);
+}
+
+/// A place in the graph of the tone curve, both from 0 to 100.
+fn in_curve(h: &Harness<'_, App>, color: &str, x: f32, y: f32) -> Pos2 {
+    let graph = h.get_by_label(&format!("Curve: {color}")).rect();
+    graph
+        .shrink(8.0)
+        .lerp_inside(vec2(x / 100.0, 1.0 - y / 100.0))
+}
+
+fn curve_app() -> Harness<'static, App> {
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 1200.0));
+    h.run();
+    h.get_by_label("Tone curve").click();
+    h.run();
+    h
+}
+
+#[test]
+fn tone_curve_is_changed_with_the_mouse() {
+    let mut h = curve_app();
+    let points = |h: &Harness<'_, App>, i: usize| h.state().values.curves[i].points().to_vec();
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5;
+    let at = |h: &Harness<'_, App>, x, y| in_curve(h, "All colors", x, y);
+
+    // A click adds a point, which can be moved in the same drag.
+    let (from, to) = (at(&h, 50.0, 50.0), at(&h, 40.0, 60.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(points(&h, 0).len(), 3);
+    assert!(near(points(&h, 0)[1], [40.0, 60.0]), "{:?}", points(&h, 0));
+    // Ten times slower with Shift.
+    let to = at(&h, 50.0, 60.0);
+    let from = at(&h, 40.0, 60.0);
+    drag(&mut h, from, to, Modifiers::SHIFT);
+    assert!(near(points(&h, 0)[1], [41.0, 60.0]), "{:?}", points(&h, 0));
+    // Never past the next point, or out of the graph.
+    let from = at(&h, 0.0, 0.0);
+    let to = at(&h, 90.0, -20.0);
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(points(&h, 0)[0][1], 0.0);
+    assert!(points(&h, 0)[0][0] <= points(&h, 0)[1][0] - 0.999);
+
+    // Double-clicks remove points, but the ends return to their corners. Quick
+    // clicks on different places do not.
+    h.get_by_label("Reset all of Tone curve").click();
+    h.run_steps(60);
+    assert_eq!(h.state().values, UNEDITED);
+    for x in [30.0, 60.0] {
+        let place = at(&h, x, 50.0);
+        click(&mut h, place);
+    }
+    h.run_steps(60);
+    assert_eq!(points(&h, 0).len(), 4);
+    for (x, left) in [(30.0, 3), (60.0, 2)] {
+        let place = at(&h, x, 50.0);
+        click(&mut h, place);
+        click(&mut h, place);
+        h.run_steps(60);
+        assert_eq!(points(&h, 0).len(), left);
+    }
+    assert_eq!(h.state().values, UNEDITED);
+
+    // Each color has its own.
+    h.get_by_label("Blue").click();
+    h.run();
+    let place = in_curve(&h, "Blue", 50.0, 70.0);
+    click(&mut h, place);
+    h.run();
+    assert_eq!(points(&h, 0), Curve::NEUTRAL.points());
+    assert!(near(points(&h, 3)[1], [50.0, 70.0]));
+    h.get_by_label("Hide the effect of Tone curve").click();
+    h.run();
+    assert_eq!(h.state().shown_values(), UNEDITED);
+    assert_eq!(points(&h, 3).len(), 3);
+}
+
+#[test]
+fn tone_curve_is_changed_with_the_keyboard() {
+    let mut h = curve_app();
+    let place = in_curve(&h, "All colors", 50.0, 50.0);
+    click(&mut h, place);
+    h.run();
+    let start = h.state().values.curves[0].points()[1];
+    h.key_press(Key::ArrowRight);
+    h.key_press(Key::ArrowUp);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+    h.run();
+    let moved = h.state().values.curves[0].points()[1];
+    assert!((moved[0] - start[0] - 1.0).abs() < 1e-6, "{moved:?}");
+    assert!((moved[1] - start[1] - 1.1).abs() < 1e-6, "{moved:?}");
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(h.state().values, UNEDITED);
+    // Nothing is selected any more.
+    h.key_press(Key::Delete);
+    h.run();
     assert_eq!(h.state().values, UNEDITED);
 }
 
@@ -1667,6 +1768,48 @@ fn color_tools_change_colors_but_not_brightness_of_grey() {
     h.run();
     let [r, _, b] = pixel(&mut h, 0.6, 0.6);
     assert!(r > shown_grey() && b < shown_grey(), "warmer: {r} {b}");
+}
+
+#[test]
+#[ignore]
+fn tone_curves_change_the_tones_on_the_screen() {
+    let renderer = renderer();
+    let curve = |points: &[[f64; 2]]| Curve::from_points(points).unwrap();
+    // Shows red, green, blue and grey.
+    let photo = renderer.upload(&test_photo(Orientation::Normal)).unwrap();
+    let parts = |values: &Values| {
+        let picture = renderer.export(&photo, FULL, |at| at, values).unwrap();
+        [(150, 100), (450, 100), (150, 300), (450, 300)]
+            .map(|(x, y): (usize, usize)| picture.pixels[y * picture.width + x])
+    };
+    let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.004);
+    let before = parts(&UNEDITED);
+    let grey = f64::from(before[3][0]) * 100.0;
+
+    // The grey becomes exactly what the graph says.
+    let mut values = UNEDITED;
+    values.curves[0] = curve(&[[0.0, 0.0], [grey, 40.0], [100.0, 100.0]]);
+    assert!(close(parts(&values)[3], [0.4; 3]), "{:?}", parts(&values));
+    // Black and white can be moved, too; pure colors keep their hue.
+    values.curves[0] = curve(&[[0.0, 20.0], [100.0, 20.0]]);
+    assert!(parts(&values).iter().all(|part| close(*part, [0.2; 3])));
+    values.curves[0] = curve(&[[0.0, 100.0], [100.0, 0.0]]);
+    let inverted = before[3].map(|value| 1.0 - value);
+    assert!(close(parts(&values)[3], inverted));
+
+    // Only the blue part of all colors.
+    values = UNEDITED;
+    values.curves[3] = curve(&[[0.0, 50.0], [100.0, 50.0]]);
+    for (after, [r, g, _]) in parts(&values).into_iter().zip(before) {
+        assert!(close(after, [r, g, 0.5]), "{after:?}");
+    }
+
+    // An almost straight line changes almost nothing.
+    values = UNEDITED;
+    values.curves[1] = curve(&[[0.0, 0.0], [100.0, 99.9]]);
+    for (after, before) in parts(&values).into_iter().zip(before) {
+        assert!(close(after, before), "{after:?} {before:?}");
+    }
 }
 
 #[test]
@@ -2981,6 +3124,17 @@ fn screenshot() {
     h.run_steps(30);
     h.render().unwrap().save("target/mixer.png").unwrap();
     h.state_mut().values[MIXER + 5 * 3 + 2] = 0.0;
+    h.state_mut().tools.search = "tone curve".to_owned();
+    let unedited = h.state().values.curves;
+    h.state_mut().values.curves[0] =
+        Curve::from_points(&[[0.0, 6.0], [25.0, 20.0], [70.0, 78.0], [100.0, 100.0]]).unwrap();
+    h.state_mut().values.curves[3] = Curve::from_points(&[[0.0, 12.0], [100.0, 90.0]]).unwrap();
+    h.run_steps(30);
+    let point = in_curve(&h, "All colors", 70.0, 78.0);
+    click(&mut h, point);
+    h.run_steps(30);
+    h.render().unwrap().save("target/curve.png").unwrap();
+    h.state_mut().values.curves = unedited;
     h.state_mut().tools.search = "color".to_owned();
     h.run_steps(30);
     h.render().unwrap().save("target/search.png").unwrap();
