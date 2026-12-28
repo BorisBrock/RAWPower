@@ -26,14 +26,14 @@ use crate::{
     raw::Photo,
     resize::Picture,
     theme,
-    tools::{SETTINGS, Values, shader_values},
+    tools::{SETTINGS, SHARPENING, Values, shader_values},
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
-const MAX_SETTINGS: usize = 40;
+const MAX_SETTINGS: usize = 44;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
 /// Orientation, visible part, background and frame.
 const PLACE: usize = 20;
@@ -254,7 +254,11 @@ impl Renderer {
         let flips = (false, false, false);
         // The camera has usually corrected it.
         let lens = Err("Loading…");
-        self.finish(&texture, flips, size, (curve, true), lens, Ok(()))
+        let photo = self.finish(&texture, flips, size, (curve, true), lens, Ok(()));
+        GpuPhoto {
+            is_preview: true,
+            ..photo
+        }
     }
 
     /// Draws a small copy of the edited photo and sends it back from the GPU.
@@ -488,6 +492,7 @@ impl Renderer {
             flips: [transpose, flip_x, flip_y],
             curve,
             has_curve,
+            is_preview: false,
             lens_params: Arc::new(lens_params(lens.as_ref().ok())),
             lens: lens.map(Arc::new),
             size: if transpose { size.yx() } else { size },
@@ -570,6 +575,7 @@ pub struct GpuPhoto {
     curve: ToneCurve,
     /// The camera has already applied the curve.
     has_curve: bool,
+    is_preview: bool,
     lens: Result<Arc<Lens>, &'static str>,
     lens_params: Arc<[f32; LENS]>,
     size: Vec2,
@@ -672,6 +678,10 @@ impl GpuPhoto {
         let (right, down) = (right - corner, down - corner);
         let mut params = [0.0; PARAMS];
         params[..SETTINGS.len()].copy_from_slice(&shader_values(values));
+        if self.is_preview {
+            // Its pixels are bigger, and the camera has already sharpened them.
+            params[SHARPENING] = 0.0;
+        }
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);

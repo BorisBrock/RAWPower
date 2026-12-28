@@ -1,6 +1,6 @@
-# Noise and vignette
+# Noise, sharpness and vignette
 
-You find both in the tab "Detail".
+You find all of them in the tab "Detail".
 
 ## Remove noise
 
@@ -32,6 +32,22 @@ on your disk, so the photo also opens quickly next time.
 - The network is [Okeinla 1.0](https://github.com/AyedaOk/okeinla), which has its
   own license, the GPL 3.0.
 
+## Sharpen
+
+RAW photos are a little soft, as the camera does not sharpen them like its JPEGs.
+
+1.  Zoom to 100%, as sharpening is hardly visible when the whole photo is shown.
+2.  Drag "Amount" in the tool "Sharpening" to the right, until fine details such as
+    hair or leaves are clear.
+3.  Go back a little if edges get bright seams, or smooth areas look grainy.
+
+**Good to know**
+
+- It cannot rescue photos that are out of focus or shaken.
+- Remove strong noise first, as it would be sharpened, too.
+- When you make a photo smaller, the
+  [sharpening of the export](export.md#size-and-sharpening) is added to this one.
+
 ## Add a vignette
 
 Expand "Vignette" and drag "Corners" to the left to darken the corners, which
@@ -43,4 +59,4 @@ To remove dark corners caused by the lens, use the
 
 ## Not working yet
 
-Clarity, haze removal, sharpening and grain are marked with "Soon".
+Clarity, haze removal and grain are marked with "Soon".

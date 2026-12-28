@@ -1,6 +1,6 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
-    values: array<vec4f, 10>,
+    values: array<vec4f, 11>,
     // Orientation: transpose, flip x, flip y; and 1 if the camera has
     // already applied its curve.
     flips: vec4f,
@@ -43,6 +43,7 @@ const FRINGES_OFF = 14u;
 const DENOISE = 15u;
 // Hue, saturation and lightness for each of the colours below.
 const MIXER = 16u;
+const SHARPENING = 40u;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
@@ -101,13 +102,54 @@ fn source(uv: vec2f) -> vec3f {
     return mix(original, textureSample(denoised, photo_sampler, uv).rgb, value(DENOISE));
 }
 
-// Colour of the photo with a corrected lens.
+// The same limit as in resize.rs.
+const MAX_SHARPENING = 0.15;
+
+// Colour of the photo with a corrected lens, and sharpened.
 fn corrected(uv: vec2f) -> vec3f {
     let size = vec2f(textureDimensions(photo));
     let distance = length((uv - 0.5) * size) / (0.5 * length(size));
     let distortion = lens(distance).x;
     let correction = lens(distance * distortion);
     let place = (uv - 0.5) * distortion;
+    let color = color_at(place, correction);
+    if value(SHARPENING) <= 0.0 {
+        return color;
+    }
+
+    // Not the finest pattern, from one pixel to the next: that is mostly noise and
+    // what is left of the sensor's colour filter, seen as dotted edges. Both
+    // averages are free of it. Zoomed out, they are nearly the same, so only what
+    // is really visible at that size gets sharper.
+    let detail = lightness_around(place, correction, 0.5 / size)
+        - lightness_around(place, correction, 1.5 / size);
+    let own = lightness(color);
+    // Tiny differences are mostly noise, and big ones would get bright seams.
+    let wanted = 1.5 * value(SHARPENING) * detail * smoothstep(0.0, 0.01, abs(detail));
+    let change = clamp(wanted, -MAX_SHARPENING, MAX_SHARPENING);
+    // Changes only the brightness, and black pixels not by much.
+    return color * pow(clamp(1.0 + change / own, 0.5, 2.0), 2.2);
+}
+
+// How bright a colour is to the eye, once it is exposed.
+fn lightness(color: vec3f) -> f32 {
+    return pow(luminance(color) * exp2(value(EXPOSURE)), 1.0 / 2.2);
+}
+
+// The average of four places between the pixels, where the sampler blends four
+// pixels each.
+fn lightness_around(place: vec2f, correction: vec4f, offset: vec2f) -> f32 {
+    let mirrored = vec2f(offset.x, -offset.y);
+    return 0.25 * (
+        lightness(color_at(place + offset, correction))
+        + lightness(color_at(place - offset, correction))
+        + lightness(color_at(place + mirrored, correction))
+        + lightness(color_at(place - mirrored, correction))
+    );
+}
+
+// Linear light at a place relative to the middle, with what `lens` has for it.
+fn color_at(place: vec2f, correction: vec4f) -> vec3f {
     let red = source(0.5 + place * correction.y);
     let green = source(0.5 + place);
     let blue = source(0.5 + place * correction.z);
@@ -117,7 +159,11 @@ fn corrected(uv: vec2f) -> vec3f {
         dot(green, params.to_camera[1]),
         dot(blue, params.to_camera[2]),
     );
-    return max(camera * params.from_camera, vec3f(0.0)) * correction.w;
+    let color = max(camera * params.from_camera, vec3f(0.0)) * correction.w;
+    if params.flips.w > 0.5 {
+        return inverse_tone_curve(color);
+    }
+    return color;
 }
 
 fn luminance(color: vec3f) -> f32 {
@@ -250,9 +296,6 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     var uv = select(position, position.yx, params.flips.x > 0.5);
     uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
     var color = corrected(uv);
-    if params.flips.w > 0.5 {
-        color = inverse_tone_curve(color);
-    }
 
     // White balance; dividing by the luminance keeps grey equally bright.
     let warmth = 0.4 * value(TEMPERATURE);

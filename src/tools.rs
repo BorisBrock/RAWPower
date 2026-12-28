@@ -236,6 +236,7 @@ const FRINGES_OFF: usize = 14;
 pub const DENOISE: usize = 15;
 /// The first of the color mixer, which has three for each of its colors.
 pub const MIXER: usize = 16;
+pub const SHARPENING: usize = 40;
 const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
     let mut settings = [MIXER; MIXER_COLORS.len() * SLIDERS_PER_COLOR];
     let mut i = 0;
@@ -249,7 +250,7 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 40] = [
+pub const SETTINGS: [Setting; 41] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -335,6 +336,7 @@ pub const SETTINGS: [Setting; 40] = [
         7,
     ),
     Setting::lightness("magenta_lightness", "Magenta lightness", "pink flowers", 7),
+    Setting::amount("sharpening", "Amount", ""),
 ];
 
 /// One value per setting; all zero is the unedited photo.
@@ -553,7 +555,7 @@ const TOOLS: [Tool; 16] = [
         Tab::Detail,
         true,
         "sharpness blurry soft",
-        Content::Planned(&[("Amount", false)]),
+        Content::Settings(&[SHARPENING]),
     ),
     Tool::new(
         "Noise reduction",

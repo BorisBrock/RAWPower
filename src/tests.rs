@@ -27,7 +27,7 @@ use crate::{
     raw::{self, Photo},
     settings::SettingsDialog,
     theme::{self, Accent, Look, Theme},
-    tools::{DENOISE, MIXER, SETTINGS, Tab, ToolsPanel, UNEDITED},
+    tools::{DENOISE, MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED},
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -215,8 +215,8 @@ fn each_slider_changes_only_its_own_value() {
         h.set_size(vec2(SIZE.x, 1100.0));
         h.run();
         let tab = match i {
-            5..=8 | MIXER.. => "Color",
-            11 | 15 => "Detail",
+            5..=8 | MIXER..SHARPENING => "Color",
+            11 | 15 | SHARPENING => "Detail",
             _ => "Light",
         };
         h.get_by_label(tab).click();
@@ -225,7 +225,7 @@ fn each_slider_changes_only_its_own_value() {
             h.get_by_label("Vignette").click();
             h.run();
         }
-        if i >= MIXER {
+        if (MIXER..SHARPENING).contains(&i) {
             h.get_by_label("Color mixer").click();
             h.run();
             h.get_by_label(name.split(' ').next().unwrap()).click();
@@ -302,6 +302,7 @@ fn search_understands_problems_and_opens_collapsed_tools() {
         ("yellow", "Yellow hue", "Green hue"),
         ("skin", "Orange lightness", "Red lightness"),
         ("noisy", "Strength", "Exposure"),
+        ("blurry", "Amount", "Strength"),
         // Collapsed by default.
         ("corners", "Corners", "Exposure"),
         ("perspective", "Vertical", "Distortion"),
@@ -1702,7 +1703,7 @@ fn color_mixer_changes_only_its_color() {
     }
 
     // Grey stays, whatever happens to the colors.
-    h.state_mut().values[MIXER..].fill(100.0);
+    h.state_mut().values[MIXER..SHARPENING].fill(100.0);
     h.run();
     assert_eq!(parts(&mut h)[3], before[3]);
 
@@ -1756,6 +1757,80 @@ fn color_mixer_has_no_visible_edges() {
             }
         }
     }
+}
+
+/// A soft edge between two tones of the same color. The left one has a pattern
+/// from pixel to pixel, like at edges in converted RAW photos.
+fn soft_edge() -> Photo {
+    Photo {
+        pixels: (0..600 * 400)
+            .map(|i| {
+                let (x, y) = (i % 600, i / 600);
+                let light = 0.1 + 0.2 * ((x as f32 - 298.0) / 4.0).clamp(0.0, 1.0);
+                let pattern = if x < 200 && (x + y) % 2 == 0 {
+                    1.2
+                } else {
+                    1.0
+                };
+                [1.0, 0.7, 0.5].map(|v| v * light * pattern)
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    }
+}
+
+#[test]
+#[ignore]
+fn sharpening_changes_only_edges() {
+    let mut renderer = None;
+    let _harness = Harness::builder().wgpu().build_eframe(|cc| {
+        renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
+        App::new(&cc.egui_ctx, None, None)
+    });
+    let renderer = renderer.unwrap();
+    let photo = renderer.upload(&soft_edge()).unwrap();
+    let row = |photo: &crate::gpu::GpuPhoto, size: [u32; 2], amount: f64| {
+        let mut values = UNEDITED;
+        values[SHARPENING] = amount;
+        let picture = renderer.export(photo, size, |at| at, &values).unwrap();
+        let start = picture.pixels.len() / 2;
+        picture.pixels[start..start + size[0] as usize].to_vec()
+    };
+    let full = [600, 400];
+    let (before, half, after) = (
+        row(&photo, full, 0.0),
+        row(&photo, full, 50.0),
+        row(&photo, full, 100.0),
+    );
+    let contrast = |row: &[[f32; 3]]| {
+        let edge = row[290..310].iter().map(|pixel| pixel[1]);
+        edge.clone().fold(0.0, f32::max) - edge.fold(1.0, f32::min)
+    };
+    assert!(contrast(&half) > contrast(&before) + 0.01);
+    assert!(contrast(&after) > contrast(&half) + 0.01);
+    assert!(
+        contrast(&after) < contrast(&before) + 0.3,
+        "no bright seams"
+    );
+    for x in (10..190).chain(210..290).chain(310..590) {
+        for (a, b) in after[x].iter().zip(before[x]) {
+            assert!((a - b).abs() < 0.004, "{x}: {a} {b}");
+        }
+    }
+
+    // Zoomed out, hardly anything of it is left.
+    let small = [75, 50];
+    let (before, after) = (row(&photo, small, 0.0), row(&photo, small, 100.0));
+    for (a, b) in after.iter().flatten().zip(before.iter().flatten()) {
+        assert!((a - b).abs() < 0.03, "{a} {b}");
+    }
+
+    // The preview of the camera is sharp already.
+    let image = image::RgbaImage::from_fn(600, 400, |x, _| {
+        image::Rgba([if x < 300 { 90 } else { 150 }, 90, 90, 255])
+    });
+    let preview = renderer.upload_preview(&image, [6000, 4000], DEFAULT_CURVE);
+    assert_eq!(row(&preview, full, 100.0), row(&preview, full, 0.0));
 }
 
 #[test]
