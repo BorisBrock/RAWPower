@@ -3,8 +3,12 @@ struct Params {
     values: array<vec4f, 4>,
     // Orientation: transpose, flip x, flip y.
     flips: vec4f,
-    // Visible part of the photo: position and size, from 0 to 1.
-    window: vec4f,
+    // Place in the upright photo, from 0 to 1, of the viewport's top left corner,
+    // and the ways from there to the top right and bottom left corners.
+    corner_and_right: vec4f,
+    down: vec4f,
+    // Shown outside of the photo.
+    background: vec4f,
 }
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
@@ -54,7 +58,12 @@ fn srgb_curve(color: vec3f) -> vec3f {
 
 @fragment
 fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
-    let position = params.window.xy + in.uv * params.window.zw;
+    let position = params.corner_and_right.xy
+        + in.uv.x * params.corner_and_right.zw
+        + in.uv.y * params.down.xy;
+    // How much of this pixel is inside the photo, for smooth slanted edges.
+    let inside = min(position, 1.0 - position) / max(fwidth(position), vec2f(1e-9)) + 0.5;
+    let coverage = clamp(min(inside.x, inside.y), 0.0, 1.0);
     var uv = select(position, position.yx, params.flips.x > 0.5);
     uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
     var color = textureSample(photo, photo_sampler, uv).rgb;
@@ -86,5 +95,5 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
     color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
 
-    return vec4f(srgb_curve(color), 1.0);
+    return vec4f(mix(params.background.rgb, srgb_curve(color), coverage), 1.0);
 }

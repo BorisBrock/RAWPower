@@ -10,6 +10,7 @@ use rayon::prelude::*;
 
 use crate::{
     raw::Photo,
+    theme,
     tools::{TOOLS, Values, shader_values},
 };
 
@@ -17,8 +18,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Space for tool values in the shader.
 const MAX_TOOLS: usize = 16;
 const _: () = assert!(TOOLS.len() <= MAX_TOOLS);
-/// The tool values, orientation and visible part.
-const PARAMS: usize = MAX_TOOLS + 8;
+/// The tool values, orientation, visible part and background.
+const PARAMS: usize = MAX_TOOLS + 16;
 /// Rows uploaded at once, to keep the temporary buffers small.
 const ROWS_PER_UPLOAD: usize = 512;
 
@@ -266,12 +267,18 @@ impl GpuPhoto {
         self.size
     }
 
-    /// Draws the part `uv` (from 0 to 1) of the photo into `rect`.
-    pub fn paint(&self, rect: Rect, uv: Rect, values: &Values) -> PaintCallback {
+    /// Draws a part of the photo into `rect`. `corners` are the places in the
+    /// photo, from 0 to 1, of its top left, top right and bottom left corner.
+    pub fn paint(&self, rect: Rect, corners: [Vec2; 3], values: &Values) -> PaintCallback {
+        let [corner, right, down] = corners;
+        let (right, down) = (right - corner, down - corner);
         let mut params = [0.0; PARAMS];
         params[..TOOLS.len()].copy_from_slice(&shader_values(values));
         params[MAX_TOOLS..][..3].copy_from_slice(&self.flips.map(f32::from));
-        params[MAX_TOOLS + 4..].copy_from_slice(&[uv.min.x, uv.min.y, uv.width(), uv.height()]);
+        params[MAX_TOOLS + 4..][..6]
+            .copy_from_slice(&[corner.x, corner.y, right.x, right.y, down.x, down.y]);
+        let background = theme::CANVAS.to_array().map(|c| f32::from(c) / 255.0);
+        params[MAX_TOOLS + 12..].copy_from_slice(&background);
         let photo = self.clone();
         Callback::new_paint_callback(rect, PaintPhoto { photo, params })
     }

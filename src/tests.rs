@@ -724,6 +724,153 @@ fn wheel_zooms_and_dragging_pans() {
     assert!(h.state().view.is_fit());
 }
 
+/// The frame on the screen. The crop tool must be active.
+fn frame(h: &Harness<'_, App>) -> Rect {
+    let area = canvas_while_cropping(h);
+    h.state().crop_tool.as_ref().unwrap().frame(area)
+}
+
+fn canvas_while_cropping(h: &Harness<'_, App>) -> Rect {
+    let top = h.get_by_role_and_label(Role::Button, "Compare").rect();
+    // Panels are 310 and 330 wide, and the toolbar has a margin of 8.
+    Rect::from_min_max(
+        pos2(310.0, top.bottom() + 8.0),
+        pos2(SIZE.x - 330.0, SIZE.y),
+    )
+}
+
+#[test]
+#[ignore]
+fn cropping_with_the_mouse() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    h.key_press(Key::R);
+    h.run();
+    let start = frame(&h);
+    // Leave only the green corner.
+    drag(&mut h, start.left_bottom(), start.center(), Modifiers::NONE);
+    let cropped = frame(&h);
+    assert!((cropped.min.x - start.center().x).abs() < 1.5);
+    assert!((cropped.max.y - start.center().y).abs() < 1.5);
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().crop_tool.is_none());
+    let crop = h.state().crop.unwrap();
+    assert!((crop.rect.width() - 0.5).abs() < 0.01, "{crop:?}");
+    for (x, y) in [(0.3, 0.45), (0.7, 0.45), (0.3, 0.55), (0.7, 0.55)] {
+        let [r, g, b] = pixel(&mut h, x, y);
+        assert!(g > 150 && r < 50 && b < 50, "{r} {g} {b}");
+    }
+
+    // Move the frame down to the grey corner, but cancel.
+    h.get_by_role_and_label(Role::Button, "Crop").click();
+    h.run();
+    let before = frame(&h);
+    let (from, down) = (before.center(), vec2(0.0, 900.0));
+    drag(&mut h, from, from + down, Modifiers::NONE);
+    assert!((frame(&h).max.y - start.max.y).abs() < 1.5);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().crop, Some(crop));
+
+    // Reset all also removes the crop.
+    h.get_by_label("Reset all").click();
+    h.run();
+    assert_eq!(h.state().crop, None);
+    assert!(pixel(&mut h, 0.4, 0.4)[0] > 150);
+}
+
+#[test]
+#[ignore]
+fn straightening_with_mouse_line_and_slider() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let angle = |h: &Harness<'_, App>| {
+        let crop = h.state().crop_tool.as_ref().unwrap().crop();
+        crop.map_or(0.0, |crop| crop.angle)
+    };
+    h.key_press(Key::R);
+    h.run();
+    // Draw a line that falls by 10 %.
+    let middle = frame(&h).center();
+    let line = vec2(100.0, 10.0);
+    drag(&mut h, middle - line, middle + line, Modifiers::COMMAND);
+    assert!((angle(&h) + 5.71).abs() < 0.1, "{}", angle(&h));
+
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!(angle(&h), 0.0);
+    // Turn clockwise outside of the frame, by 10 degrees.
+    let frame = frame(&h);
+    let radius = vec2(0.0, -frame.height() / 2.0 - 60.0);
+    let turned = eframe::egui::emath::Rot2::from_angle(10_f32.to_radians()) * radius;
+    drag(&mut h, middle + radius, middle + turned, Modifiers::NONE);
+    assert!((angle(&h) - 10.0).abs() < 0.2, "{}", angle(&h));
+
+    let to = right(&h, "Straighten");
+    click(&mut h, to);
+    h.run_steps(5);
+    assert!(angle(&h) > 15.0);
+    // Typing a number: Enter must not finish cropping, nor Esc cancel it.
+    let field = field(&h, "Straighten");
+    click(&mut h, field);
+    h.event(Event::Text("3".to_owned()));
+    h.step();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(angle(&h), 3.0);
+    click(&mut h, field);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().crop_tool.is_some());
+
+    // No background may show in the corners of the finished crop.
+    h.get_by_label("Done").click();
+    h.run();
+    let image = h.render().unwrap();
+    let area = canvas(&h).shrink(16.0);
+    let size = h.state().crop.unwrap().size(vec2(600.0, 400.0));
+    let shown = size * (area.width() / size.x).min(area.height() / size.y);
+    let photo = Rect::from_center_size(area.center(), shown).shrink(3.0);
+    for corner in [photo.left_top(), photo.right_top(), photo.left_bottom()] {
+        let color = image.get_pixel(corner.x as u32, corner.y as u32).0;
+        assert!(color[..3].iter().any(|c| *c > 100), "{color:?}");
+    }
+}
+
+#[test]
+#[ignore]
+fn crop_is_kept_when_switching_photos_and_restarting() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let folder = Folder::new("crop-switch");
+    for name in ["a.ARW", "b.ARW"] {
+        fs::write(folder.0.join(name), fake_raw([40, 40, 200], 1)).unwrap();
+    }
+    let path = h.state().current.clone().unwrap();
+    let loader = h.state_mut().loader.as_mut().unwrap();
+    let photo = loader.get(&path).unwrap().clone();
+    loader.insert(folder.0.join("a.ARW"), photo);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.clone());
+    let a = folder.0.join("a.ARW");
+    wait_until(&mut h, |app| app.current.as_ref() == Some(&a));
+    h.key_press(Key::R);
+    h.run_steps(5);
+    h.get_by_label("1:1").click();
+    h.run_steps(5);
+    // Switching photos finishes the crop.
+    h.get_by_label("b.ARW").click();
+    h.run_steps(5);
+    assert!(h.state().crop_tool.is_none());
+    assert_eq!(h.state().crop, None);
+    drop(h);
+
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.clone());
+    wait_until(&mut h, |app| app.current.as_ref() == Some(&a));
+    let size = h.state().crop.unwrap().size(vec2(600.0, 400.0));
+    assert!((size - vec2(400.0, 400.0)).length() < 0.1);
+}
+
 /// `RAW_FILE=photo.arw cargo test real_raw -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -880,4 +1027,17 @@ fn screenshot() {
     h.state_mut().values = [0.4, 0.0, 25.0, -30.0, 40.0, 0.0, 0.0, 20.0, 0.0];
     h.run_steps(30);
     h.render().unwrap().save("target/app.png").unwrap();
+    h.key_press(Key::R);
+    h.run_steps(5);
+    let start = frame(&h);
+    drag(
+        &mut h,
+        start.right_top(),
+        start.right_top() + vec2(-90.0, 60.0),
+        Modifiers::NONE,
+    );
+    let from = start.center_top() - vec2(0.0, 40.0);
+    drag(&mut h, from, from + vec2(20.0, 0.0), Modifiers::NONE);
+    h.run_steps(30);
+    h.render().unwrap().save("target/crop.png").unwrap();
 }

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod crop;
 mod gpu;
 mod library;
 mod loader;
@@ -22,6 +23,7 @@ use std::{
     time::Duration,
 };
 
+use crop::{Action, Crop, CropTool};
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, FontId, Frame, Key, KeyboardShortcut,
     Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner, TextEdit, TopBottomPanel,
@@ -31,8 +33,8 @@ use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCrea
 use gpu::{GpuPhoto, Renderer};
 use library::Library;
 use loader::Loader;
-use sidecar::Saver;
-use tools::{TOOLS, ToolsPanel, Values};
+use sidecar::{Edits, Saver};
+use tools::{ToolsPanel, Values};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
@@ -45,6 +47,8 @@ const ZOOM_IN: [KeyboardShortcut; 2] = [
 ];
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
 const COMPARE: Key = Key::B;
+const CROP: Key = Key::R;
+const SWAP: Key = Key::X;
 /// Edits are saved when nothing has changed for this many seconds.
 const SAVE_DELAY: f64 = 0.5;
 
@@ -60,11 +64,16 @@ struct App {
     current: Option<PathBuf>,
     /// Edits of the current photo.
     values: Values,
+    crop: Option<Crop>,
+    /// Set while cropping. Changes go to `crop` when done.
+    crop_tool: Option<CropTool>,
+    /// Whether a text field had the focus on the previous frame.
+    was_typing: bool,
     /// Edits of all photos shown so far, as last passed to `saver`.
-    edits: HashMap<PathBuf, Values>,
+    edits: HashMap<PathBuf, Edits>,
     saver: Saver,
-    /// The values on the previous frame, and when they last changed.
-    last_values: Values,
+    /// The edits on the previous frame, and when they last changed.
+    last_edits: Edits,
     last_change: f64,
     /// Why edits could not be loaded or saved.
     warning: Option<String>,
@@ -90,7 +99,10 @@ impl App {
             values: Values::default(),
             edits: HashMap::new(),
             saver: Saver::new(ctx),
-            last_values: Values::default(),
+            last_edits: Edits::default(),
+            crop: None,
+            crop_tool: None,
+            was_typing: false,
             last_change: 0.0,
             warning: None,
             dialog: None,
@@ -164,7 +176,13 @@ impl App {
             .default_width(330.0)
             .width_range(270.0..=max_width.max(270.0))
             .frame(panel)
-            .show(ctx, |ui| self.tools.ui(ui, &mut self.values));
+            .show(ctx, |ui| match &mut self.crop_tool {
+                Some(tool) => {
+                    let action = tool.ui(ui);
+                    self.finish_crop(action);
+                }
+                None => self.tools.ui(ui, &mut self.values),
+            });
         CentralPanel::default()
             .frame(Frame::new().fill(theme::CANVAS))
             .show(ctx, |ui| {
@@ -182,6 +200,7 @@ impl App {
                 }
             });
         self.autosave(ctx);
+        self.was_typing = is_typing(ctx);
         open && can_open
     }
 
@@ -202,12 +221,26 @@ impl App {
         }
 
         let focused = ctx.memory(|m| m.focused());
-        let typing = focused.is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
-        if !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, COMPARE)) {
+        // Esc has already removed the focus from a text field at this point.
+        let typing = is_typing(ctx) || self.was_typing;
+        let key = |key| !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if key(COMPARE) {
             self.compare = !self.compare;
         }
-        // A focused slider uses the arrow keys itself.
-        if focused.is_none() {
+        if key(CROP) {
+            self.toggle_crop();
+        }
+        if let Some(tool) = &mut self.crop_tool {
+            if key(SWAP) {
+                tool.swap();
+            }
+            if key(Key::Enter) {
+                self.finish_crop(Some(Action::Done));
+            } else if key(Key::Escape) {
+                self.finish_crop(Some(Action::Cancel));
+            }
+        } else if focused.is_none() {
+            // A focused slider uses the arrow keys itself.
             for (key, photos, rows) in [
                 (Key::ArrowLeft, -1, 0),
                 (Key::ArrowRight, 1, 0),
@@ -220,6 +253,39 @@ impl App {
             }
         }
         pressed(&OPEN)
+    }
+
+    /// Size of the current photo, once it is loaded.
+    fn photo_size(&mut self) -> Option<egui::Vec2> {
+        let photo = self.loader.as_mut()?.get(self.current.as_ref()?)?;
+        photo.as_ref().ok().map(GpuPhoto::size)
+    }
+
+    fn toggle_crop(&mut self) {
+        if self.crop_tool.is_some() {
+            self.finish_crop(Some(Action::Done));
+        } else if let Some(size) = self.photo_size() {
+            self.crop_tool = Some(CropTool::new(size, self.crop));
+        }
+    }
+
+    fn finish_crop(&mut self, action: Option<Action>) {
+        if action.is_none() {
+            return;
+        }
+        if let Some(tool) = self.crop_tool.take()
+            && action == Some(Action::Done)
+        {
+            self.crop = tool.crop();
+        }
+        self.view.fit();
+    }
+
+    fn current_edits(&self) -> Edits {
+        Edits {
+            values: self.values,
+            crop: self.crop,
+        }
     }
 
     /// Switches to the photo selected in the library.
@@ -235,21 +301,26 @@ impl App {
         };
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
 
+        self.finish_crop(Some(Action::Done));
         self.save();
         self.warning = None;
-        self.values = Values::default();
+        let mut edits = Edits::default();
         if let Some(path) = &selected {
-            if let Some(values) = self.edits.get(path) {
-                self.values = *values;
+            if let Some(known) = self.edits.get(path) {
+                edits = *known;
             } else {
                 match sidecar::load(path) {
-                    Ok(values) => self.values = values,
+                    Ok(saved) => edits = saved,
                     Err(error) => self.warning = Some(error),
                 }
-                self.edits.insert(path.clone(), self.values);
+                self.edits.insert(path.clone(), edits);
             }
         }
-        self.last_values = self.values;
+        Edits {
+            values: self.values,
+            crop: self.crop,
+        } = edits;
+        self.last_edits = edits;
         self.current = selected;
         self.view.fit();
         self.compare = false;
@@ -257,11 +328,12 @@ impl App {
 
     /// Saves the edits of the current photo, if there are new ones.
     fn save(&mut self) {
+        let edits = self.current_edits();
         if let Some(path) = &self.current
-            && self.edits.get(path) != Some(&self.values)
+            && self.edits.get(path) != Some(&edits)
         {
-            self.edits.insert(path.clone(), self.values);
-            self.saver.save(path.clone(), self.values);
+            self.edits.insert(path.clone(), edits);
+            self.saver.save(path.clone(), edits);
         }
     }
 
@@ -275,14 +347,15 @@ impl App {
             }
         }
         let now = ctx.input(|i| i.time);
-        if self.values != self.last_values {
-            self.last_values = self.values;
+        let edits = self.current_edits();
+        if edits != self.last_edits {
+            self.last_edits = edits;
             self.last_change = now;
         }
         let unsaved = self
             .current
             .as_ref()
-            .is_some_and(|path| self.edits.get(path) != Some(&self.values));
+            .is_some_and(|path| self.edits.get(path) != Some(&edits));
         if unsaved {
             let remaining = self.last_change + SAVE_DELAY - now;
             if remaining <= 0.0 {
@@ -298,7 +371,8 @@ impl App {
         let (fit, actual) = (shortcut(&FIT), shortcut(&ACTUAL_SIZE));
         let (zoom_in, zoom_out) = (shortcut(&ZOOM_IN[0]), shortcut(&ZOOM_OUT));
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(self.current.is_some(), |ui| {
+            let cropping = self.crop_tool.is_some();
+            ui.add_enabled_ui(self.current.is_some() && !cropping, |ui| {
                 let button = Button::new("Fit").selected(self.view.is_fit());
                 if ui.add(button).on_hover_text(fit).clicked() {
                     self.view.fit();
@@ -317,23 +391,38 @@ impl App {
                 if ui.button("+").on_hover_text(zoom_in).clicked() {
                     self.view.zoom_in();
                 }
-
+            });
+            let loaded = self.photo_size().is_some();
+            ui.add_enabled_ui(self.current.is_some(), |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let edited = self.values != Values::default();
+                    let edited = !cropping && self.current_edits() != Edits::default();
                     if ui
                         .add_enabled(edited, Button::new("Reset all"))
                         .on_hover_text("Remove all edits of this photo")
                         .clicked()
                     {
-                        self.values = [0.0; TOOLS.len()];
+                        self.values = Values::default();
+                        self.crop = None;
+                        self.view.fit();
                     }
                     let compare = Button::new("Compare").selected(self.compare);
                     if ui
                         .add(compare)
-                        .on_hover_text(format!("Show the original ({})", COMPARE.name()))
+                        .on_hover_text(format!(
+                            "Show the photo without tone and color edits ({})",
+                            COMPARE.name()
+                        ))
                         .clicked()
                     {
                         self.compare = !self.compare;
+                    }
+                    let crop = Button::new("Crop").selected(cropping);
+                    if ui
+                        .add_enabled(loaded, crop)
+                        .on_hover_text(format!("Crop and straighten ({})", CROP.name()))
+                        .clicked()
+                    {
+                        self.toggle_crop();
                     }
                 });
             });
@@ -351,19 +440,37 @@ impl App {
             show_message(ui, area, message, theme::TEXT_DIM, false);
             return;
         };
+        let mut action = None;
         match self.loader.as_mut().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {
                 let photo: &GpuPhoto = photo;
-                let rect = self.view.update(ui, &response, area, photo.size());
-                let (visible, uv) = viewer::visible_part(rect, area);
-                if visible.is_positive() {
-                    let original = Values::default();
-                    let values = if self.compare {
-                        &original
-                    } else {
-                        &self.values
+                let original = Values::default();
+                let values = if self.compare {
+                    &original
+                } else {
+                    &self.values
+                };
+                if let Some(tool) = &mut self.crop_tool {
+                    action = tool.interact(ui, &response, area);
+                    let corners = [area.left_top(), area.right_top(), area.left_bottom()]
+                        .map(|corner| tool.to_photo(corner, area));
+                    ui.painter().add(photo.paint(area, corners, values));
+                    tool.paint(ui, area);
+                } else {
+                    let whole = Crop {
+                        rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        angle: 0.0,
+                        aspect: None,
                     };
-                    ui.painter().add(photo.paint(visible, uv, values));
+                    let crop = self.crop.unwrap_or(whole);
+                    let size = crop.size(photo.size());
+                    let rect = self.view.update(ui, &response, area, size);
+                    let (visible, uv) = viewer::visible_part(rect, area);
+                    if visible.is_positive() {
+                        let corners = [uv.left_top(), uv.right_top(), uv.left_bottom()]
+                            .map(|corner| crop.to_photo(corner.to_vec2(), photo.size()));
+                        ui.painter().add(photo.paint(visible, corners, values));
+                    }
                 }
                 if self.compare {
                     let badge = area.with_max_y(area.top() + 56.0);
@@ -388,6 +495,7 @@ impl App {
                 spinner.paint_at(ui, Rect::from_center_size(center, vec2(24.0, 24.0)));
             }
         }
+        self.finish_crop(action);
     }
 }
 
@@ -401,6 +509,11 @@ fn show_message(ui: &Ui, area: Rect, message: &str, color: Color32, card: bool) 
         painter.rect_filled(rect.expand2(vec2(12.0, 6.0)), 8.0, theme::PANEL);
     }
     painter.galley(rect.min, galley, color);
+}
+
+fn is_typing(ctx: &egui::Context) -> bool {
+    let focused = ctx.memory(|m| m.focused());
+    focused.is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
 }
 
 fn file_name(path: &Path) -> String {
@@ -419,6 +532,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Dropping `saver` afterwards waits until everything is written.
+        self.finish_crop(Some(Action::Done));
         self.save();
     }
 }

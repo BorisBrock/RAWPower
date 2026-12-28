@@ -5,7 +5,7 @@ A fast, GPU-accelerated RAW photo editor, written in Rust with
 
 ![Raw Power with a folder of photos, the main view and the editing tools](docs/screenshot.png)
 
-The project is at an early stage: there is no export and no crop tool yet.
+The project is at an early stage: there is no export yet.
 
 ## Features
 
@@ -15,6 +15,8 @@ The project is at an early stage: there is no export and no crop tool yet.
 - **Tools:** exposure, brightness, contrast, highlights, shadows, temperature,
   tint, vibrance and saturation, sorted into tabs and searchable. All edits are
   applied on the GPU.
+- **Crop:** a frame with free or fixed aspect ratios, and straightening by
+  slider, by turning the photo, or by drawing a line along the horizon.
 - **Non-destructive:** edits are saved automatically in a small JSON file next to
   each photo (`photo.ARW.rawpower.json`). The photo itself is never changed.
 
@@ -40,6 +42,11 @@ So far, the app has only been tested on Linux.
 | Switch between fit and 100% | Double-click |
 | Fit / 100% | Ctrl+0 / Ctrl+1 |
 | Compare with the original | B |
+| Crop | R, then Enter to finish or Esc to cancel |
+| Rotate while cropping | Drag outside of the frame |
+| Level the horizon while cropping | Ctrl and drag along it |
+| Keep the shape / resize from the middle | Shift / Alt while dragging the frame |
+| Swap landscape and portrait while cropping | X |
 | Search the tools | Ctrl+F |
 | Fine slider control | Shift while dragging |
 | Reset a slider | Double-click it |

@@ -10,10 +10,20 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use eframe::egui::Context;
+use eframe::egui::{Context, Rect, pos2};
 use serde_json::{Map, Value, json};
 
-use crate::tools::{TOOLS, Values};
+use crate::{
+    crop::{ASPECTS, Crop, MAX_ANGLE},
+    tools::{TOOLS, Values},
+};
+
+/// Everything the user changed on a photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edits {
+    pub values: Values,
+    pub crop: Option<Crop>,
+}
 
 /// Increase when saved values change their meaning, and convert old ones.
 const VERSION: u64 = 1;
@@ -49,23 +59,56 @@ fn read(file: &Path) -> io::Result<Existing> {
 
 const NEWER: &str = "The edits were made with a newer version of Raw Power";
 
-pub fn load(photo: &Path) -> Result<Values, String> {
+pub fn load(photo: &Path) -> Result<Edits, String> {
     let content = match read(&sidecar(photo)) {
         Ok(Existing::Valid(content)) => content,
-        Ok(Existing::Missing) => return Ok(Values::default()),
+        Ok(Existing::Missing) => return Ok(Edits::default()),
         Ok(Existing::Broken) => return Err("The file with the saved edits is damaged".to_owned()),
         Ok(Existing::Newer) => return Err(NEWER.to_owned()),
         Err(error) => return Err(format!("Could not load the edits: {error}")),
     };
     let edits = content.get("edits");
-    Ok(std::array::from_fn(|i| {
-        edits
-            .and_then(|edits| edits.get(TOOLS[i].key())?.as_f64())
-            .map_or(0.0, |value| TOOLS[i].clamp(value))
-    }))
+    Ok(Edits {
+        values: std::array::from_fn(|i| {
+            edits
+                .and_then(|edits| edits.get(TOOLS[i].key())?.as_f64())
+                .map_or(0.0, |value| TOOLS[i].clamp(value))
+        }),
+        crop: edits.and_then(|edits| parse_crop(edits.get("crop")?)),
+    })
 }
 
-fn save(photo: &Path, values: &Values) -> Result<(), String> {
+/// Returns `None` if it makes no sense.
+fn parse_crop(value: &Value) -> Option<Crop> {
+    let number = |name: &str| value.get(name)?.as_f64();
+    let (left, top) = (number("left")? as f32, number("top")? as f32);
+    let (right, bottom) = (number("right")? as f32, number("bottom")? as f32);
+    // Rotated photos reach beyond their unrotated frame, panoramas even far.
+    let valid = |min: f32, max: f32| min >= -10.0 && max <= 10.0 && max - min > 1e-3;
+    let aspect = value.get("aspect").and_then(Value::as_str);
+    (valid(left, right) && valid(top, bottom)).then(|| Crop {
+        rect: Rect::from_min_max(pos2(left, top), pos2(right, bottom)),
+        angle: number("angle").unwrap_or(0.0).clamp(-MAX_ANGLE, MAX_ANGLE),
+        aspect: aspect.and_then(|name| ASPECTS.iter().position(|aspect| aspect.0 == name)),
+    })
+}
+
+fn crop_to_json(crop: &Crop) -> Value {
+    let round = |value: f32| (f64::from(value) * 1e5).round() / 1e5;
+    let mut json = json!({
+        "left": round(crop.rect.left()),
+        "top": round(crop.rect.top()),
+        "right": round(crop.rect.right()),
+        "bottom": round(crop.rect.bottom()),
+        "angle": crop.angle,
+    });
+    if let Some(index) = crop.aspect {
+        json["aspect"] = ASPECTS[index].0.into();
+    }
+    json
+}
+
+fn save(photo: &Path, new: &Edits) -> Result<(), String> {
     let file = sidecar(photo);
     let failed = |error: io::Error| format!("Could not save the edits: {error}");
 
@@ -86,13 +129,17 @@ fn save(photo: &Path, values: &Values) -> Result<(), String> {
         Some(Value::Object(edits)) => edits,
         _ => Map::new(),
     };
-    for (tool, value) in TOOLS.iter().zip(values) {
+    for (tool, value) in TOOLS.iter().zip(&new.values) {
         if *value == 0.0 {
             edits.remove(&tool.key());
         } else {
             edits.insert(tool.key(), json!(value));
         }
     }
+    match &new.crop {
+        Some(crop) => edits.insert("crop".to_owned(), crop_to_json(crop)),
+        None => edits.remove("crop"),
+    };
     content.remove("version");
     if edits.is_empty() && content.is_empty() {
         return match fs::remove_file(&file) {
@@ -125,19 +172,19 @@ type SaveResult = (PathBuf, Result<(), String>);
 
 /// Saves on a background thread, in order. Dropping it waits for the rest.
 pub struct Saver {
-    jobs: Option<mpsc::Sender<(PathBuf, Values)>>,
+    jobs: Option<mpsc::Sender<(PathBuf, Edits)>>,
     results: mpsc::Receiver<SaveResult>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Saver {
     pub fn new(ctx: &Context) -> Self {
-        let (jobs, receiver) = mpsc::channel::<(PathBuf, Values)>();
+        let (jobs, receiver) = mpsc::channel::<(PathBuf, Edits)>();
         let (sender, results) = mpsc::channel();
         let ctx = ctx.clone();
         let thread = thread::spawn(move || {
-            for (photo, values) in receiver {
-                let result = save(&photo, &values);
+            for (photo, edits) in receiver {
+                let result = save(&photo, &edits);
                 // Nobody listens any more while the app is closing.
                 let _ = sender.send((photo, result));
                 ctx.request_repaint();
@@ -150,10 +197,10 @@ impl Saver {
         }
     }
 
-    pub fn save(&self, photo: PathBuf, values: Values) {
+    pub fn save(&self, photo: PathBuf, edits: Edits) {
         if let Some(jobs) = &self.jobs {
             // Cannot fail: the thread runs until `jobs` is dropped.
-            let _ = jobs.send((photo, values));
+            let _ = jobs.send((photo, edits));
         }
     }
 
@@ -184,11 +231,11 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    fn values(exposure: f64, contrast: f64) -> Values {
+    fn values(exposure: f64, contrast: f64) -> Edits {
         let mut values = Values::default();
         values[0] = exposure;
         values[2] = contrast;
-        values
+        Edits { values, crop: None }
     }
 
     #[test]
@@ -199,9 +246,35 @@ mod tests {
             let expected = json!({"version": 1, "edits": {"exposure": 0.4, "contrast": -25.0}});
             assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
             assert_eq!(load(photo).unwrap(), values(0.4, -25.0));
-            save(photo, &Values::default()).unwrap();
+            save(photo, &Edits::default()).unwrap();
             assert_eq!(fs::read_dir(photo.parent().unwrap()).unwrap().count(), 0);
-            assert_eq!(load(photo).unwrap(), Values::default());
+            assert_eq!(load(photo).unwrap(), Edits::default());
+        });
+    }
+
+    #[test]
+    fn crop_is_saved_and_nonsense_ignored() {
+        with_photo("crop", |photo| {
+            let crop = Crop {
+                rect: Rect::from_min_max(pos2(0.1, 0.2), pos2(0.75, 0.9)),
+                angle: -2.35,
+                aspect: Some(4),
+            };
+            let edits = Edits {
+                crop: Some(crop),
+                ..Default::default()
+            };
+            save(photo, &edits).unwrap();
+            assert_eq!(load(photo).unwrap(), edits);
+            for bad in [
+                r#"[1]"#,
+                r#"{"left": 0.5, "top": 0, "right": 0.5, "bottom": 1}"#,
+                r#"{"left": 0, "top": 0, "right": 1e99, "bottom": 1}"#,
+            ] {
+                let text = format!(r#"{{"version": 1, "edits": {{"crop": {bad}}}}}"#);
+                fs::write(sidecar(photo), text).unwrap();
+                assert_eq!(load(photo).unwrap(), Edits::default());
+            }
         });
     }
 
@@ -209,12 +282,12 @@ mod tests {
     fn unknown_entries_survive_and_bad_values_are_limited() {
         with_photo("unknown", |photo| {
             let text = r#"{"version": 1, "note": "x",
-                "edits": {"exposure": 99, "contrast": "?", "crop": [1, 2]}}"#;
+                "edits": {"exposure": 99, "contrast": "?", "mask": [1, 2]}}"#;
             fs::write(sidecar(photo), text).unwrap();
             assert_eq!(load(photo).unwrap(), values(5.0, 0.0));
-            save(photo, &Values::default()).unwrap();
+            save(photo, &Edits::default()).unwrap();
             let text = fs::read_to_string(sidecar(photo)).unwrap();
-            let expected = json!({"version": 1, "note": "x", "edits": {"crop": [1, 2]}});
+            let expected = json!({"version": 1, "note": "x", "edits": {"mask": [1, 2]}});
             assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
         });
     }
