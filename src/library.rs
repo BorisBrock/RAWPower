@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 
 use crate::{
-    file_name, jpeg,
+    COPY, PASTE, file_name, jpeg,
     sidecar::{self, MAX_STARS, Mark},
     theme,
     thumbnails::{Thumbnail, Thumbnails},
@@ -72,6 +72,14 @@ impl Filter {
 enum Clicked {
     Select,
     Mark(Mark),
+    Edits(EditsRequest),
+}
+
+/// What to do with the edits of the selected photo.
+#[derive(Clone, Copy, PartialEq)]
+pub enum EditsRequest {
+    Copy,
+    Paste,
 }
 
 pub struct Library {
@@ -91,6 +99,10 @@ pub struct Library {
     changed: HashMap<PathBuf, Mark>,
     /// Set when the user wants to move the rejected photos to the trash.
     trash_requested: bool,
+    /// Set when the user chose this in the menu of a photo.
+    edits_request: Option<EditsRequest>,
+    /// Whether there are copied edits.
+    pub can_paste: bool,
     /// Changed ratings that were not passed on for saving yet.
     unsaved: Vec<(PathBuf, Mark)>,
     cells: Vec<Cell>,
@@ -119,6 +131,8 @@ impl Library {
             undo: Vec::new(),
             changed: HashMap::new(),
             trash_requested: false,
+            edits_request: None,
+            can_paste: false,
             unsaved: Vec::new(),
             cells: Vec::new(),
             kept: Vec::new(),
@@ -130,10 +144,6 @@ impl Library {
             scroll_to_selected: false,
             columns: 1,
         }
-    }
-
-    pub fn folder(&self) -> Option<&Path> {
-        self.folder.as_deref()
     }
 
     pub fn selected_path(&self) -> Option<&Path> {
@@ -352,6 +362,11 @@ impl Library {
         std::mem::take(&mut self.trash_requested)
     }
 
+    /// What the user just chose to do with the edits of the selected photo.
+    pub fn take_edits_request(&mut self) -> Option<EditsRequest> {
+        self.edits_request.take()
+    }
+
     /// All rejected photos, including hidden ones.
     pub fn rejected_paths(&self) -> Vec<PathBuf> {
         let photos = self.photos.iter().zip(&self.marks);
@@ -564,8 +579,10 @@ impl Library {
                 }
                 if let Some((index, action)) = clicked {
                     self.selected = Some(index);
-                    if let Clicked::Mark(mark) = action {
-                        self.mark(index, mark);
+                    match action {
+                        Clicked::Select => {}
+                        Clicked::Mark(mark) => self.mark(index, mark),
+                        Clicked::Edits(request) => self.edits_request = Some(request),
                     }
                     // So that the arrow keys move through the photos.
                     ui.memory_mut(|m| {
@@ -697,6 +714,16 @@ impl Library {
             if ui.add(Button::new(text).shortcut_text("X")).clicked() {
                 let rejected = !mark.rejected;
                 action = Some(Clicked::Mark(Mark { rejected, ..mark }));
+            }
+            ui.separator();
+            for (text, shortcut, request, enabled) in [
+                ("Copy edits", COPY, EditsRequest::Copy, true),
+                ("Paste edits", PASTE, EditsRequest::Paste, self.can_paste),
+            ] {
+                let button = Button::new(text).shortcut_text(ui.ctx().format_shortcut(&shortcut));
+                if ui.add_enabled(enabled, button).clicked() {
+                    action = Some(Clicked::Edits(request));
+                }
             }
         });
         action

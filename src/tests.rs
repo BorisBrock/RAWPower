@@ -339,6 +339,40 @@ fn layout_of_the_tools_is_kept() {
 }
 
 #[test]
+fn last_folder_is_kept() {
+    let folder = Folder::new("last-folder");
+    let file = folder.0.join("new/last-folder.txt");
+    let photos = folder.0.join("Fotos März");
+    fs::create_dir(&photos).unwrap();
+    fs::write(photos.join("a.ARW"), "").unwrap();
+    let start = || {
+        let mut h = app(0.0);
+        h.state_mut().load_last_folder(file.clone());
+        h
+    };
+    let open = |path: PathBuf| {
+        let mut h = start();
+        let ctx = h.ctx.clone();
+        h.state_mut().open(&ctx, path);
+        assert_eq!(h.state().warning, None);
+    };
+
+    assert_eq!(start().state().start_folder(), None);
+    open(photos.clone());
+    assert_eq!(start().state().start_folder(), Some(&*photos));
+    open(folder.0.clone());
+    assert_eq!(start().state().start_folder(), Some(&*folder.0));
+    // The folder of a photo counts, too.
+    open(photos.join("a.ARW"));
+    assert_eq!(start().state().start_folder(), Some(&*photos));
+    // Folders that do not exist are not remembered, nor used.
+    open(folder.0.join("missing"));
+    assert_eq!(start().state().start_folder(), Some(&*photos));
+    fs::remove_dir_all(&photos).unwrap();
+    assert_eq!(start().state().start_folder(), None);
+}
+
+#[test]
 fn resetting_a_tool_leaves_the_others() {
     let mut h = app(1.0);
     h.state_mut().values[9] = 20.0;
@@ -877,6 +911,109 @@ fn digits_typed_into_a_field_do_not_rate() {
     eframe::App::on_exit(h.state_mut(), None);
     drop(h);
     assert_eq!(crate::sidecar::load_mark(&folder.0.join("a.ARW")).stars, 0);
+}
+
+#[test]
+fn edits_are_copied_to_other_photos() {
+    let folder = rating_folder("copy");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    let send = |h: &mut Harness<'_, App>, event: Event| {
+        h.event(event);
+        h.run_steps(3);
+    };
+    let paste = || Event::Paste("anything".to_owned());
+    let crop = Some(Crop {
+        angle: 3.0,
+        ..Crop::WHOLE
+    });
+
+    // Nothing was copied yet.
+    h.state_mut().values[2] = 10.0;
+    h.run_steps(3);
+    send(&mut h, paste());
+    assert_eq!(h.state().values[2], 10.0);
+
+    // The slider used last must not keep the arrow keys.
+    let slider = right(&h, "Exposure");
+    click(&mut h, slider);
+    h.state_mut().crop = crop;
+    h.run_steps(3);
+    let copied = h.state().values;
+    assert!(copied[0] > 2.0);
+    send(&mut h, Event::Copy);
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(current(&h), "b.ARW");
+    h.state_mut().values[3] = 20.0;
+    h.run_steps(3);
+
+    // All values are replaced, but not the crop.
+    send(&mut h, paste());
+    assert_eq!(h.state().values, copied);
+    assert_eq!(h.state().crop, None);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().values[3], 20.0);
+    assert_eq!(h.state().values[0], 0.0);
+
+    // The toolbar.
+    h.get_by_label("Copy edits").click();
+    h.run_steps(3);
+    press(&mut h, Key::ArrowLeft);
+    h.get_by_label("Paste edits").click();
+    h.run_steps(3);
+    assert_eq!(h.state().values[3], 20.0);
+    assert_eq!(h.state().values[0], 0.0);
+    assert_eq!(h.state().crop, crop);
+
+    // The menu of a photo that was not open before.
+    h.get_by_label("d.ARW").click_secondary();
+    h.run_steps(3);
+    let entries = h.get_all_by_label_contains("Paste edits");
+    let left = |rect: Rect| rect.left();
+    let entry = entries
+        .map(|entry| entry.rect())
+        .min_by(|a, b| left(*a).total_cmp(&left(*b)))
+        .unwrap();
+    click(&mut h, entry.center());
+    h.run_steps(3);
+    assert_eq!(current(&h), "d.ARW");
+    assert_eq!(h.state().values[3], 20.0);
+
+    // A text field keeps the clipboard for itself.
+    let field = field(&h, "Exposure");
+    click(&mut h, field);
+    h.run_steps(3);
+    send(&mut h, Event::Paste("1.5".to_owned()));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().values[0], 1.5);
+    assert_eq!(h.state().values[3], 20.0);
+
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+    let saved = |name: &str| crate::sidecar::load(&folder.0.join(name)).unwrap();
+    assert_eq!(saved("a.ARW").values[3], 20.0);
+    assert_eq!(saved("a.ARW").crop.unwrap().angle, 3.0);
+    assert_eq!(saved("d.ARW").values[0], 1.5);
+}
+
+#[test]
+fn toolbar_buttons_never_overlap() {
+    let folder = rating_folder("toolbar");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    // In even narrower windows, there is not enough room for the other buttons.
+    for width in (1100..=1440).step_by(10) {
+        h.set_size(vec2(width as f32, 800.0));
+        h.run_steps(3);
+        let left = h.get_by_label("+").rect().right();
+        let crop = h.get_all_by_role_and_label(Role::Button, "Crop");
+        let right = crop.map(|node| node.rect().left()).fold(f32::MAX, f32::min);
+        assert!(left < right, "{left} and {right} at a width of {width}");
+        let copy = h.query_by_label("Copy edits").is_some();
+        assert_eq!(copy, width >= 1280, "at a width of {width}");
+    }
 }
 
 #[test]

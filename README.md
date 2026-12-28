@@ -11,7 +11,8 @@ The project is at an early stage: there is no export yet.
 
 - **Library:** opens a folder and shows its RAW and JPEG photos as thumbnails.
   They are made from the previews inside RAW files, on several CPU cores, and
-  cached. JPEG copies of RAW photos in the same folder are not listed.
+  cached. JPEG copies of RAW photos in the same folder are not listed. The
+  folder dialog starts in the folder you opened last.
 - **Rating:** go through a folder with the keyboard, give photos up to five
   stars or reject them, and filter the list. Rejected photos are only hidden,
   until you move them to the trash with the filter menu.
@@ -27,6 +28,8 @@ The project is at an early stage: there is no export yet.
   and added to a tab with favorites. The search also understands problems, such
   as "too dark". The layout is kept in `raw-power/tools.json` in the folder for
   settings of your system.
+- **Copy edits:** use the edits of one photo for others, with the toolbar, the
+  keyboard or a right-click in the list. The crop is not copied.
 - **Histogram and info:** camera, lens, exposure, file and location of a photo.
 - **Crop:** a frame with free or fixed aspect ratios, and straightening by
   slider, by turning the photo, or by drawing a line along the horizon.
@@ -52,8 +55,9 @@ So far, the app has only been tested on Linux.
 | Previous or next photo | Arrow keys |
 | Rate with 0 to 5 stars, and go to the next photo | 0 to 5 |
 | Reject, and go to the next photo; again to take it back | X |
+| Copy the edits of a photo / paste them to another | Ctrl+C / Ctrl+V |
 | Undo the last edit, rating or rejection | Ctrl+Z |
-| Rate or reject with the mouse | Right-click on a photo in the list |
+| Rate, reject, copy or paste edits with the mouse | Right-click on a photo in the list |
 | Zoom | Mouse wheel, pinch, or Ctrl with + and − |
 | Pan | Drag, or two fingers on a touchpad |
 | Switch between fit and 100% | Double-click |

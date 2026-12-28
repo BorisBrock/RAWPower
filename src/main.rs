@@ -21,6 +21,7 @@ mod viewer;
 
 use std::{
     collections::{HashMap, HashSet},
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
@@ -29,15 +30,15 @@ use std::{
 
 use crop::{Action, Crop, CropTool};
 use eframe::egui::{
-    self, Align, Align2, Button, CentralPanel, Color32, FontId, Frame, Key, KeyboardShortcut,
-    Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner, TextEdit, TopBottomPanel,
-    Ui, ViewportCommand, pos2, vec2,
+    self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Key,
+    KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
+    TextEdit, TopBottomPanel, Ui, ViewportCommand, pos2, text_selection::LabelSelectionState, vec2,
 };
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use gpu::{GpuPhoto, Renderer};
 use histogram::Histogram;
 use info::InfoLoader;
-use library::Library;
+use library::{EditsRequest, Library};
 use loader::Loader;
 use sidecar::{Done, Edits, Saver};
 use tools::{PanelPhoto, ToolsPanel, Values};
@@ -58,6 +59,9 @@ const SWAP: Key = Key::X;
 /// The same key as `SWAP`, which only works while cropping.
 const REJECT: Key = Key::X;
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+/// Only for display: egui turns these into events of their own.
+const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
+const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::V);
 /// The number of stars is the position.
 const RATINGS: [Key; 6] = [
     Key::Num0,
@@ -94,6 +98,9 @@ struct App {
     /// Edits of the current photo.
     values: Values,
     crop: Option<Crop>,
+    /// Copied edits, and the name of their photo. The crop is not among them,
+    /// as it rarely fits another photo.
+    copied: Option<(String, Values)>,
     /// Set while cropping. Changes go to `crop` when done.
     crop_tool: Option<CropTool>,
     /// Whether a text field had the focus on the previous frame.
@@ -114,6 +121,10 @@ struct App {
     warning: Option<String>,
     /// Set while the folder dialog is open.
     dialog: Option<mpsc::Receiver<Option<PathBuf>>>,
+    /// The folder opened last, maybe before the app was started.
+    last_folder: Option<PathBuf>,
+    /// Where `last_folder` is kept.
+    last_folder_file: Option<PathBuf>,
 }
 
 impl App {
@@ -139,6 +150,7 @@ impl App {
             saver: Saver::new(ctx),
             last_edits: Edits::default(),
             crop: None,
+            copied: None,
             crop_tool: None,
             was_typing: false,
             last_change: 0.0,
@@ -147,26 +159,58 @@ impl App {
             confirm_trash: None,
             warning: None,
             dialog: None,
+            last_folder: None,
+            last_folder_file: None,
         }
+    }
+
+    /// Reads the folder opened last from `file`, and keeps it there from now on.
+    fn load_last_folder(&mut self, file: PathBuf) {
+        self.last_folder = fs::read_to_string(&file).ok().map(PathBuf::from);
+        self.last_folder_file = Some(file);
+    }
+
+    fn save_last_folder(&self) -> io::Result<()> {
+        // Paths that are not valid Unicode are only known until the app closes.
+        if let Some(file) = &self.last_folder_file
+            && let Some(path) = self.last_folder.as_deref().and_then(Path::to_str)
+        {
+            if let Some(folder) = file.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            fs::write(file, path)?;
+        }
+        Ok(())
+    }
+
+    /// Where the folder dialog starts; `None` for the default of the system.
+    fn start_folder(&self) -> Option<&Path> {
+        // It may be gone, for example with a memory card.
+        self.last_folder.as_deref().filter(|folder| folder.is_dir())
     }
 
     /// Opens a folder, or the folder of a photo.
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
         self.view.fit();
-        match path.parent() {
-            Some(folder) if path.is_file() => {
-                self.library.open(ctx, folder.to_owned(), Some(path));
+        let (folder, photo) = match path.parent() {
+            Some(folder) if path.is_file() => (folder.to_owned(), Some(path)),
+            _ => (path, None),
+        };
+        if folder.is_dir() && self.last_folder.as_ref() != Some(&folder) {
+            self.last_folder = Some(folder.clone());
+            if let Err(error) = self.save_last_folder() {
+                self.warning = Some(format!("Could not remember the folder: {error}"));
             }
-            _ => self.library.open(ctx, path, None),
         }
+        self.library.open(ctx, folder, photo);
     }
 
     fn open_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let mut dialog = rfd::AsyncFileDialog::new()
             .set_title("Open folder")
             .set_parent(frame);
-        if let Some(folder) = self.library.folder() {
+        if let Some(folder) = self.start_folder() {
             dialog = dialog.set_directory(folder);
         }
         let dialog = dialog.pick_folder();
@@ -217,6 +261,12 @@ impl App {
         }
         self.show_trash_dialog(ctx);
         self.update_current(ctx);
+        // After the photo with the menu became the current one.
+        match self.library.take_edits_request() {
+            Some(EditsRequest::Copy) => self.copy_edits(ctx),
+            Some(EditsRequest::Paste) => self.paste_edits(),
+            None => {}
+        }
         // While a folder is being read, the last photos are kept.
         if let Some(loader) = &mut self.loader
             && self.current.is_some()
@@ -321,6 +371,31 @@ impl App {
         });
         for _ in known..count {
             self.undo.push(Undo::Rating);
+        }
+    }
+
+    fn copy_edits(&mut self, ctx: &egui::Context) {
+        let Some(path) = &self.current else {
+            return;
+        };
+        let name = file_name(path);
+        // Without any text in the clipboard, egui would not report Ctrl+V.
+        ctx.copy_text(format!("Edits of {name}"));
+        self.copied = Some((name, self.values));
+        self.library.can_paste = true;
+    }
+
+    /// Replaces the edits of the current photo, except for its crop.
+    fn paste_edits(&mut self) {
+        if let Some((_, values)) = &self.copied
+            && self.current.is_some()
+        {
+            let values = *values;
+            // Keeps earlier changes a separate step for `undo`.
+            self.record_changes();
+            self.values = values;
+            // Otherwise, nothing would seem to happen.
+            self.compare = false;
         }
     }
 
@@ -447,7 +522,7 @@ impl App {
                 self.finish_crop(Some(Action::Cancel));
             }
         } else if !typing && !egui::Popup::is_any_open(ctx) {
-            self.rating_keys(ctx);
+            self.photo_keys(ctx);
         }
         if self.crop_tool.is_none() && focused.is_none() {
             // A focused slider uses the arrow keys itself.
@@ -465,17 +540,27 @@ impl App {
         pressed(&OPEN)
     }
 
-    fn rating_keys(&mut self, ctx: &egui::Context) {
+    fn photo_keys(&mut self, ctx: &egui::Context) {
         let stars = RATINGS.iter().position(|key| pressed_once(ctx, *key));
         let reject = pressed_once(ctx, REJECT);
         let undo = ctx.input_mut(|i| i.consume_shortcut(&UNDO) && !i.pointer.any_down());
+        // Text selected in the info tab is copied by egui.
+        let copy = !has_selected_text(ctx) && take_event(ctx, |event| matches!(event, Event::Copy));
+        let paste = !ctx.input(|i| i.pointer.any_down())
+            && take_event(ctx, |event| matches!(event, Event::Paste(_)));
+        if copy {
+            self.copy_edits(ctx);
+        }
+        if paste {
+            self.paste_edits();
+        }
         if let Some(stars) = stars {
             self.library.rate(stars as u8);
         } else if reject {
             self.library.toggle_rejected();
         } else if undo {
             self.undo(ctx);
-        } else {
+        } else if !copy && !paste {
             return;
         }
         // The arrow keys should move through the photos now, not change the
@@ -645,6 +730,7 @@ impl App {
             let loaded = self.photo_size().is_some();
             ui.add_enabled_ui(self.current.is_some(), |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let room = ui.available_width();
                     let edited = !cropping && self.current_edits() != Edits::default();
                     if ui
                         .add_enabled(edited, Button::new("Reset all"))
@@ -654,6 +740,12 @@ impl App {
                         self.values = Values::default();
                         self.crop = None;
                         self.view.fit();
+                    }
+                    // In narrow windows, the shortcuts and the menu remain.
+                    if room >= 390.0 {
+                        self.copy_buttons(ui, !cropping, ["Copy edits", "Paste edits"]);
+                    } else if room >= 330.0 {
+                        self.copy_buttons(ui, !cropping, ["Copy", "Paste"]);
                     }
                     let compare = Button::new("Compare").selected(self.compare);
                     if ui
@@ -677,6 +769,33 @@ impl App {
                 });
             });
         });
+    }
+
+    /// For a layout from right to left.
+    fn copy_buttons(&mut self, ui: &mut Ui, enabled: bool, names: [&str; 2]) {
+        let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
+        let (copy, paste) = (shortcut(&COPY), shortcut(&PASTE));
+        let hint = match &self.copied {
+            Some((name, _)) => format!("Use the edits of {name}, except for the crop ({paste})"),
+            None => format!("Copy the edits of a photo first ({paste})"),
+        };
+        if ui
+            .add_enabled(enabled && self.copied.is_some(), Button::new(names[1]))
+            .on_hover_text(&hint)
+            .on_disabled_hover_text(&hint)
+            .clicked()
+        {
+            self.paste_edits();
+        }
+        if ui
+            .add_enabled(enabled, Button::new(names[0]))
+            .on_hover_text(format!(
+                "Copy the edits of this photo, except for the crop ({copy})"
+            ))
+            .clicked()
+        {
+            self.copy_edits(ui.ctx());
+        }
     }
 
     fn canvas(&mut self, ui: &mut Ui) {
@@ -792,6 +911,20 @@ fn pressed_once(ctx: &egui::Context, wanted: Key) -> bool {
     })
 }
 
+/// Removes matching events, and returns whether there were any.
+fn take_event(ctx: &egui::Context, wanted: impl Fn(&Event) -> bool) -> bool {
+    ctx.input_mut(|i| {
+        let count = i.events.len();
+        i.events.retain(|event| !wanted(event));
+        i.events.len() != count
+    })
+}
+
+/// Whether text of a label is selected, which works without the focus.
+fn has_selected_text(ctx: &egui::Context) -> bool {
+    ctx.with_plugin(|state: &mut LabelSelectionState| state.has_selection()) == Some(true)
+}
+
 fn is_typing(ctx: &egui::Context) -> bool {
     let focused = ctx.memory(|m| m.focused());
     focused.is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
@@ -857,6 +990,7 @@ fn main() -> eframe::Result {
             let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), cache);
             if let Some(folder) = dirs::config_dir() {
                 app.tools = ToolsPanel::load(folder.join("raw-power/tools.json"));
+                app.load_last_folder(folder.join("raw-power/last-folder.txt"));
             }
             if let Some(path) = std::env::args_os().nth(1) {
                 app.open(&cc.egui_ctx, path.into());
