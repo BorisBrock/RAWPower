@@ -1,10 +1,11 @@
 # Concept: Layers
 
-> **Steps 1 and 2 are implemented:** layers with linear and radial masks. The brush is
-> not. What differs from this concept: the sliders of the mask are among the tools, as the
-> panel was too tall otherwise; layers are moved with buttons, not by dragging; the small
-> values of the layers are in the uniform buffer, and only their curves and color edits
-> in a texture; and `brush.rs` does not exist yet.
+> **Steps 1 to 3 are implemented:** layers with linear, radial and painted masks. What
+> differs from this concept: the sliders of the mask are among the tools, as the panel was
+> too tall otherwise; layers are moved with buttons, not by dragging; and the small values
+> of the layers are in the uniform buffer, and only their curves and color edits in a
+> texture. Painted masks are drawn by the processor, and only what has changed is sent to
+> the GPU.
 
 **Verdict: feasible, but the largest feature so far.** The rendering is the smaller part:
 I tried it in a throwaway copy of the shader, and it works in the existing single pass.

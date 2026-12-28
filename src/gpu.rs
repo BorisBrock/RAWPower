@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 use std::{
     sync::{
-        Arc, LazyLock,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -20,10 +20,11 @@ use std::{
 };
 
 use crate::{
+    brush::{Raster, Strokes},
     color_editor::{MAX_EDITS, SHADER_TABLE},
     curve::{self, STEPS},
     denoise::Image,
-    layers::{BACKGROUND, Layer, LayerId, MAX_LAYERS, Stack},
+    layers::{BACKGROUND, Layer, LayerId, MAX_LAYERS, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens},
     local::{self, GAINS, Haze, Surroundings},
     profile::ToneCurve,
@@ -55,6 +56,10 @@ const _: () = assert!(PARAMS * 4 <= 16 << 10);
 /// The tone curves and color edits of the layers would be too much for that, so they are
 /// in a texture with this many pixels per layer.
 const TABLE_WIDTH: usize = STEPS + SHADER_TABLE / 4;
+/// Long edge of the painted masks in pixels, which need one byte each. Brushes are soft,
+/// so more would hardly be visible.
+const MASK_SIZE: usize = 2048;
+const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12);
 /// Size of the small copy that is read back for the histogram. Its rows need no
@@ -120,6 +125,8 @@ struct Input {
     params: [f32; PARAMS],
     /// One row for each layer.
     tables: Vec<f32>,
+    /// The painted ones.
+    masks: wgpu::BindGroup,
 }
 
 /// Creates GPU photos; can be used from any thread.
@@ -128,6 +135,9 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
+    mask_layout: wgpu::BindGroupLayout,
+    /// Used if there are no painted masks.
+    no_masks: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     develop: Pipelines,
     develop_small: Pipelines,
@@ -179,16 +189,36 @@ impl Renderer {
                 ),
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("photo"),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+        let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("masks"),
+            entries: &[entry(
+                0,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+            )],
         });
+        let pipeline_layout = |groups| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("photo"),
+                bind_group_layouts: groups,
+                push_constant_ranges: &[],
+            })
+        };
+        let groups = [&layout, &mask_layout];
+        let develop_layout = pipeline_layout(&groups);
+        let downsample_layout = pipeline_layout(&groups[..1]);
         let pipeline_device = device.clone();
         let pipeline = move |entry_point, format: wgpu::TextureFormat, layered: bool| {
+            let layout = match entry_point {
+                "fs_develop" => &develop_layout,
+                _ => &downsample_layout,
+            };
             pipeline_device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry_point),
-                layout: Some(&pipeline_layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some("vs_main"),
@@ -235,6 +265,8 @@ impl Renderer {
                 ..Default::default()
             }),
             layout,
+            no_masks: mask_group(device, &mask_layout, &mask_texture(device, [1; 2], 1)),
+            mask_layout,
             device: device.clone(),
             queue: state.queue.clone(),
         }
@@ -558,6 +590,7 @@ impl Renderer {
         });
         pass.set_pipeline(pipelines.get(input));
         pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(1, &input.masks, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         encoder.copy_texture_to_buffer(
@@ -661,6 +694,13 @@ impl Renderer {
         let (transpose, flip_x, flip_y) = flips;
         GpuPhoto {
             pipelines: self.develop.clone(),
+            masks: Arc::new(Masks {
+                device: self.device.clone(),
+                queue: self.queue.clone(),
+                layout: self.mask_layout.clone(),
+                none: self.no_masks.clone(),
+                state: Mutex::default(),
+            }),
             main: target(settings),
             small: target(small_settings),
             view,
@@ -746,6 +786,156 @@ impl Readback {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+fn mask_texture(device: &wgpu::Device, size: [usize; 2], count: usize) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("masks"),
+        size: wgpu::Extent3d {
+            width: size[0] as u32,
+            height: size[1] as u32,
+            depth_or_array_layers: count as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: MASK_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn mask_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        // Also if there is only one.
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("masks"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
+}
+
+/// The painted masks of a photo in GPU memory. They stay there, so that only what has
+/// just been painted has to be drawn and uploaded.
+struct Masks {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::BindGroupLayout,
+    none: wgpu::BindGroup,
+    state: Mutex<MaskState>,
+}
+
+#[derive(Default)]
+struct MaskState {
+    /// What is at each place in the texture. Free places are kept.
+    slots: Vec<Option<(LayerId, Raster)>>,
+    /// With as many places.
+    texture: Option<(wgpu::Texture, wgpu::BindGroup)>,
+}
+
+impl Masks {
+    /// Brings the masks of the `needed` layers up to date. Also returns where each one is.
+    fn update(
+        &self,
+        stack: &Stack,
+        needed: &[&Layer],
+        photo: Vec2,
+    ) -> (wgpu::BindGroup, Vec<(LayerId, usize)>) {
+        let painted: Vec<(LayerId, &Strokes)> = (needed.iter())
+            .filter_map(|layer| match &layer.mask.shape {
+                Shape::Brush(strokes) => Some((layer.id, strokes)),
+                _ => None,
+            })
+            .collect();
+        if painted.is_empty() {
+            return (self.none.clone(), Vec::new());
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let MaskState { slots, texture } = &mut *state;
+        // Not those that are just not needed here, as another place on the screen may
+        // show them in the same frame.
+        for slot in slots.iter_mut() {
+            slot.take_if(|(id, _)| stack.layers.find(*id).is_none());
+        }
+        let mut fresh = Vec::new();
+        let mut places = Vec::new();
+        for (id, _) in &painted {
+            let own = |slot: &Option<(LayerId, Raster)>| {
+                slot.as_ref().is_some_and(|(owner, _)| owner == id)
+            };
+            let place = slots.iter().position(own).unwrap_or_else(|| {
+                let place = slots.iter().position(Option::is_none);
+                let place = place.unwrap_or_else(|| {
+                    slots.push(None);
+                    slots.len() - 1
+                });
+                slots[place] = Some((*id, Raster::new(photo, MASK_SIZE)));
+                fresh.push(place);
+                place
+            });
+            places.push((*id, place));
+        }
+        let size = Raster::new(photo, MASK_SIZE).size();
+        let has_room =
+            |texture: &wgpu::Texture| texture.depth_or_array_layers() as usize >= slots.len();
+        let (texture, group) = match texture {
+            Some(current) if has_room(&current.0) => current,
+            _ => {
+                fresh = (0..slots.len()).collect();
+                let new = mask_texture(&self.device, size, slots.len());
+                let group = mask_group(&self.device, &self.layout, &new);
+                texture.insert((new, group))
+            }
+        };
+        for (place, slot) in slots.iter_mut().enumerate() {
+            let Some((id, raster)) = slot else {
+                continue;
+            };
+            let strokes = painted.iter().find(|(painted, _)| painted == id);
+            let changed = strokes.and_then(|(_, strokes)| raster.update(strokes));
+            let area = match fresh.contains(&place) {
+                true => Some(raster.whole()),
+                false => changed,
+            };
+            let Some(area) = area else {
+                continue;
+            };
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: area.min[0] as u32,
+                        y: area.min[1] as u32,
+                        z: place as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &raster.pixels(area),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(area.width() as u32),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: area.width() as u32,
+                    height: area.height() as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        (group.clone(), places)
+    }
+}
+
 /// Where the `Input` is in GPU memory.
 #[derive(Clone)]
 struct Settings {
@@ -793,6 +983,7 @@ struct Target {
 #[derive(Clone)]
 pub struct GpuPhoto {
     pipelines: Pipelines,
+    masks: Arc<Masks>,
     main: Target,
     small: Target,
     view: wgpu::TextureView,
@@ -970,6 +1161,7 @@ impl GpuPhoto {
         };
         layering[1] = f32::from(uses(DENOISE));
         layering[2] = f32::from(uses(SHARPENING) && !self.is_preview);
+        let (masks, places) = self.masks.update(stack, &needed, self.size);
         let mut tables = Vec::with_capacity(needed.len() * TABLE_WIDTH * 4);
         for (i, (layer, target)) in needed
             .iter()
@@ -991,8 +1183,18 @@ impl GpuPhoto {
             tables.extend_from_slice(&table);
 
             target[..SETTINGS.len()].copy_from_slice(&self.settings(&layer.values));
-            let distance = layer.mask.shape.distance(self.size);
-            let [x, y] = distance.rows.map(|row| row.map(|value| value as f32));
+            let place = places.iter().find(|(id, _)| *id == layer.id);
+            let (x, y, start, kind) = match layer.mask.shape.distance(self.size) {
+                Some(distance) => {
+                    let [x, y] = distance.rows.map(|row| row.map(|value| value as f32));
+                    let kind = f32::from(!distance.is_radial);
+                    (x, y, (1.0 - distance.feather) as f32, kind)
+                }
+                None => {
+                    let place = place.map_or(0.0, |(_, place)| *place as f32);
+                    ([place, 0.0, 0.0], [0.0; 3], 0.0, 2.0)
+                }
+            };
             let opacity = if layer.visible {
                 layer.opacity as f32 / 100.0
             } else {
@@ -1005,8 +1207,8 @@ impl GpuPhoto {
                 y[1],
                 x[2],
                 y[2],
-                (1.0 - distance.feather) as f32,
-                f32::from(!distance.is_radial),
+                start,
+                kind,
                 opacity,
                 f32::from(layer.mask.inverted),
                 count as f32,
@@ -1015,7 +1217,11 @@ impl GpuPhoto {
         }
         layering[0] = needed.len() as f32;
         place[27] = selection.map_or(-1.0, |index| index as f32);
-        Input { params, tables }
+        Input {
+            params,
+            tables,
+            masks,
+        }
     }
 
     fn settings(&self, values: &Values) -> [f32; SETTINGS.len()] {
@@ -1056,6 +1262,7 @@ impl CallbackTrait for PaintPhoto {
     ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, &self.input.masks, &[]);
         pass.draw(0..3, 0..1);
     }
 }

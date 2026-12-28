@@ -14,6 +14,7 @@ use eframe::egui::{Context, Rect, pos2};
 use serde_json::{Map, Value, json};
 
 use crate::{
+    brush::Stroke,
     color_editor::{ColorEdit, ColorEdits},
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
@@ -212,13 +213,43 @@ fn parse_shape(mask: &Value) -> Option<Shape> {
             angle: number("angle").unwrap_or(0.0),
             feather: number("feather").unwrap_or(0.0),
         },
+        "brush" => Shape::Brush(
+            (shape.get("strokes")?.as_array()?.iter())
+                .filter_map(parse_stroke)
+                .collect(),
+        ),
         _ => return None,
     };
     shape.limited()
 }
 
+fn parse_stroke(stroke: &Value) -> Option<Stroke> {
+    let number = |name: &str| stroke.get(name)?.as_f64();
+    Stroke::parse(
+        stroke.get("points")?.as_str()?,
+        number("radius")?,
+        number("softness").unwrap_or(0.0),
+        number("strength").unwrap_or(100.0),
+        stroke.get("erase").and_then(Value::as_bool) == Some(true),
+    )
+}
+
+fn stroke_to_json(stroke: &Stroke) -> Value {
+    json!({
+        "points": stroke.points_text(),
+        "radius": stroke.radius,
+        "softness": stroke.softness,
+        "strength": stroke.strength,
+        "erase": stroke.erase,
+    })
+}
+
 fn layer_to_json(layer: &Layer) -> Value {
-    let shape = match layer.mask.shape {
+    let shape = match &layer.mask.shape {
+        Shape::Brush(strokes) => {
+            let strokes: Vec<Value> = strokes.iter().map(stroke_to_json).collect();
+            json!({"type": "brush", "strokes": strokes})
+        }
         Shape::Linear { from, to } => json!({"type": "linear", "from": from, "to": to}),
         Shape::Radial {
             center,
@@ -721,6 +752,12 @@ mod tests {
                 feather: 40.0,
             };
             edits.layers.add(linear).unwrap();
+            let strokes = [
+                Stroke::parse("50000 25000 1000 -500", 0.05, 50.0, 80.0, false),
+                Stroke::parse("-100 0", 0.2, 0.0, 100.0, true),
+            ];
+            let brush = Shape::Brush(strokes.into_iter().flatten().collect());
+            edits.layers.add(brush).unwrap();
             let id = edits.layers.add(radial).unwrap();
             edits.layers.change(id, |layer| {
                 layer.name = "House".to_owned();
@@ -740,7 +777,7 @@ mod tests {
             assert_eq!(saved["edits"]["exposure"], json!(0.5));
 
             let text = r#"{"version": 1, "edits": {"layers": [7, {"name": "x"},
-                {"mask": {"shapes": []}}, {"mask": {"shapes": [{"type": "brush"}]}},
+                {"mask": {"shapes": []}}, {"mask": {"shapes": [{"type": "star"}]}},
                 {"mask": {"shapes": [{"type": "linear", "from": [0, 0]}]}},
                 {"opacity": 900, "edits": {"exposure": 99}, "mask": {"shapes": [
                     {"type": "radial", "center": [0, 99], "radii": [0, 1]}]}}]}}"#;
@@ -757,6 +794,17 @@ mod tests {
                 feather: 0.0,
             };
             assert_eq!(layer.mask.shape, expected);
+            // Only the broken strokes are lost.
+            let text = r#"{"version": 1, "edits": {"layers": [{"mask": {"shapes": [
+                {"type": "brush", "strokes": [7, {}, {"points": "1 2 3", "radius": 0.1},
+                    {"points": "1 2"}, {"points": "10 20", "radius": 99}]}]}}]}}"#;
+            fs::write(sidecar(photo), text).unwrap();
+            let loaded = load(photo).unwrap().layers;
+            let Shape::Brush(strokes) = &loaded.get()[0].mask.shape else {
+                panic!("{loaded:?}")
+            };
+            let expected = Stroke::parse("10 20", 0.3, 0.0, 100.0, false).unwrap();
+            assert_eq!(strokes.iter().collect::<Vec<_>>(), [&expected]);
             save(photo, &Edits::default()).unwrap();
             assert!(!sidecar(photo).exists());
         });

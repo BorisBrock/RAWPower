@@ -76,6 +76,16 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Keep the shape of a radial mask | ++shift++ while dragging its edge |
 | Rename a layer | Double-click it |
 
+With a brush layer:
+
+| Action | Keys or mouse |
+|---|---|
+| Paint | Drag |
+| Erase | ++ctrl++ while dragging |
+| Switch between painting and erasing | ++e++ |
+| Smaller or larger brush | ++bracket-left++ or ++bracket-right++, or ++shift++ and the mouse wheel |
+| Move the photo | ++space++ and drag, or drag with the middle mouse button |
+
 ## Cropping
 
 | Action | Keys or mouse |

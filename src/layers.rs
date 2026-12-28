@@ -3,21 +3,23 @@
 //! Each layer changes the result of those below it. At the bottom is the background,
 //! which always exists and has the edits for the whole photo.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use eframe::egui::{
-    Button, Color32, CursorIcon, Id, Key, Mesh, Pos2, Rect, Response, RichText, ScrollArea, Sense,
-    Shape as Paint, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
-    pos2,
+    Button, Color32, CursorIcon, Event, Id, InputState, Key, Mesh, MouseWheelUnit, PointerButton,
+    Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape as Paint, Stroke, StrokeKind,
+    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2,
     text::{CCursor, CCursorRange},
     vec2,
 };
 
 use crate::{
+    brush::{Brush, Raster, Strokes},
     crop::{Crop, rotate},
     slider::SettingSlider,
     theme,
     tools::{UNEDITED, Values, icon_area, paint_eye},
+    viewer::Controls,
 };
 
 /// Without the background. Also in `develop.wgsl`.
@@ -34,7 +36,7 @@ pub type LayerId = u32;
 
 /// Which part of the photo a layer changes. Places are relative to the upright photo
 /// with a corrected lens before it is cropped, from 0 to 1.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
     /// Everything before `from`, and nothing after `to`.
     Linear { from: [f64; 2], to: [f64; 2] },
@@ -48,6 +50,44 @@ pub enum Shape {
         /// How much of it fades out, from 0 to 100.
         feather: f64,
     },
+    /// What the user has painted.
+    Brush(Strokes),
+}
+
+/// What a mask can be, without where it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Linear,
+    Radial,
+    Brush,
+}
+
+impl Kind {
+    const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Brush];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Radial => "Radial",
+            Self::Brush => "Brush",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Linear => "Add a layer that fades out evenly, such as for the sky",
+            Self::Radial => "Add a layer for an oval area",
+            Self::Brush => "Add a layer for an area you paint",
+        }
+    }
+
+    fn new_shape(self, size: Vec2, crop: Crop) -> Shape {
+        match self {
+            Self::Linear => new_linear(size, crop),
+            Self::Radial => new_radial(size, crop),
+            Self::Brush => Shape::Brush(Strokes::default()),
+        }
+    }
 }
 
 /// Turns places in the photo into the distance that the mask depends on.
@@ -61,19 +101,21 @@ pub struct Distance {
 }
 
 impl Shape {
-    pub fn name(&self) -> &'static str {
+    fn kind(&self) -> Kind {
         match self {
-            Self::Linear { .. } => "Linear",
-            Self::Radial { .. } => "Radial",
+            Self::Linear { .. } => Kind::Linear,
+            Self::Radial { .. } => Kind::Radial,
+            Self::Brush(_) => Kind::Brush,
         }
     }
 
-    /// The other kind of mask at the same place. Switching twice brings most masks back,
-    /// except for the feather and the second radius.
-    fn switched(self, size: Vec2) -> Self {
+    /// Another kind of mask. Gradients stay at the same place, and switching twice brings
+    /// most of them back, except for the feather and the second radius. A brush always
+    /// starts from scratch.
+    fn switched(&self, kind: Kind, size: Vec2, crop: Crop) -> Self {
         let long = f64::from(size.max_elem());
-        let switched = match self {
-            Self::Linear { from, to } => {
+        let switched = match (kind, self.clone()) {
+            (Kind::Radial, Self::Linear { from, to }) => {
                 let along = vec2((to[0] - from[0]) as f32, (to[1] - from[1]) as f32) * size;
                 // Large enough to be seen and dragged.
                 let radius = (f64::from(along.length()) / 2.0 / long).max(0.05);
@@ -85,26 +127,31 @@ impl Shape {
                     feather: NEW_FEATHER,
                 }
             }
-            Self::Radial {
-                center,
-                radii,
-                angle,
-                ..
-            } => {
+            (
+                Kind::Linear,
+                Self::Radial {
+                    center,
+                    radii,
+                    angle,
+                    ..
+                },
+            ) => {
                 let edge = |side: f64| around(center, [0.0, side * radii[1] * long], angle, size);
                 Self::Linear {
                     from: edge(-1.0),
                     to: edge(1.0),
                 }
             }
+            _ => kind.new_shape(size, crop),
         };
-        switched.limited().unwrap_or(self)
+        switched.limited().unwrap_or_else(|| self.clone())
     }
 
-    /// `size` is the one of the photo.
-    pub fn distance(&self, size: Vec2) -> Distance {
+    /// `size` is the one of the photo. `None` if the mask is painted.
+    pub fn distance(&self, size: Vec2) -> Option<Distance> {
         let [width, height] = [size.x, size.y].map(f64::from);
-        match *self {
+        Some(match *self {
+            Self::Brush(_) => return None,
             Self::Linear { from, to } => {
                 let along = [(to[0] - from[0]) * width, (to[1] - from[1]) * height];
                 let length = (along[0].powi(2) + along[1].powi(2)).max(1e-3);
@@ -134,7 +181,7 @@ impl Shape {
                     feather: (feather / 100.0).max(0.005),
                 }
             }
-        }
+        })
     }
 
     /// Leaves out nothing that is possible; `None` if it makes no sense.
@@ -144,6 +191,8 @@ impl Shape {
             valid.then(|| place.map(|v| round(v.clamp(-FARTHEST, FARTHEST))))
         };
         Some(match self {
+            // Strokes have limits of their own.
+            Self::Brush(_) => self,
             Self::Linear { from, to } => Self::Linear {
                 from: place(from)?,
                 to: place(to)?,
@@ -168,7 +217,7 @@ fn round(value: f64) -> f64 {
     (value * 1e5).round() / 1e5
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Mask {
     pub shape: Shape,
     pub inverted: bool,
@@ -176,13 +225,14 @@ pub struct Mask {
 
 impl Mask {
     /// How much a place belongs to it, from 0 to 1. The shader has the same formula.
-    pub fn weight(&self, place: [f64; 2], size: Vec2) -> f64 {
-        let distance = self.shape.distance(size);
+    /// `None` if the mask is painted.
+    fn weight(&self, place: [f64; 2], size: Vec2) -> Option<f64> {
+        let distance = self.shape.distance(size)?;
         let [x, y] = (distance.rows).map(|[x, y, add]| x * place[0] + y * place[1] + add);
         let away = if distance.is_radial { x.hypot(y) } else { x };
         let t = ((away - 1.0) / distance.feather + 1.0).clamp(0.0, 1.0);
         let weight = 1.0 - t * t * (3.0 - 2.0 * t);
-        if self.inverted { 1.0 - weight } else { weight }
+        Some(if self.inverted { 1.0 - weight } else { weight })
     }
 }
 
@@ -267,7 +317,7 @@ impl Layers {
         Some(id)
     }
 
-    fn remove(&mut self, id: LayerId) {
+    pub fn remove(&mut self, id: LayerId) {
         Arc::make_mut(&mut self.0).retain(|layer| layer.id != id);
     }
 
@@ -282,7 +332,7 @@ impl Layers {
         (next < self.0.len()).then_some(next)
     }
 
-    fn shift(&mut self, id: LayerId, up: bool) {
+    pub fn shift(&mut self, id: LayerId, up: bool) {
         if let (Some(from), Some(to)) = (self.position(id), self.neighbor(id, up)) {
             Arc::make_mut(&mut self.0).swap(from, to);
         }
@@ -342,6 +392,11 @@ impl Place {
         [place.x, place.y].map(f64::from)
     }
 
+    /// Points on the screen for the whole long edge of the photo.
+    fn long_edge(&self) -> f32 {
+        self.size.max_elem() * self.rect.width() / self.crop.size(self.size).x
+    }
+
     fn to_screen(&self, place: [f64; 2]) -> Pos2 {
         let place = vec2(place[0] as f32, place[1] as f32);
         self.rect.min + self.crop.to_crop(place, self.size) * self.rect.size()
@@ -399,14 +454,16 @@ impl Shape {
         match self {
             Self::Linear { .. } => &LINEAR_HANDLES,
             Self::Radial { .. } => &RADIAL_HANDLES,
+            Self::Brush(_) => &[],
         }
     }
 
     /// Where a handle is on the screen.
     fn handle(&self, handle: Handle, place: &Place) -> Pos2 {
-        let at = match (*self, handle) {
-            (Self::Linear { from, .. }, Handle::From) => from,
-            (Self::Linear { to, .. }, Handle::To) => to,
+        let at = match (self, handle) {
+            (Self::Brush(_), _) => [0.5; 2],
+            (Self::Linear { from, .. }, Handle::From) => *from,
+            (Self::Linear { to, .. }, Handle::To) => *to,
             (Self::Linear { from, to }, _) => [0, 1].map(|i| (from[i] + to[i]) / 2.0),
             (
                 Self::Radial {
@@ -423,13 +480,13 @@ impl Shape {
                     Handle::Radius(_, side) => [0.0, side * radii[1] * long],
                     Handle::Turn => {
                         let top = self.handle(Handle::Radius(1, -1.0), place);
-                        let middle = place.to_screen(center);
+                        let middle = place.to_screen(*center);
                         let away = (top - middle).normalized();
                         return top + away * 24.0;
                     }
                     _ => [0.0; 2],
                 };
-                around(center, offset, angle, place.size)
+                around(*center, offset, *angle, place.size)
             }
         };
         place.to_screen(at)
@@ -438,6 +495,7 @@ impl Shape {
     /// Moves a handle to a place in the photo. `even` changes both radii.
     fn drag(&mut self, handle: Handle, to: [f64; 2], size: Vec2, even: bool) {
         let moved = match self {
+            Self::Brush(_) => return,
             Self::Linear { from, to: end } => {
                 let (mut new_from, mut new_end) = (*from, *end);
                 match handle {
@@ -498,6 +556,7 @@ impl Shape {
             painter.add(Paint::line(points, Stroke::new(width, theme::ON_PHOTO)));
         };
         match *self {
+            Self::Brush(_) => {}
             Self::Linear { from, to } => {
                 let [from, to] = [from, to].map(|at| place.to_screen(at));
                 let across = (to - from).normalized().rot90() * area.size().length() * 2.0;
@@ -588,12 +647,126 @@ pub fn edit_mask(ui: &Ui, area: Rect, place: &Place, layer: &mut Layer, visible:
     }
 }
 
+/// What the user does with the brush at the moment.
+#[derive(Default)]
+pub struct Painting {
+    pub brush: Brush,
+    /// The layer of the current stroke.
+    layer: Option<LayerId>,
+}
+
+impl Painting {
+    /// What is left for the view, before `paint`.
+    pub fn controls(&self, ui: &Ui) -> Controls {
+        ui.input(|i| Controls {
+            click: false,
+            drag: self.layer.is_none() && (moves_photo(i) || !i.pointer.primary_down()),
+            wheel: !i.modifiers.shift,
+        })
+    }
+
+    /// Adds strokes to the mask of a layer. `response` is the one of the whole view.
+    pub fn paint(&mut self, ui: &Ui, response: &Response, place: &Place, layer: &mut Layer) {
+        let Shape::Brush(strokes) = &mut layer.mask.shape else {
+            return;
+        };
+        if self.layer != Some(layer.id) {
+            self.layer = None;
+        }
+        let is_here = response.is_pointer_button_down_on() || response.clicked();
+        let moves_photo = ui.input(moves_photo);
+        ui.input(|i| {
+            // All of them, as fast strokes would have corners otherwise.
+            for event in &i.events {
+                match event {
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers,
+                    } => {
+                        if !pressed {
+                            self.layer = None;
+                        } else if is_here && !moves_photo {
+                            let erase = self.brush.erase != modifiers.command;
+                            self.brush.start(strokes, place.to_photo(*pos), erase);
+                            self.layer = Some(layer.id);
+                        }
+                    }
+                    Event::PointerMoved(pos) if self.layer.is_some() => {
+                        strokes.extend(place.to_photo(*pos), place.size);
+                    }
+                    Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                    } if modifiers.shift && !modifiers.command && response.hovered() => {
+                        let steps = match unit {
+                            MouseWheelUnit::Point => 0.1,
+                            _ => WHEEL_STEP,
+                        };
+                        // Some systems turn it into horizontal scrolling.
+                        self.brush.resize(f64::from(delta.x + delta.y) * steps);
+                    }
+                    _ => {}
+                }
+            }
+            if !i.pointer.primary_down() {
+                self.layer = None;
+            }
+        });
+        let Some(pointer) = response.hover_pos().or(response.interact_pointer_pos()) else {
+            return;
+        };
+        if moves_photo {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            return;
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::None);
+        let painter = ui.painter_at(response.rect);
+        let ring = |radius: f32, width: f32| {
+            let shadow = Stroke::new(width + 2.0, Color32::from_black_alpha(90));
+            painter.circle_stroke(pointer, radius, shadow);
+            painter.circle_stroke(pointer, radius, Stroke::new(width, theme::ON_PHOTO));
+        };
+        let radius = self.brush.radius() as f32 * place.long_edge();
+        ring(radius.max(1.0), 1.5);
+        let inner = radius * (1.0 - self.brush.softness as f32 / 100.0);
+        if inner > 4.0 && inner < radius - 2.0 {
+            ring(inner, 0.75);
+        }
+        // Plus or minus, for painting or erasing.
+        let erase = self.brush.erase != ui.input(|i| i.modifiers.command);
+        for (width, color) in [
+            (3.0_f32, Color32::from_black_alpha(90)),
+            (1.0_f32, theme::ON_PHOTO),
+        ] {
+            let stroke = Stroke::new(width, color);
+            painter.line_segment([pointer - vec2(4.0, 0.0), pointer + vec2(4.0, 0.0)], stroke);
+            if !erase {
+                painter.line_segment([pointer - vec2(0.0, 4.0), pointer + vec2(0.0, 4.0)], stroke);
+            }
+        }
+    }
+}
+
+/// Whether a drag moves the photo, although the brush is selected.
+fn moves_photo(input: &InputState) -> bool {
+    input.key_down(Key::Space)
+}
+
+/// How much the size of the brush changes with one step of the wheel or a key.
+pub const WHEEL_STEP: f64 = 4.0;
+
 /// The list of layers, as far as it is not saved.
 #[derive(Default)]
 pub struct List {
     /// The layer whose name is being changed, the new one, and whether the text field
     /// has been there before.
     renaming: Option<(LayerId, String, bool)>,
+    /// Small pictures of painted masks, for this size of the photo.
+    pictures: HashMap<LayerId, Raster>,
+    size: Vec2,
 }
 
 enum Action {
@@ -618,6 +791,20 @@ impl List {
     }
 
     fn rows(&mut self, ui: &mut Ui, layers: &mut Layers, selected: &mut LayerId, size: Vec2) {
+        if self.size != size {
+            self.size = size;
+            self.pictures.clear();
+        }
+        (self.pictures).retain(|id, _| layers.find(*id).is_some());
+        for layer in layers.get() {
+            if let Shape::Brush(strokes) = &layer.mask.shape {
+                let new = || Raster::new(size, PICTURE_SIZE);
+                self.pictures
+                    .entry(layer.id)
+                    .or_insert_with(new)
+                    .update(strokes);
+            }
+        }
         let mut action = None;
         let area = ScrollArea::vertical()
             .id_salt("layers")
@@ -653,7 +840,9 @@ impl List {
                     continue;
                 }
                 ui.push_id(layer.id, |ui| {
-                    let (response, wanted) = row(ui, Some(layer), *selected == layer.id, size);
+                    let picture = self.pictures.get(&layer.id);
+                    let is_selected = *selected == layer.id;
+                    let (response, wanted) = row(ui, Some(layer), is_selected, size, picture);
                     if response.double_clicked() {
                         self.renaming = Some((layer.id, layer.name.clone(), false));
                     }
@@ -661,7 +850,7 @@ impl List {
                 });
             }
             ui.push_id(BACKGROUND, |ui| {
-                let (_, wanted) = row(ui, None, *selected == BACKGROUND, size);
+                let (_, wanted) = row(ui, None, *selected == BACKGROUND, size, None);
                 action = action.take().or(wanted);
             });
         });
@@ -696,26 +885,25 @@ pub fn add_buttons(
         Some(_) => "There is no space for more layers",
     };
     let mut added = None;
-    for (name, hint, new) in [
-        (
-            "+ Radial",
-            "Add a layer for an oval area",
-            new_radial as NewShape,
-        ),
-        (
-            "+ Linear",
-            "Add a layer that fades out evenly, such as for the sky",
-            new_linear,
-        ),
-    ] {
+    // The name of the section also needs some room.
+    let is_narrow = ui.available_width() < 275.0;
+    ui.spacing_mut().item_spacing.x = if is_narrow { 2.0 } else { 4.0 };
+    if is_narrow {
+        ui.spacing_mut().button_padding.x = 4.0;
+    }
+    for kind in Kind::ALL.into_iter().rev() {
+        let name = match is_narrow {
+            true => kind.name().to_owned(),
+            false => format!("+ {}", kind.name()),
+        };
         let button = ui
             .add_enabled(size.is_some() && !layers.is_full(), Button::new(name))
-            .on_hover_text(hint)
+            .on_hover_text(kind.hint())
             .on_disabled_hover_text(problem);
         if button.clicked()
             && let Some(size) = size
         {
-            added = layers.add(new(size, crop));
+            added = layers.add(kind.new_shape(size, crop));
         }
     }
     added
@@ -728,25 +916,31 @@ pub fn settings(
     layers: &mut Layers,
     id: LayerId,
     size: Option<Vec2>,
+    crop: Crop,
     show_mask: &mut bool,
+    brush: &mut Brush,
 ) {
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.separator();
     let row = ui.horizontal(|ui| {
         // As high as the buttons, to be in line with them.
         ui.set_min_height(26.0);
-        ui.label("Mask");
+        if ui.available_width() < 270.0 {
+            ui.spacing_mut().item_spacing.x = 2.0;
+        } else {
+            ui.label("Mask");
+        }
         layers.change(id, |layer| {
             let shape = &mut layer.mask.shape;
-            let is_radial = matches!(shape, Shape::Radial { .. });
-            for (name, radial) in [("Linear", false), ("Radial", true)] {
-                let button = Button::new(name).selected(is_radial == radial);
+            let current = shape.kind();
+            for kind in Kind::ALL {
+                let button = Button::new(kind.name()).selected(current == kind);
                 let clicked = ui.add_enabled(size.is_some(), button).clicked();
                 if let Some(size) = size
                     && clicked
-                    && is_radial != radial
+                    && current != kind
                 {
-                    *shape = shape.switched(size);
+                    *shape = shape.switched(kind, size, crop);
                 }
             }
         });
@@ -769,10 +963,38 @@ pub fn settings(
                 .default(NEW_FEATHER)
                 .one_row(ui);
         }
+        if let Shape::Brush(strokes) = &mut layer.mask.shape {
+            brush_settings(ui, brush, strokes);
+        }
         ui.horizontal(|ui| {
             ui.checkbox(&mut layer.mask.inverted, "Invert mask");
             ui.checkbox(show_mask, "Show mask").on_hover_text("M");
         });
+    });
+}
+
+fn brush_settings(ui: &mut Ui, brush: &mut Brush, strokes: &mut Strokes) {
+    let usual = Brush::default();
+    for (value, default, name) in [
+        (&mut brush.size, usual.size, "Size"),
+        (&mut brush.softness, usual.softness, "Softness"),
+        (&mut brush.strength, usual.strength, "Strength"),
+    ] {
+        SettingSlider::new(value, 0.0..=100.0, name)
+            .default(default)
+            .one_row(ui);
+    }
+    ui.horizontal(|ui| {
+        for (name, erase) in [("Paint", false), ("Erase", true)] {
+            let button = Button::new(name).selected(brush.erase == erase);
+            if ui.add(button).on_hover_text("E").clicked() {
+                brush.erase = erase;
+            }
+        }
+        let clear = ui.add_enabled(!strokes.is_empty(), Button::new("Clear mask"));
+        if clear.clicked() {
+            *strokes = Strokes::default();
+        }
     });
 }
 
@@ -793,9 +1015,9 @@ fn move_button(ui: &mut Ui, center: Pos2, name: &str, up: bool, possible: bool) 
 }
 
 const ROW_HEIGHT: f32 = 28.0;
+/// Long edge of the small pictures of painted masks.
+const PICTURE_SIZE: usize = 60;
 const NEW_FEATHER: f64 = 50.0;
-
-type NewShape = fn(Vec2, Crop) -> Shape;
 
 fn in_photo(crop: Crop, size: Vec2, x: f32, y: f32) -> [f64; 2] {
     let place = crop.to_photo(vec2(x, y), size);
@@ -826,6 +1048,7 @@ fn row(
     layer: Option<&Layer>,
     is_selected: bool,
     size: Vec2,
+    painted: Option<&Raster>,
 ) -> (Response, Option<Action>) {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
@@ -849,7 +1072,7 @@ fn row(
     let picture = Rect::from_min_size(rect.min + vec2(32.0, 4.0), vec2(30.0, 20.0));
     let is_visible = layer.is_none_or(|layer| layer.visible);
     match layer {
-        Some(layer) => paint_mask(ui, picture, &layer.mask, size),
+        Some(layer) => paint_mask(ui, picture, &layer.mask, size, painted),
         None => {
             let color = Color32::WHITE;
             ui.painter().rect_filled(picture, 2.0, color);
@@ -878,7 +1101,13 @@ fn row(
         ui.painter().galley(at, kind, theme::text_dim());
         return (response, action);
     };
-    let kind = egui_label(ui, layer.mask.shape.name(), 11.0, theme::text_dim(), 60.0);
+    let kind = egui_label(
+        ui,
+        layer.mask.shape.kind().name(),
+        11.0,
+        theme::text_dim(),
+        60.0,
+    );
     let at = rect.right_center() - vec2(kind.size().x + 30.0, kind.size().y / 2.0);
     ui.painter().galley(at, kind, theme::text_dim());
 
@@ -924,9 +1153,20 @@ fn egui_label(
 }
 
 /// A small picture of the mask: white is where the layer changes the photo.
-fn paint_mask(ui: &Ui, rect: Rect, mask: &Mask, size: Vec2) {
-    const COLUMNS: u32 = 15;
-    const ROWS: u32 = 10;
+fn paint_mask(ui: &Ui, rect: Rect, mask: &Mask, size: Vec2, painted: Option<&Raster>) {
+    // As many as there are points on the screen.
+    const COLUMNS: u32 = 30;
+    const ROWS: u32 = 20;
+    let painted = painted.map(|raster| (raster.size(), raster.pixels(raster.whole())));
+    let in_painted = |at: [f64; 2]| {
+        let Some(([width, height], pixels)) = &painted else {
+            return 0.0;
+        };
+        let column = ((at[0] * *width as f64) as usize).min(width - 1);
+        let row = ((at[1] * *height as f64) as usize).min(height - 1);
+        let weight = f64::from(pixels[row * width + column]) / 255.0;
+        if mask.inverted { 1.0 - weight } else { weight }
+    };
     let mut mesh = Mesh::default();
     for y in 0..=ROWS {
         for x in 0..=COLUMNS {
@@ -934,7 +1174,8 @@ fn paint_mask(ui: &Ui, rect: Rect, mask: &Mask, size: Vec2) {
                 f64::from(x) / f64::from(COLUMNS),
                 f64::from(y) / f64::from(ROWS),
             ];
-            let light = (mask.weight(at, size) * 255.0) as u8;
+            let weight = mask.weight(at, size).unwrap_or_else(|| in_painted(at));
+            let light = (weight * 255.0) as u8;
             let place = rect.lerp_inside(vec2(at[0] as f32, at[1] as f32));
             mesh.colored_vertex(place, Color32::from_gray(light));
         }
@@ -961,17 +1202,17 @@ mod tests {
         feather: 50.0,
     };
 
-    fn weight(shape: Shape, x: f64, y: f64) -> f64 {
+    fn weight(shape: &Shape, x: f64, y: f64) -> f64 {
         let mask = Mask {
-            shape,
+            shape: shape.clone(),
             inverted: false,
         };
         let inverted = Mask {
             inverted: true,
-            ..mask
+            ..mask.clone()
         };
-        let weight = mask.weight([x, y], SIZE);
-        assert!((inverted.weight([x, y], SIZE) - 1.0 + weight).abs() < 1e-9);
+        let weight = mask.weight([x, y], SIZE).unwrap();
+        assert!((inverted.weight([x, y], SIZE).unwrap() - 1.0 + weight).abs() < 1e-9);
         weight
     }
 
@@ -983,8 +1224,8 @@ mod tests {
             to: [0.5, 0.6],
         };
         for (y, expected) in [(0.0, 1.0), (0.2, 1.0), (0.4, 0.5), (0.6, 0.0), (1.0, 0.0)] {
-            close(weight(linear, 0.1, y), expected);
-            close(weight(linear, 0.9, y), expected);
+            close(weight(&linear, 0.1, y), expected);
+            close(weight(&linear, 0.9, y), expected);
         }
         // Radii are parts of the long edge: 1200 and 600 pixels.
         for (x, y, expected) in [
@@ -995,7 +1236,7 @@ mod tests {
             (0.5, 0.6125, 0.5),
             (0.5, 0.65, 0.0),
         ] {
-            close(weight(RADIAL, x, y), expected);
+            close(weight(&RADIAL, x, y), expected);
         }
         let Shape::Radial {
             center,
@@ -1012,14 +1253,14 @@ mod tests {
             angle: 90.0,
             feather,
         };
-        close(weight(turned, 0.5, 0.5 + 900.0 / 4000.0), 0.5);
-        close(weight(turned, 0.6, 0.5), 0.0);
+        close(weight(&turned, 0.5, 0.5 + 900.0 / 4000.0), 0.5);
+        close(weight(&turned, 0.6, 0.5), 0.0);
         // Nothing breaks if both ends are at the same place.
         let point = Shape::Linear {
             from: [0.5; 2],
             to: [0.5; 2],
         };
-        assert!(weight(point, 0.3, 0.3).is_finite());
+        assert!(weight(&point, 0.3, 0.3).is_finite());
     }
 
     #[test]
@@ -1044,7 +1285,7 @@ mod tests {
         for mut shape in [linear, turned] {
             for handle in shape.handles() {
                 let before = shape.handle(*handle, &place);
-                let same = shape;
+                let same = shape.clone();
                 shape.drag(*handle, place.to_photo(before), SIZE, false);
                 let after = shape.handle(*handle, &place);
                 assert!((after - before).length() < 0.1, "{handle:?}");
@@ -1081,18 +1322,23 @@ mod tests {
     fn switching_the_kind_of_mask_keeps_its_place() {
         for (from, to) in [([0.5, 0.25], [0.5, 0.75]), ([0.7, 0.4], [0.2, 0.6])] {
             let linear = Shape::Linear { from, to };
-            let radial = linear.switched(SIZE);
+            let radial = linear.switched(Kind::Radial, SIZE, Crop::WHOLE);
             let Shape::Radial { center, .. } = radial else {
                 panic!("{radial:?}")
             };
             assert!((0..2).all(|i| (center[i] - (from[i] + to[i]) / 2.0).abs() < 1e-4));
-            let Shape::Linear { from: a, to: b } = radial.switched(SIZE) else {
+            let Shape::Linear { from: a, to: b } = radial.switched(Kind::Linear, SIZE, Crop::WHOLE)
+            else {
                 panic!("not linear")
             };
             for i in 0..2 {
                 assert!((a[i] - from[i]).abs() < 1e-4, "{a:?} {from:?}");
                 assert!((b[i] - to[i]).abs() < 1e-4, "{b:?} {to:?}");
             }
+            let brush = radial.switched(Kind::Brush, SIZE, Crop::WHOLE);
+            assert_eq!(brush, Shape::Brush(Strokes::default()));
+            let again = brush.switched(Kind::Linear, SIZE, Crop::WHOLE);
+            assert_eq!(again, new_linear(SIZE, Crop::WHOLE));
         }
     }
 

@@ -11,6 +11,25 @@ const MARGIN: f32 = 16.0;
 /// How far to swipe on a touchpad to zoom by a factor of e, as egui does with Ctrl.
 const POINTS_PER_ZOOM: f32 = 200.0;
 
+/// What the mouse does with the photo at the moment.
+#[derive(Clone, Copy)]
+pub struct Controls {
+    /// Double-clicks zoom.
+    pub click: bool,
+    /// Drags move the photo.
+    pub drag: bool,
+    /// The wheel zooms.
+    pub wheel: bool,
+}
+
+impl Controls {
+    pub const ALL: Self = Self {
+        click: true,
+        drag: true,
+        wheel: true,
+    };
+}
+
 /// The visible part of the photo.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -142,14 +161,13 @@ impl View {
     }
 
     /// Handles mouse and touchpad input, and returns the photo's position.
-    /// Clicks only zoom if `can_click`.
     pub fn update(
         &mut self,
         ui: &Ui,
         response: &Response,
         area: Rect,
         size: Vec2,
-        can_click: bool,
+        controls: Controls,
     ) -> Rect {
         let ppp = ui.pixels_per_point();
         let space = (area.size() - Vec2::splat(2.0 * MARGIN)).max(Vec2::splat(1.0)) * ppp;
@@ -158,13 +176,13 @@ impl View {
 
         if let Some(pointer) = response.hover_pos() {
             let factor = zoom_input(ui);
-            if factor != 1.0 {
+            if controls.wheel && factor != 1.0 {
                 self.zoom_at(pointer, self.zoom() * factor, area, size, ppp);
                 if self.zoom() <= self.fit_zoom {
                     self.fit();
                 }
             }
-            if can_click && response.double_clicked() {
+            if controls.click && response.double_clicked() {
                 if self.is_fit() {
                     self.zoom_at(pointer, 1.0, area, size, ppp);
                 } else {
@@ -173,7 +191,9 @@ impl View {
             }
         }
 
-        self.pan(response.drag_delta(), size, ppp);
+        if controls.drag {
+            self.pan(response.drag_delta(), size, ppp);
+        }
         self.photo_rect(area, size, ppp)
     }
 }

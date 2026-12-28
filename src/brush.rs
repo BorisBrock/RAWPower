@@ -1,0 +1,626 @@
+//! Masks that are painted with a brush.
+//!
+//! They are kept as strokes, so that they are small, fit any size of the photo, and each
+//! stroke can be undone. A `Raster` turns them into pixels.
+
+use std::sync::Arc;
+
+use eframe::egui::Vec2;
+use rayon::prelude::*;
+
+/// Places are whole numbers in the file; this one is the right or lower edge.
+const UNITS: f64 = 1e5;
+/// How far strokes can reach beyond the photo, in photos.
+const FARTHEST: f64 = 2.0;
+/// As parts of the long edge of the photo.
+const RADII: [f64; 2] = [0.001, 0.3];
+/// Distance of the points of a stroke, as a part of its radius.
+const SPACING: f64 = 0.08;
+
+/// One movement with the brush.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stroke {
+    /// In the upright photo with a corrected lens, before it is cropped. See `UNITS`.
+    points: Vec<[i32; 2]>,
+    /// As a part of the long edge of the photo.
+    pub radius: f64,
+    /// How much of the radius fades out, from 0 to 100.
+    pub softness: f64,
+    /// From 0 to 100.
+    pub strength: f64,
+    pub erase: bool,
+}
+
+fn to_units(place: [f64; 2]) -> [i32; 2] {
+    place.map(|v| (v.clamp(-FARTHEST, FARTHEST) * UNITS).round() as i32)
+}
+
+impl Stroke {
+    /// Keeps everything within what is possible; `None` without any points or numbers.
+    fn limited(self) -> Option<Self> {
+        let numbers = [self.radius, self.softness, self.strength];
+        (!self.points.is_empty() && numbers.iter().all(|v| v.is_finite())).then(|| Self {
+            radius: self.radius.clamp(RADII[0], RADII[1]),
+            softness: self.softness.clamp(0.0, 100.0),
+            strength: self.strength.clamp(0.0, 100.0),
+            ..self
+        })
+    }
+
+    /// From a text made by `points_text`.
+    pub fn parse(
+        points: &str,
+        radius: f64,
+        softness: f64,
+        strength: f64,
+        erase: bool,
+    ) -> Option<Self> {
+        let limit = (FARTHEST * UNITS) as i32;
+        let numbers: Option<Vec<i32>> = points
+            .split_ascii_whitespace()
+            .map(|number| number.parse().ok())
+            .collect();
+        let mut last = [0_i32; 2];
+        let (pairs, rest) = numbers.as_deref()?.as_chunks::<2>();
+        let points = pairs.iter().map(|change| {
+            for (last, change) in last.iter_mut().zip(change) {
+                *last = last.saturating_add(*change).clamp(-limit, limit);
+            }
+            last
+        });
+        let stroke = Self {
+            points: points.collect(),
+            radius,
+            softness,
+            strength,
+            erase,
+        };
+        rest.is_empty().then(|| stroke.limited())?
+    }
+
+    /// The first point, and the way from each one to the next. Much shorter than JSON.
+    pub fn points_text(&self) -> String {
+        let mut last = [0; 2];
+        let mut text = String::new();
+        for point in &self.points {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text += &format!("{} {}", point[0] - last[0], point[1] - last[1]);
+            last = *point;
+        }
+        text
+    }
+
+    /// Whether this is `old` with more points at the end.
+    fn continues(&self, old: &Self) -> bool {
+        let same = |a: &Self, b: &Self| {
+            (a.radius, a.softness, a.strength, a.erase)
+                == (b.radius, b.softness, b.strength, b.erase)
+        };
+        same(self, old) && self.points.starts_with(&old.points)
+    }
+}
+
+/// All strokes of a mask, the first one first. Copies are cheap.
+#[derive(Clone, Default, Debug)]
+pub struct Strokes(Arc<Vec<Arc<Stroke>>>);
+
+fn is_same(a: &Arc<Stroke>, b: &Arc<Stroke>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
+}
+
+impl PartialEq for Strokes {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+            || self.0.len() == other.0.len()
+                && self.0.iter().zip(&*other.0).all(|(a, b)| is_same(a, b))
+    }
+}
+
+impl FromIterator<Stroke> for Strokes {
+    fn from_iter<T: IntoIterator<Item = Stroke>>(strokes: T) -> Self {
+        Self(Arc::new(strokes.into_iter().map(Arc::new).collect()))
+    }
+}
+
+impl Strokes {
+    pub fn iter(&self) -> impl Iterator<Item = &Stroke> {
+        self.0.iter().map(|stroke| &**stroke)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Adds a point to the last stroke, unless it is too close to the one before.
+    /// `size` is the one of the photo.
+    pub fn extend(&mut self, place: [f64; 2], size: Vec2) {
+        let Some(stroke) = self.0.last() else {
+            return;
+        };
+        let point = to_units(place);
+        if let Some(last) = stroke.points.last() {
+            let long = f64::from(size.max_elem());
+            let away = |i: usize| {
+                f64::from(point[i] - last[i]) / UNITS * f64::from([size.x, size.y][i]) / long
+            };
+            if away(0).hypot(away(1)) < (stroke.radius * SPACING).max(3e-4) {
+                return;
+            }
+        }
+        if let Some(stroke) = Arc::make_mut(&mut self.0).last_mut() {
+            Arc::make_mut(stroke).points.push(point);
+        }
+    }
+}
+
+/// How the user paints at the moment; the same for all photos.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Brush {
+    /// From 0 to 100, like the others.
+    pub size: f64,
+    pub softness: f64,
+    pub strength: f64,
+    pub erase: bool,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self {
+            size: 40.0,
+            softness: 50.0,
+            strength: 100.0,
+            erase: false,
+        }
+    }
+}
+
+impl Brush {
+    /// As a part of the long edge of the photo. Finer for small brushes.
+    pub fn radius(&self) -> f64 {
+        let part = self.size / 100.0;
+        let radius = RADII[0] + (RADII[1] - RADII[0]) * part * part;
+        (radius * UNITS).round() / UNITS
+    }
+
+    pub fn resize(&mut self, change: f64) {
+        self.size = (self.size + change).round().clamp(0.0, 100.0);
+    }
+
+    /// Starts a new stroke at a place in the photo.
+    pub fn start(&self, strokes: &mut Strokes, place: [f64; 2], erase: bool) {
+        Arc::make_mut(&mut strokes.0).push(Arc::new(Stroke {
+            points: vec![to_units(place)],
+            radius: self.radius(),
+            softness: self.softness,
+            strength: self.strength,
+            erase,
+        }));
+    }
+}
+
+/// Columns and rows: the first ones, and the first ones that are no longer part of it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Area {
+    pub min: [usize; 2],
+    pub max: [usize; 2],
+}
+
+impl Area {
+    pub fn width(&self) -> usize {
+        self.max[0] - self.min[0]
+    }
+
+    pub fn height(&self) -> usize {
+        self.max[1] - self.min[1]
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: [0, 1].map(|i| self.min[i].min(other.min[i])),
+            max: [0, 1].map(|i| self.max[i].max(other.max[i])),
+        }
+    }
+}
+
+/// The pixels of a mask. Only draws what has changed since the last time.
+pub struct Raster {
+    size: [usize; 2],
+    /// Those that have been drawn.
+    strokes: Vec<Arc<Stroke>>,
+    /// Whether the last one is only in `cover`, as it may still go on.
+    is_open: bool,
+    /// The mask of all other strokes.
+    below: Vec<u8>,
+    /// Where the last stroke is, for a strength of 100.
+    cover: Vec<u8>,
+}
+
+impl Raster {
+    /// For a photo of this size, but with at most `long_edge` pixels.
+    pub fn new(photo: Vec2, long_edge: usize) -> Self {
+        let scale = (long_edge as f32 / photo.max_elem()).min(1.0);
+        let size = [photo.x, photo.y].map(|v| ((v * scale).round() as usize).max(1));
+        Self {
+            size,
+            strokes: Vec::new(),
+            is_open: false,
+            below: vec![0; size[0] * size[1]],
+            cover: vec![0; size[0] * size[1]],
+        }
+    }
+
+    pub fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
+    pub fn whole(&self) -> Area {
+        Area {
+            min: [0; 2],
+            max: self.size,
+        }
+    }
+
+    /// Returns what has changed, if anything.
+    pub fn update(&mut self, strokes: &Strokes) -> Option<Area> {
+        let new = &*strokes.0;
+        let pairs = self.strokes.iter().zip(new);
+        let same = pairs.take_while(|(a, b)| is_same(a, b)).count();
+        let finished = self.strokes.len() - usize::from(self.is_open);
+        let mut changed: Option<Area> = None;
+        if same < finished {
+            // Something in the middle was removed, such as by undoing twice.
+            self.strokes.clear();
+            self.is_open = false;
+            self.below.fill(0);
+            self.cover.fill(0);
+            changed = Some(self.whole());
+        } else if same < self.strokes.len() {
+            let old = self.strokes[same].clone();
+            match new.get(same) {
+                Some(longer) if longer.continues(&old) => {
+                    changed = self.draw(longer, old.points.len() - 1);
+                    self.strokes[same] = longer.clone();
+                }
+                _ => {
+                    changed = self.area(&old, 0);
+                    self.clear_cover(changed);
+                    self.strokes.truncate(same);
+                    self.is_open = false;
+                }
+            }
+        }
+        for stroke in &new[self.strokes.len()..] {
+            self.finish_last();
+            let drawn = self.draw(stroke, 0);
+            self.strokes.push(stroke.clone());
+            self.is_open = true;
+            changed = match (changed, drawn) {
+                (Some(a), Some(b)) => Some(a.union(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        changed
+    }
+
+    /// The mask in an area, row by row.
+    pub fn pixels(&self, area: Area) -> Vec<u8> {
+        let last = self.strokes.last().filter(|_| self.is_open);
+        let mut pixels = vec![0; area.width() * area.height()];
+        let rows = pixels.par_chunks_exact_mut(area.width().max(1));
+        rows.enumerate().for_each(|(row, pixels)| {
+            let start = (area.min[1] + row) * self.size[0] + area.min[0];
+            let row = start..start + pixels.len();
+            pixels.copy_from_slice(&self.below[row.clone()]);
+            if let Some(stroke) = last {
+                for (pixel, cover) in pixels.iter_mut().zip(&self.cover[row]) {
+                    *pixel = combine(*pixel, *cover, stroke);
+                }
+            }
+        });
+        pixels
+    }
+
+    fn finish_last(&mut self) {
+        if !std::mem::take(&mut self.is_open) {
+            return;
+        }
+        let Some(stroke) = self.strokes.last().cloned() else {
+            return;
+        };
+        let Some(area) = self.area(&stroke, 0) else {
+            return;
+        };
+        let width = self.size[0];
+        let rows = area.min[1] * width..area.max[1] * width;
+        let below = self.below[rows.clone()].par_chunks_exact_mut(width);
+        let cover = self.cover[rows].par_chunks_exact_mut(width);
+        below.zip(cover).for_each(|(below, cover)| {
+            let columns = area.min[0]..area.max[0];
+            for (below, cover) in below[columns.clone()].iter_mut().zip(&mut cover[columns]) {
+                *below = combine(*below, *cover, &stroke);
+                *cover = 0;
+            }
+        });
+    }
+
+    fn clear_cover(&mut self, area: Option<Area>) {
+        let Some(area) = area else {
+            return;
+        };
+        for y in area.min[1]..area.max[1] {
+            let start = y * self.size[0];
+            self.cover[start + area.min[0]..start + area.max[0]].fill(0);
+        }
+    }
+
+    fn radius(&self, stroke: &Stroke) -> f32 {
+        let long = self.size[0].max(self.size[1]) as f32;
+        // Smaller ones would fall between the pixels.
+        (stroke.radius as f32 * long).max(0.75)
+    }
+
+    /// In pixels, from this point on.
+    fn points(&self, stroke: &Stroke, first: usize) -> Vec<[f32; 2]> {
+        let place = |point: &[i32; 2]| {
+            [0, 1].map(|i| (f64::from(point[i]) / UNITS * self.size[i] as f64) as f32)
+        };
+        stroke.points[first..].iter().map(place).collect()
+    }
+
+    /// What a stroke can reach from this point on; `None` if that is outside.
+    fn area(&self, stroke: &Stroke, first: usize) -> Option<Area> {
+        let points = self.points(stroke, first);
+        let radius = self.radius(stroke);
+        let edge = |i: usize, side: f32| {
+            let values = points.iter().map(|point| side * point[i]);
+            let farthest = values.fold(f32::NEG_INFINITY, f32::max) + radius;
+            (side * farthest).clamp(0.0, self.size[i] as f32)
+        };
+        let area = Area {
+            min: [0, 1].map(|i| edge(i, -1.0).floor() as usize),
+            max: [0, 1].map(|i| edge(i, 1.0).ceil() as usize),
+        };
+        (area.min[0] < area.max[0] && area.min[1] < area.max[1]).then_some(area)
+    }
+
+    /// Adds a stroke to `cover`, from this point on.
+    fn draw(&mut self, stroke: &Stroke, first: usize) -> Option<Area> {
+        let area = self.area(stroke, first)?;
+        let points = self.points(stroke, first);
+        let radius = self.radius(stroke);
+        // At least one pixel, or the edge would look jagged.
+        let soft = (stroke.softness as f32 / 100.0 * radius)
+            .max(1.0)
+            .min(radius);
+        let single = [[points[0]; 2]];
+        let lines: Vec<[[f32; 2]; 2]> = points.windows(2).map(|w| [w[0], w[1]]).collect();
+        let lines = if lines.is_empty() {
+            &single
+        } else {
+            &lines[..]
+        };
+        let width = self.size[0];
+        let rows = &mut self.cover[area.min[1] * width..area.max[1] * width];
+        let columns = area.min[0]..area.max[0];
+        // The squared distance to the closest line. Only simple steps for each line, which
+        // the compiler can do for several pixels at once.
+        let buffer = || vec![0.0_f32; columns.len()];
+        rows.par_chunks_exact_mut(width).enumerate().for_each_init(
+            buffer,
+            |distances, (row, pixels)| {
+                let y = (area.min[1] + row) as f32 + 0.5;
+                distances.fill(f32::INFINITY);
+                for [a, b] in lines {
+                    let (top, bottom) = (a[1].min(b[1]) - radius, a[1].max(b[1]) + radius);
+                    if y < top || y > bottom {
+                        continue;
+                    }
+                    let column = |x: f32| (x.max(0.0) as usize).clamp(columns.start, columns.end);
+                    let left = column(a[0].min(b[0]) - radius);
+                    let right = column((a[0].max(b[0]) + radius).ceil());
+                    let along = [b[0] - a[0], b[1] - a[1]];
+                    let length = (along[0] * along[0] + along[1] * along[1]).max(1e-9);
+                    let part = [along[0] / length, along[1] / length];
+                    let down = y - a[1];
+                    let start = left as f32 + 0.5 - a[0];
+                    let distances = &mut distances[left - columns.start..right - columns.start];
+                    for (i, closest) in distances.iter_mut().enumerate() {
+                        let right = start + i as u32 as f32;
+                        let at = (right * part[0] + down * part[1]).clamp(0.0, 1.0);
+                        let away = [right - at * along[0], down - at * along[1]];
+                        let distance = away[0] * away[0] + away[1] * away[1];
+                        *closest = if distance < *closest {
+                            distance
+                        } else {
+                            *closest
+                        };
+                    }
+                }
+                for (pixel, distance) in pixels[columns.clone()].iter_mut().zip(distances) {
+                    if *distance < radius * radius {
+                        let t = ((radius - distance.sqrt()) / soft).min(1.0);
+                        let cover = (t * t * (3.0 - 2.0 * t) * 255.0 + 0.5) as u8;
+                        *pixel = (*pixel).max(cover);
+                    }
+                }
+            },
+        );
+        Some(area)
+    }
+}
+
+/// A stroke is even where it crosses itself, but several strokes add up.
+fn combine(below: u8, cover: u8, stroke: &Stroke) -> u8 {
+    let part = f32::from(cover) * stroke.strength as f32 / 100.0 / 255.0;
+    let target = if stroke.erase { 0.0 } else { 255.0 };
+    let below = f32::from(below);
+    // Faster than `round`, and the same, as it is never negative.
+    (below + (target - below) * part + 0.5) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::vec2;
+
+    const PHOTO: Vec2 = vec2(6000.0, 4000.0);
+
+    fn hard(size: f64) -> Brush {
+        Brush {
+            size,
+            softness: 0.0,
+            ..Default::default()
+        }
+    }
+
+    fn paint(strokes: &mut Strokes, brush: Brush, places: &[[f64; 2]]) {
+        brush.start(strokes, places[0], brush.erase);
+        for place in &places[1..] {
+            strokes.extend(*place, PHOTO);
+        }
+    }
+
+    fn drawn(strokes: &Strokes) -> Raster {
+        let mut raster = Raster::new(PHOTO, 600);
+        raster.update(strokes);
+        raster
+    }
+
+    fn at(raster: &Raster, x: f64, y: f64) -> u8 {
+        let [width, height] = raster.size();
+        let (x, y) = ((x * width as f64) as usize, (y * height as f64) as usize);
+        raster.pixels(raster.whole())[y * width + x]
+    }
+
+    #[test]
+    fn strokes_cover_what_the_brush_touches() {
+        let mut strokes = Strokes::default();
+        // A radius of 0.0758 of the long edge.
+        paint(&mut strokes, hard(50.0), &[[0.2, 0.5], [0.8, 0.5]]);
+        let raster = drawn(&strokes);
+        for (x, y, expected) in [
+            (0.2, 0.5, 255),
+            (0.5, 0.5, 255),
+            (0.13, 0.5, 255),
+            (0.11, 0.5, 0),
+            // The same distance is a larger part of the short edge.
+            (0.5, 0.6, 255),
+            (0.5, 0.63, 0),
+        ] {
+            assert_eq!(at(&raster, x, y), expected, "{x} {y}");
+        }
+        let mut soft = Strokes::default();
+        let brush = Brush {
+            size: 50.0,
+            softness: 100.0,
+            ..Default::default()
+        };
+        paint(&mut soft, brush, &[[0.5, 0.5]]);
+        let raster = drawn(&soft);
+        let half = at(&raster, 0.5 + 0.0758 / 2.0, 0.5);
+        assert!(
+            at(&raster, 0.5, 0.5) > 250 && half.abs_diff(128) < 8,
+            "{half}"
+        );
+    }
+
+    #[test]
+    fn strokes_add_up_and_can_be_erased() {
+        let weak = Brush {
+            strength: 50.0,
+            ..hard(50.0)
+        };
+        let mut strokes = Strokes::default();
+        // It crosses itself, which must not be visible.
+        paint(&mut strokes, weak, &[[0.3, 0.5], [0.7, 0.5], [0.3, 0.5]]);
+        assert_eq!(at(&drawn(&strokes), 0.5, 0.5), 128);
+        paint(&mut strokes, weak, &[[0.5, 0.5]]);
+        assert_eq!(at(&drawn(&strokes), 0.5, 0.5), 192);
+        assert_eq!(at(&drawn(&strokes), 0.3, 0.5), 128);
+        let eraser = Brush {
+            erase: true,
+            ..hard(50.0)
+        };
+        paint(&mut strokes, eraser, &[[0.5, 0.5]]);
+        assert_eq!(at(&drawn(&strokes), 0.5, 0.5), 0);
+        assert_eq!(at(&drawn(&strokes), 0.3, 0.5), 128);
+    }
+
+    /// Updates a raster step by step, as while painting, and compares it with a new one.
+    #[test]
+    fn drawing_only_the_changes_gives_the_same() {
+        let mut raster = Raster::new(PHOTO, 600);
+        let mut shown = raster.pixels(raster.whole());
+        let mut check = |strokes: &Strokes| {
+            let area = raster.update(strokes);
+            if let Some(area) = area {
+                // As for the texture, where only the changed part is replaced.
+                let pixels = raster.pixels(area);
+                for (row, pixels) in pixels.chunks_exact(area.width()).enumerate() {
+                    let start = (area.min[1] + row) * raster.size()[0] + area.min[0];
+                    shown[start..start + pixels.len()].copy_from_slice(pixels);
+                }
+            }
+            let expected = drawn(strokes);
+            assert!(shown == expected.pixels(expected.whole()));
+            area
+        };
+        let mut strokes = Strokes::default();
+        let mut history = vec![strokes.clone()];
+        for i in 0..4 {
+            let brush = Brush {
+                size: 20.0 + 10.0 * f64::from(i),
+                softness: 30.0 * f64::from(i),
+                strength: 100.0 - 20.0 * f64::from(i),
+                erase: i == 2,
+            };
+            let start = [0.2 + 0.1 * f64::from(i), 0.3];
+            brush.start(&mut strokes, start, brush.erase);
+            check(&strokes);
+            for step in 1..8 {
+                let step = f64::from(step);
+                strokes.extend([start[0] + 0.05 * step, 0.3 + 0.07 * step], PHOTO);
+                let area = check(&strokes).unwrap();
+                assert!(area.width() < 400, "only a part is drawn");
+            }
+            assert_eq!(check(&strokes), None);
+            history.push(strokes.clone());
+        }
+        // Undo, also several times, and then another stroke.
+        for strokes in history.iter().rev() {
+            check(strokes);
+        }
+        check(&history[4]);
+        let mut other = history[3].clone();
+        paint(&mut other, hard(10.0), &[[0.9, 0.9], [0.95, 0.5]]);
+        check(&other);
+        // Completely outside.
+        paint(&mut other, hard(10.0), &[[1.9, 1.9]]);
+        check(&other);
+    }
+
+    #[test]
+    fn points_are_saved_as_a_short_text() {
+        let mut strokes = Strokes::default();
+        paint(
+            &mut strokes,
+            hard(30.0),
+            &[[0.5, 0.25], [0.6, 0.2], [0.6001, 0.2], [-0.1, 5.0]],
+        );
+        let stroke = strokes.iter().next().unwrap();
+        // The third one is too close to the second one, and the last one too far away.
+        let text = stroke.points_text();
+        assert_eq!(text, "50000 25000 10000 -5000 -70000 180000");
+        let parse = |text: &str| {
+            Stroke::parse(text, stroke.radius, stroke.softness, stroke.strength, false)
+        };
+        assert_eq!(parse(&text).as_ref(), Some(stroke));
+        for bad in ["", "1", "1 2 3", "1 x", "1.5 2"] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        assert!(parse("2000000000 1 2000000000 1").is_some());
+        assert_eq!(Stroke::parse("1 1", f64::NAN, 0.0, 0.0, false), None);
+    }
+}

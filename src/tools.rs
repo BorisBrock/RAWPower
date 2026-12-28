@@ -19,6 +19,7 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
+    brush::Brush,
     color_editor::{self, ColorEdits},
     crop::Crop,
     curve::{self, Curve, Curves},
@@ -803,6 +804,7 @@ pub struct PanelPhoto<'a> {
     pub layer: LayerId,
     /// Whether the photo is shown with the mask of the selected layer.
     pub show_mask: &'a mut bool,
+    pub brush: &'a mut Brush,
     /// All values the photo is shown with.
     pub shown: Stack,
     pub crop: &'a mut Option<Crop>,
@@ -1115,7 +1117,9 @@ impl ToolsPanel {
                             photo.layers,
                             photo.layer,
                             photo.size,
+                            crop,
                             photo.show_mask,
+                            photo.brush,
                         );
                     });
                 }

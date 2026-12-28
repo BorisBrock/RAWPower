@@ -42,10 +42,11 @@ struct Layer {
     // The same as those of the background, which are in `Params`.
     values: array<vec4f, 14>,
     // The place in the photo becomes a distance from the middle, which is 1 at the end
-    // of the mask: factors for x and y for both parts of it, and what to add.
+    // of the mask: factors for x and y for both parts of it, and what to add. For a
+    // painted mask, the first one is its place in `brushes`.
     factors: vec4f,
-    // The last two are where the mask starts to fade out, and 1 if it is a linear one,
-    // which only has the first part.
+    // The last two are where the mask starts to fade out, and its kind: 0 for a radial
+    // one, 1 for a linear one, which only has the first part, and 2 for a painted one.
     offsets: vec4f,
     // Opacity, 1 if the mask is inverted, the number of color edits, and 1 if there is
     // a tone curve.
@@ -132,6 +133,8 @@ const FILTERS = array<vec3f, 6>(
 @group(0) @binding(4) var guides: texture_2d<f32>;
 // A row for each layer, with its tone curves and then its color edits.
 @group(0) @binding(5) var tables: texture_2d<f32>;
+// The masks that are painted with a brush. See brush.rs.
+@group(1) @binding(0) var brushes: texture_2d_array<f32>;
 
 // The layer that `value` is about; 0 is the background.
 var<private> current: u32 = 0u;
@@ -191,9 +194,14 @@ fn layer_count() -> u32 {
 fn mask(layer: u32, place: vec2f) -> f32 {
     let factors = params.layers[layer - 1u].factors;
     let offsets = params.layers[layer - 1u].offsets;
-    let parts = vec2f(dot(factors.xy, place), dot(factors.zw, place)) + offsets.xy;
-    let away = select(length(parts), parts.x, offsets.w > 0.5);
-    let weight = 1.0 - smoothstep(offsets.z, 1.0, away);
+    var weight = 0.0;
+    if offsets.w > 1.5 {
+        weight = textureSampleLevel(brushes, photo_sampler, place, i32(factors.x), 0.0).r;
+    } else {
+        let parts = vec2f(dot(factors.xy, place), dot(factors.zw, place)) + offsets.xy;
+        let away = select(length(parts), parts.x, offsets.w > 0.5);
+        weight = 1.0 - smoothstep(offsets.z, 1.0, away);
+    }
     return select(weight, 1.0 - weight, params.layers[layer - 1u].extras.y > 0.5);
 }
 

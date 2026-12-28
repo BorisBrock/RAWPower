@@ -18,6 +18,7 @@ use rayon::prelude::*;
 use crate::{
     App,
     auto::{ADJUSTED, Adjustment},
+    brush::{Brush, Strokes},
     color_editor::{ColorEdit, MAX_EDITS},
     crop::Crop,
     curve::Curve,
@@ -4649,11 +4650,11 @@ fn layers_are_listed_hidden_moved_and_renamed() {
 fn the_kind_of_a_mask_can_be_changed() {
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     let shape = linear([0.5, 0.25], [0.5, 0.75]);
-    let id = add_layer(&mut h, shape);
+    let id = add_layer(&mut h, shape.clone());
     h.state_mut().selected = id;
     h.state_mut().change_selected(|values| values[0] = 1.0);
     h.run();
-    let mask = |h: &Harness<'_, App>| h.state().layers.find(id).unwrap().mask.shape;
+    let mask = |h: &Harness<'_, App>| h.state().layers.find(id).unwrap().mask.shape.clone();
     assert!(h.query_by_label("Feather").is_none());
     h.get_by_label("Radial").click();
     h.run();
@@ -4872,7 +4873,7 @@ fn denoising_and_sharpening_can_be_in_a_layer_only() {
     let everywhere = develop(&renderer, &photo, &values.into());
     let unedited = develop(&renderer, &photo, &UNEDITED.into());
     let top = linear([0.5, 0.4], [0.5, 0.6]);
-    let half = develop(&renderer, &photo, &layered(top, values));
+    let half = develop(&renderer, &photo, &layered(top.clone(), values));
     let (upper, lower) = (..150 * 600, 250 * 600..);
     assert!(farthest(&half[upper], &everywhere[upper]) < 1e-3);
     assert!(farthest(&half[lower.clone()], &unedited[lower.clone()]) < 1e-3);
@@ -4930,7 +4931,8 @@ fn masks_stay_in_place_in_a_crop_and_can_be_dragged() {
     drag(&mut h, from, from + vec2(0.0, -90.0), Modifiers::NONE);
     h.run();
     assert_eq!(h.state().view, view);
-    let Shape::Linear { from: start, to } = h.state().layers.find(id).unwrap().mask.shape else {
+    let shape = h.state().layers.find(id).unwrap().mask.shape.clone();
+    let Shape::Linear { from: start, to } = shape else {
         unreachable!()
     };
     assert!(
@@ -4945,8 +4947,8 @@ fn masks_stay_in_place_in_a_crop_and_can_be_dragged() {
     // One step for the whole drag.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run();
-    let shape = h.state().layers.find(id).unwrap().mask.shape;
-    assert_eq!(shape, linear([0.5, 0.45], [0.5, 0.55]));
+    let shape = &h.state().layers.find(id).unwrap().mask.shape;
+    assert_eq!(*shape, linear([0.5, 0.45], [0.5, 0.55]));
 }
 
 #[test]
@@ -5024,6 +5026,342 @@ fn layers_screenshot() {
     drag(&mut h, at, at + vec2(30.0, 10.0), Modifiers::NONE);
     h.run();
     h.render().unwrap().save("target/layers.png").unwrap();
+}
+
+/// A mask with one stroke through these places.
+fn painted(brush: Brush, places: &[[f64; 2]]) -> Strokes {
+    let mut strokes = Strokes::default();
+    brush.start(&mut strokes, places[0], brush.erase);
+    for place in &places[1..] {
+        strokes.extend(*place, vec2(600.0, 400.0));
+    }
+    strokes
+}
+
+const HARD: Brush = Brush {
+    size: 40.0,
+    softness: 0.0,
+    strength: 100.0,
+    erase: false,
+};
+
+fn strokes(h: &Harness<'_, App>, id: LayerId) -> Strokes {
+    match &h.state().layers.find(id).unwrap().mask.shape {
+        Shape::Brush(strokes) => strokes.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Selects a new layer with an empty mask that makes the photo brighter.
+fn brush_layer(h: &mut Harness<'_, App>) -> LayerId {
+    let id = add_layer(h, Shape::Brush(Strokes::default()));
+    h.state_mut().selected = id;
+    h.state_mut().painting.brush = HARD;
+    h.state_mut().change_selected(|values| values[0] = 2.0);
+    h.run();
+    id
+}
+
+/// Paints between two places in the canvas.
+fn paint(h: &mut Harness<'_, App>, from: [f32; 2], to: [f32; 2], modifiers: Modifiers) {
+    let [from, to] = [from, to].map(|at| canvas(h).lerp_inside(Vec2::from(at)));
+    drag(h, from, to, modifiers);
+    h.run();
+}
+
+#[test]
+#[ignore]
+fn masks_are_painted_erased_and_undone() {
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let id = brush_layer(&mut h);
+    let dark = pixel(&mut h, 0.5, 0.5)[0];
+    let view = h.state().view;
+    paint(&mut h, [0.3, 0.5], [0.7, 0.5], Modifiers::NONE);
+    assert_eq!(h.state().view, view);
+    assert_eq!(strokes(&h, id).iter().count(), 1);
+    // Without the circle of the brush.
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    let bright = pixel(&mut h, 0.5, 0.5)[0];
+    assert!(bright > dark + 60, "{bright} {dark}");
+    assert_eq!(pixel(&mut h, 0.5, 0.68)[0], dark);
+
+    // Erasing with the key, or for as long as Ctrl is held.
+    press(&mut h, Key::E);
+    assert!(h.state().painting.brush.erase);
+    paint(&mut h, [0.3, 0.5], [0.3, 0.52], Modifiers::NONE);
+    press(&mut h, Key::E);
+    paint(&mut h, [0.7, 0.5], [0.7, 0.52], Modifiers::COMMAND);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    assert_eq!(strokes(&h, id).iter().filter(|s| s.erase).count(), 2);
+    for (x, expected) in [(0.3, dark), (0.5, bright), (0.7, dark)] {
+        assert_eq!(pixel(&mut h, x, 0.5)[0], expected, "{x}");
+    }
+    // A single click is also a stroke, and two of them do not zoom.
+    let at = canvas(&h).lerp_inside(vec2(0.5, 0.68));
+    click(&mut h, at);
+    click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().view, view);
+    assert_eq!(strokes(&h, id).iter().count(), 5);
+
+    // Each stroke is one step.
+    for (count, x, expected) in [
+        (4, 0.7, dark),
+        (3, 0.7, dark),
+        (2, 0.7, bright),
+        (1, 0.3, bright),
+        (0, 0.5, dark),
+    ] {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.hover_at(pos2(5.0, 5.0));
+        h.run();
+        assert_eq!(strokes(&h, id).iter().count(), count);
+        assert_eq!(pixel(&mut h, x, 0.5)[0], expected, "{count}");
+    }
+}
+
+#[test]
+#[ignore]
+fn the_photo_can_be_moved_and_the_brush_resized_while_painting() {
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let id = brush_layer(&mut h);
+    h.state_mut().view.set_zoom(1.5);
+    h.run();
+    let view = h.state().view;
+    h.key_down(Key::Space);
+    h.step();
+    paint(&mut h, [0.5, 0.5], [0.4, 0.4], Modifiers::NONE);
+    h.key_up(Key::Space);
+    h.run();
+    assert_ne!(h.state().view, view);
+    assert!(strokes(&h, id).is_empty());
+    let view = h.state().view;
+    let [from, to] = [0.5, 0.6].map(|at| canvas(&h).lerp_inside(Vec2::splat(at)));
+    h.hover_at(from);
+    h.step();
+    for (pos, pressed) in [(from, true), (to, false)] {
+        h.hover_at(pos);
+        h.step();
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Middle,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run();
+    assert_ne!(h.state().view, view);
+    assert!(strokes(&h, id).is_empty());
+
+    let view = h.state().view;
+    press(&mut h, Key::CloseBracket);
+    assert_eq!(h.state().painting.brush.size, 44.0);
+    press(&mut h, Key::OpenBracket);
+    assert_eq!(h.state().painting.brush.size, 40.0);
+    let at = canvas(&h).center();
+    h.hover_at(at);
+    h.step();
+    let wheel = |h: &mut Harness<'_, App>, modifiers: Modifiers| {
+        h.input_mut().modifiers = modifiers;
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 2.0),
+            modifiers,
+        });
+        h.run_steps(30);
+        h.input_mut().modifiers = Modifiers::NONE;
+    };
+    wheel(&mut h, Modifiers::SHIFT);
+    assert_eq!(h.state().painting.brush.size, 48.0);
+    assert_eq!(h.state().view, view);
+    wheel(&mut h, Modifiers::NONE);
+    assert_eq!(h.state().painting.brush.size, 48.0);
+    assert_ne!(h.state().view, view);
+
+    // Another layer does not get any strokes, and the photo moves again.
+    h.state_mut().selected = BACKGROUND;
+    h.run();
+    let view = h.state().view;
+    paint(&mut h, [0.5, 0.5], [0.4, 0.4], Modifiers::NONE);
+    assert_ne!(h.state().view, view);
+    assert!(strokes(&h, id).is_empty());
+}
+
+#[test]
+#[ignore]
+fn an_empty_brush_layer_shows_its_mask_until_it_is_used() {
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let at = h.get_by_label("+ Brush").rect().center();
+    click(&mut h, at);
+    h.run();
+    let id = h.state().selected;
+    h.state_mut().painting.brush = HARD;
+    paint(&mut h, [0.3, 0.5], [0.7, 0.5], Modifiers::NONE);
+    let [r, g, _] = pixel(&mut h, 0.4, 0.5);
+    assert!(r > g + 50, "{r} {g}");
+    h.state_mut().change_selected(|values| values[0] = 1.0);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    let [r, g, _] = pixel(&mut h, 0.4, 0.5);
+    assert!(r.abs_diff(g) <= 1, "{r} {g}");
+
+    // The settings are only there for a brush.
+    for name in ["Size", "Softness", "Strength"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    h.get_by_label("Clear mask").click();
+    h.run();
+    assert!(strokes(&h, id).is_empty());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(!strokes(&h, id).is_empty());
+    h.get_by_label("Linear").click();
+    h.run();
+    assert!(h.query_by_label("Clear mask").is_none());
+}
+
+#[test]
+#[ignore]
+fn painted_masks_stay_in_place_in_a_rotated_crop() {
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let id = brush_layer(&mut h);
+    let crop = Crop {
+        rect: Rect::from_min_max(pos2(0.3, 0.2), pos2(0.8, 0.7)),
+        angle: 15.0,
+        aspect: None,
+    };
+    h.state_mut().crop = Some(crop);
+    h.state_mut().painting.brush.size = 20.0;
+    h.run();
+    let (at, beside) = ([0.6, 0.4], [0.75, 0.4]);
+    let dark = pixel(&mut h, at[0], at[1])[0];
+    paint(&mut h, at, at, Modifiers::NONE);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    // It is where the pointer was.
+    assert!(pixel(&mut h, at[0], at[1])[0] > dark + 60);
+    assert_eq!(pixel(&mut h, beside[0], beside[1])[0], dark);
+    assert_eq!(strokes(&h, id).iter().count(), 1);
+}
+
+#[test]
+#[ignore]
+fn several_painted_masks_do_not_get_mixed_up() {
+    let renderer = renderer();
+    let photo = renderer.upload(&grey_photo(|_, _| 0.05)).unwrap();
+    let mut values = UNEDITED;
+    values[0] = 2.0;
+    let level = |values: Values| develop(&renderer, &photo, &values.into())[0][0];
+    let (dark, bright) = (level(UNEDITED), level(values));
+    let mut stack = Stack::from(UNEDITED);
+    let places = [[0.2, 0.3], [0.5, 0.6], [0.8, 0.3]];
+    let mut ids = Vec::new();
+    let check = |stack: &Stack, covered: &[bool]| {
+        // Also with a new texture, as for the export.
+        let fresh = renderer.upload(&grey_photo(|_, _| 0.05)).unwrap();
+        for photo in [&photo, &fresh] {
+            let pixels = develop(&renderer, photo, stack);
+            for (place, covered) in places.iter().zip(covered) {
+                let at = (place[1] * 400.0) as usize * 600 + (place[0] * 600.0) as usize;
+                let expected = if *covered { bright } else { dark };
+                assert!((pixels[at][0] - expected).abs() < 0.003, "{place:?}");
+            }
+        }
+    };
+    for (i, place) in places.iter().enumerate() {
+        let shape = Shape::Brush(painted(HARD, &[*place]));
+        let id = stack.layers.add(shape).unwrap();
+        stack.layers.change(id, |layer| layer.values = values);
+        ids.push(id);
+        check(&stack, &[0, 1, 2].map(|place| place <= i));
+    }
+    stack.layers.shift(ids[0], true);
+    check(&stack, &[true; 3]);
+    let all = stack.clone();
+    stack.layers.remove(ids[1]);
+    check(&stack, &[true, false, true]);
+    // Hidden, painted, and shown again.
+    stack.layers.change(ids[0], |layer| layer.visible = false);
+    check(&stack, &[false, false, true]);
+    stack.layers.change(ids[0], |layer| {
+        layer.visible = true;
+        layer.mask.shape = Shape::Brush(painted(HARD, &[places[1]]));
+    });
+    check(&stack, &[false, true, true]);
+    check(&all, &[true; 3]);
+    let mut inverted = all;
+    for id in &ids[1..] {
+        inverted.layers.remove(*id);
+    }
+    (inverted.layers).change(ids[0], |layer| layer.mask.inverted = true);
+    check(&inverted, &[false, true, true]);
+}
+
+/// `cargo test --release brush_speed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn brush_speed() {
+    use crate::brush::Raster;
+    // It would take very long without optimizations.
+    let count = if cfg!(debug_assertions) { 10 } else { 100 };
+    let photo = vec2(6000.0, 4000.0);
+    for (name, size) in [("usual", 40.0), ("largest", 100.0)] {
+        let brush = Brush {
+            size,
+            ..Default::default()
+        };
+        let mut raster = Raster::new(photo, 2048);
+        let mut strokes = Strokes::default();
+        brush.start(&mut strokes, [0.1, 0.5], false);
+        raster.update(&strokes);
+        let mut times = Vec::new();
+        for step in 1..=60 {
+            let step = f64::from(step) / 60.0;
+            let at = [0.1 + 0.8 * step, 0.5 + 0.3 * (step * 12.0).sin()];
+            strokes.extend(at, photo);
+            let start = Instant::now();
+            if let Some(area) = raster.update(&strokes) {
+                raster.pixels(area);
+            }
+            times.push(start.elapsed());
+        }
+        times.sort();
+        println!("{name}: {:.2?} usual, {:.2?} slowest", times[30], times[59]);
+        // As when a photo is opened, or something in the middle was undone.
+        for i in 0..count - 1 {
+            let y = f64::from(i % 10) / 10.0;
+            brush.start(&mut strokes, [0.1, y], i % 7 == 0);
+            for step in 1..=60 {
+                strokes.extend([0.1 + f64::from(step) / 75.0, y], photo);
+            }
+        }
+        let start = Instant::now();
+        Raster::new(photo, 2048).update(&strokes);
+        println!("{name}: {:.2?} for {count} long strokes", start.elapsed());
+    }
+}
+
+#[test]
+#[ignore]
+fn brush_screenshot() {
+    let mut h = gpu_app(&colorful_photo());
+    h.set_size(vec2(SIZE.x, 1000.0));
+    h.run();
+    let at = h.get_by_label("+ Brush").rect().center();
+    click(&mut h, at);
+    h.run();
+    for (from, to) in [([0.3, 0.4], [0.6, 0.45]), ([0.6, 0.45], [0.5, 0.65])] {
+        paint(&mut h, from, to, Modifiers::NONE);
+    }
+    h.render().unwrap().save("target/brush.png").unwrap();
+    // The panel is as narrow as possible.
+    let at = pos2(SIZE.x - 330.0, 500.0);
+    drag(&mut h, at, at + vec2(300.0, 0.0), Modifiers::NONE);
+    h.run();
+    h.render().unwrap().save("target/brush-narrow.png").unwrap();
 }
 
 /// A gradient with tones as in a normal photo, and this many stops more light.

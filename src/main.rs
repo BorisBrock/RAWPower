@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auto;
+mod brush;
 mod color_editor;
 mod crop;
 mod curve;
@@ -60,7 +61,7 @@ use export_dialog::{Answer, ExportDialog, Scope};
 use gpu::{GpuPhoto, Output, Renderer};
 use histogram::Histogram;
 use info::InfoLoader;
-use layers::{BACKGROUND, LayerId, Layers, Place, Stack};
+use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_STEP};
 use library::{EditsRequest, Library};
 use loader::Loader;
 use navigator::Picture;
@@ -68,7 +69,7 @@ use picker::Picker;
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
 use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values};
-use viewer::View;
+use viewer::{Controls, View};
 
 const TITLE: &str = "Raw Power";
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -88,6 +89,10 @@ const AUTO: Key = Key::A;
 const PICK: Key = Key::P;
 /// Shows the mask of the selected layer.
 const MASK: Key = Key::M;
+/// Switches between painting and erasing.
+const ERASE: Key = Key::E;
+const SMALLER: Key = Key::OpenBracket;
+const LARGER: Key = Key::CloseBracket;
 const SWAP: Key = Key::X;
 /// The same key as `SWAP`, which only works while cropping.
 const REJECT: Key = Key::X;
@@ -162,6 +167,7 @@ struct App {
     selected: LayerId,
     /// Whether the photo is shown with its mask.
     show_mask: bool,
+    painting: Painting,
     /// Copied edits, and the name of their photo. The crop is not among them,
     /// as it rarely fits another photo, and neither are the layers.
     copied: Option<(String, Values)>,
@@ -232,6 +238,7 @@ impl App {
             layers: Layers::default(),
             selected: BACKGROUND,
             show_mask: false,
+            painting: Painting::default(),
             copied: None,
             crop_tool: None,
             picker: renderer.map(Picker::new),
@@ -578,6 +585,7 @@ impl App {
             selected: &mut self.selected,
             layer,
             show_mask: &mut self.show_mask,
+            brush: &mut self.painting.brush,
             shown,
             crop: &mut self.crop,
             info: self.info.get(),
@@ -991,6 +999,17 @@ impl App {
             if key(MASK) {
                 self.show_mask = !self.show_mask && self.selected != BACKGROUND;
             }
+            if self.can_paint() {
+                let brush = &mut self.painting.brush;
+                if key(ERASE) {
+                    brush.erase = !brush.erase;
+                }
+                for (wanted, change) in [(SMALLER, -WHEEL_STEP), (LARGER, WHEEL_STEP)] {
+                    if key(wanted) {
+                        brush.resize(change);
+                    }
+                }
+            }
             if key(AUTO) {
                 self.start_auto();
             }
@@ -1344,6 +1363,13 @@ impl App {
         }
     }
 
+    /// Whether dragging in the photo paints the mask of the selected layer.
+    fn can_paint(&self) -> bool {
+        let layer = self.layers.find(self.selected);
+        let is_painted = layer.is_some_and(|layer| matches!(layer.mask.shape, Shape::Brush(_)));
+        is_painted && !self.picking && !self.compare && self.crop_tool.is_none()
+    }
+
     fn canvas(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         // Leaves the edges to the splitters, which could not be grabbed otherwise.
@@ -1368,7 +1394,11 @@ impl App {
         let stack = self.shown_stack();
         let shown = stack.values(self.selected);
         let selection = shown.and_then(|values| self.tools.shown_color_edit(values));
-        let show_mask = self.show_mask && !self.compare && self.selected != BACKGROUND;
+        let can_paint = self.can_paint();
+        // Without any edits, nobody could see what they are painting.
+        let is_neutral = can_paint && *self.selected_values() == UNEDITED;
+        let show_mask =
+            (self.show_mask || is_neutral) && !self.compare && self.selected != BACKGROUND;
         let time = ui.input(|i| i.time);
         match self.loader.as_ref().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {
@@ -1384,8 +1414,14 @@ impl App {
                 } else {
                     let crop = self.crop.unwrap_or(Crop::WHOLE);
                     let size = crop.size(photo.size());
-                    let can_click = !self.picking && time - self.last_pick > AFTER_PICKING;
-                    let rect = self.view.update(ui, &response, area, size, can_click);
+                    let controls = match can_paint {
+                        true => self.painting.controls(ui),
+                        false => Controls {
+                            click: !self.picking && time - self.last_pick > AFTER_PICKING,
+                            ..Controls::ALL
+                        },
+                    };
+                    let rect = self.view.update(ui, &response, area, size, controls);
                     let (visible, uv) = viewer::visible_part(rect, area);
                     if visible.is_positive() {
                         let corners = [uv.left_top(), uv.right_top(), uv.left_bottom()]
@@ -1404,6 +1440,7 @@ impl App {
                         self.layers.change(self.selected, |layer| {
                             let is_new = layer.values == UNEDITED;
                             layers::edit_mask(ui, area, &place, layer, visible || is_new);
+                            self.painting.paint(ui, &response, &place, layer);
                         });
                     }
                     if let Some(picker) = &mut self.picker {
@@ -1456,8 +1493,8 @@ impl App {
             None => {
                 // The thumbnail stands in until the photo is ready.
                 if let Some(thumbnail) = self.library.selected_thumbnail() {
-                    let rect =
-                        View::default().update(ui, &response, area, thumbnail.size_vec2(), true);
+                    let size = thumbnail.size_vec2();
+                    let rect = View::default().update(ui, &response, area, size, Controls::ALL);
                     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                     ui.painter()
                         .image(thumbnail.id(), rect, uv, Color32::from_gray(200));
