@@ -14,6 +14,7 @@ mod navigator;
 mod preview;
 mod profile;
 mod raw;
+mod settings;
 mod sidecar;
 mod slider;
 #[cfg(test)]
@@ -46,12 +47,14 @@ use info::InfoLoader;
 use library::{EditsRequest, Library};
 use loader::Loader;
 use navigator::Picture;
+use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
 use tools::{DENOISE, DENOISE_FULLY, PanelPhoto, Request, ToolsPanel, Values};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 const FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
 const ACTUAL_SIZE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
 const ZOOM_IN: [KeyboardShortcut; 2] = [
@@ -100,6 +103,7 @@ struct App {
     denoiser: Option<Denoiser>,
     /// Set while asking whether to download the model for it.
     confirm_download: bool,
+    settings: SettingsDialog,
     info: InfoLoader,
     tools: ToolsPanel,
     view: View,
@@ -155,6 +159,7 @@ impl App {
             renderer,
             denoiser: None,
             confirm_download: false,
+            settings: SettingsDialog::new(None, None, None),
             info: InfoLoader::new(ctx),
             tools: ToolsPanel::default(),
             view: View::default(),
@@ -265,7 +270,7 @@ impl App {
         let mut open = self.shortcuts(ctx);
         let can_open = self.dialog.is_none();
         let panel = Frame::new()
-            .fill(theme::BACKGROUND)
+            .fill(theme::background())
             .inner_margin(Margin::same(12));
         // Always leaves some room for the photo.
         let max_width = ctx.content_rect().width() * 0.4;
@@ -276,8 +281,16 @@ impl App {
             .width_range(170.0..=max_width.max(170.0))
             .frame(panel)
             .show(ctx, |ui| {
-                open |= self.library.ui(ui, can_open, &ctx.format_shortcut(&OPEN));
+                let shortcuts = [&OPEN, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
+                let shortcuts = shortcuts.each_ref().map(String::as_str);
+                open |= self.library.ui(ui, can_open, shortcuts);
             });
+        if self.library.take_settings_request() {
+            self.settings.open(ctx);
+        }
+        if let Err(error) = self.settings.show(ctx) {
+            self.warning = Some(error);
+        }
         if self.library.take_trash_request() {
             self.confirm_trash = Some(self.library.rejected_paths());
         }
@@ -314,10 +327,10 @@ impl App {
             });
         let view = self.view;
         CentralPanel::default()
-            .frame(Frame::new().fill(theme::CANVAS))
+            .frame(Frame::new().fill(theme::canvas()))
             .show(ctx, |ui| {
                 let bar = Frame::new()
-                    .fill(theme::BACKGROUND)
+                    .fill(theme::background())
                     .inner_margin(Margin::symmetric(12, 8));
                 TopBottomPanel::top("toolbar")
                     .frame(bar)
@@ -326,7 +339,7 @@ impl App {
                 self.canvas(ui);
                 if let Some(warning) = &self.warning {
                     let bottom = area.with_min_y(area.bottom() - 70.0);
-                    show_message(ui, bottom, warning, theme::ACCENT, true);
+                    show_message(ui, bottom, warning, theme::accent(), true);
                 }
             });
         // The navigator was drawn before these changes.
@@ -434,9 +447,9 @@ impl App {
             let text = "Removing noise needs the model Okeinla 1.0. It is downloaded once from \
                 huggingface.co (117 MB). After that, everything happens on your computer; your \
                 photos are never uploaded.";
-            ui.label(RichText::new(text).color(theme::TEXT_DIM));
+            ui.label(RichText::new(text).color(theme::text_dim()));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("License: GPL-3.0").color(theme::TEXT_DIM));
+                ui.label(RichText::new("License: GPL-3.0").color(theme::text_dim()));
                 ui.hyperlink_to("About the model", "https://github.com/AyedaOk/okeinla");
             });
             ui.add_space(8.0);
@@ -565,7 +578,7 @@ impl App {
             ui.add_space(4.0);
             let text = "This includes their edits and ratings. JPEG copies of RAW photos stay. \
                 You can restore the photos from the trash of your system.";
-            ui.label(RichText::new(text).color(theme::TEXT_DIM));
+            ui.label(RichText::new(text).color(theme::text_dim()));
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 confirmed = ui.button("Move to trash").clicked();
@@ -611,10 +624,14 @@ impl App {
 
     /// Returns true if the user wants to open a folder.
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
-        if self.confirm_trash.is_some() || self.confirm_download {
+        if self.confirm_trash.is_some() || self.confirm_download || self.settings.is_open() {
             return false;
         }
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
+        if pressed(&SETTINGS) {
+            self.settings.open(ctx);
+            return false;
+        }
         if pressed(&FIT) {
             self.view.fit();
         }
@@ -847,7 +864,7 @@ impl App {
                 let zoom = format!("{:.0}%", self.view.zoom() * 100.0);
                 ui.add_sized(
                     [42.0, 20.0],
-                    egui::Label::new(RichText::new(zoom).color(theme::TEXT_DIM)),
+                    egui::Label::new(RichText::new(zoom).color(theme::text_dim())),
                 );
                 if ui.button("+").on_hover_text(zoom_in).clicked() {
                     self.view.zoom_in();
@@ -936,7 +953,7 @@ impl App {
             } else {
                 "Open a folder to start"
             };
-            show_message(ui, area, message, theme::TEXT_DIM, false);
+            show_message(ui, area, message, theme::text_dim(), false);
             return;
         };
         let mut action = None;
@@ -969,7 +986,7 @@ impl App {
                 }
                 if self.compare {
                     let badge = area.with_max_y(area.top() + 56.0);
-                    show_message(ui, badge, "Original", theme::TEXT, true);
+                    show_message(ui, badge, "Original", theme::text(), true);
                 }
                 let complete = |loader: &Loader| loader.is_complete(current);
                 if !self.loader.as_ref().is_some_and(complete) {
@@ -980,7 +997,7 @@ impl App {
             }
             Some(Err(error)) => {
                 let message = format!("Could not open {}\n{error}", file_name(current));
-                show_message(ui, area, &message, theme::ACCENT, false);
+                show_message(ui, area, &message, theme::accent(), false);
             }
             None => {
                 // The thumbnail stands in until the photo is ready.
@@ -998,8 +1015,8 @@ impl App {
 }
 
 fn show_spinner(ui: &Ui, center: egui::Pos2, radius: f32) {
-    ui.painter().circle_filled(center, radius, theme::PANEL);
-    let spinner = Spinner::new().color(theme::ACCENT);
+    ui.painter().circle_filled(center, radius, theme::panel());
+    let spinner = Spinner::new().color(theme::accent());
     spinner.paint_at(ui, Rect::from_center_size(center, vec2(radius, radius)));
 }
 
@@ -1010,7 +1027,7 @@ fn show_message(ui: &Ui, area: Rect, message: &str, color: Color32, card: bool) 
     let galley = painter.layout(message.to_owned(), font, color, width);
     let rect = Align2::CENTER_CENTER.anchor_size(area.center(), galley.size());
     if card {
-        painter.rect_filled(rect.expand2(vec2(12.0, 6.0)), 8.0, theme::PANEL);
+        painter.rect_filled(rect.expand2(vec2(12.0, 6.0)), 8.0, theme::panel());
     }
     painter.galley(rect.min, galley, color);
 }
@@ -1111,13 +1128,16 @@ fn main() -> eframe::Result {
         TITLE,
         options,
         Box::new(|cc| {
-            theme::apply(&cc.egui_ctx);
-            let cache = dirs::cache_dir().map(|dir| dir.join("raw-power/thumbnails"));
-            let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), cache);
+            let cache = |name| Some(dirs::cache_dir()?.join("raw-power").join(name));
+            let (thumbnails, denoised) = (cache("thumbnails"), cache("denoised"));
+            let file = dirs::config_dir().map(|dir| dir.join("raw-power/settings.json"));
+            let settings = SettingsDialog::new(file, thumbnails.clone(), denoised.clone());
+            theme::apply(&cc.egui_ctx, settings.settings.look);
+            let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), thumbnails);
+            app.settings = settings;
             if let Some(folder) = dirs::data_dir() {
                 let model = folder.join("raw-power/models").join(denoise::MODEL_FILE);
-                let cache = dirs::cache_dir().map(|dir| dir.join("raw-power/denoised"));
-                app.enable_denoise(&cc.egui_ctx, model, cache);
+                app.enable_denoise(&cc.egui_ctx, model, denoised);
             }
             if let Some(folder) = dirs::config_dir() {
                 app.tools = ToolsPanel::load(folder.join("raw-power/tools.json"));

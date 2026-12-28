@@ -516,20 +516,20 @@ impl CropTool {
             (Some(Grab::Rotate), _) => format!("{:+.1}°", self.angle),
             (Some(Grab::Level), Some(drag)) => {
                 if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                    let stroke = Stroke::new(2.0_f32, theme::ACCENT);
+                    let stroke = Stroke::new(2.0_f32, theme::accent());
                     painter.line_segment([drag.from, pointer], stroke);
-                    painter.circle_filled(drag.from, 4.0, theme::ACCENT);
-                    painter.circle_filled(pointer, 4.0, theme::ACCENT);
+                    painter.circle_filled(drag.from, 4.0, theme::accent());
+                    painter.circle_filled(pointer, 4.0, theme::accent());
                 }
                 return;
             }
             _ => return,
         };
         let font = FontId::proportional(13.0);
-        let galley = painter.layout_no_wrap(text, font, theme::TEXT);
+        let galley = painter.layout_no_wrap(text, font, theme::text());
         let rect = Align2::CENTER_CENTER.anchor_size(frame.center(), galley.size());
-        painter.rect_filled(rect.expand2(vec2(10.0, 5.0)), 6.0, theme::PANEL);
-        painter.galley(rect.min, galley, theme::TEXT);
+        painter.rect_filled(rect.expand2(vec2(10.0, 5.0)), 6.0, theme::panel());
+        painter.galley(rect.min, galley, theme::text());
     }
 
     fn size_text(&self) -> String {
@@ -543,16 +543,16 @@ impl CropTool {
         let mut action = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Crop").size(16.0));
-            ui.label(RichText::new(self.size_text()).color(theme::TEXT_DIM));
+            ui.label(RichText::new(self.size_text()).color(theme::text_dim()));
         });
         Frame::new()
-            .fill(theme::PANEL)
-            .stroke(Stroke::new(1.0_f32, theme::OUTLINE))
+            .fill(theme::panel())
+            .stroke(Stroke::new(1.0_f32, theme::outline()))
             .corner_radius(10)
             .inner_margin(Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Aspect ratio").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Aspect ratio").color(theme::text_dim()));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     let mut chosen = None;
@@ -610,15 +610,15 @@ impl CropTool {
             if ui.add(cancel).on_hover_text("Esc").clicked() {
                 action = Some(Action::Cancel);
             }
-            let done = RichText::new("Done").color(theme::BACKGROUND);
-            let done = Button::new(done).fill(theme::ACCENT).min_size(size);
+            let done = RichText::new("Done").color(theme::on_accent());
+            let done = Button::new(done).fill(theme::accent()).min_size(size);
             if ui.add(done).on_hover_text("Enter").clicked() {
                 action = Some(Action::Done);
             }
         });
         let hint = "Drag the frame to resize or move it, and drag outside of it to rotate.\n\
                     Shift keeps the shape. Alt resizes from the middle.";
-        ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_DIM));
+        ui.label(RichText::new(hint).size(11.0).color(theme::text_dim()));
         action
     }
 }

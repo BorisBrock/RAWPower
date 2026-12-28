@@ -88,10 +88,10 @@ pub fn show(ui: &mut Ui, bins: Option<&Bins>) {
     let size = vec2(ui.available_width(), HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 5.0, theme::FIELD);
+    painter.rect_filled(rect, 5.0, theme::HISTOGRAM);
     for quarter in 1..4 {
         let x = rect.left() + rect.width() * quarter as f32 / 4.0;
-        painter.vline(x, rect.y_range(), (1.0, theme::PANEL));
+        painter.vline(x, rect.y_range(), (1.0, theme::HISTOGRAM_LINE));
     }
     let Some(bins) = bins else {
         return;

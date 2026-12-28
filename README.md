@@ -39,6 +39,10 @@ The project is at an early stage: there is no export yet.
 - **Histogram and info:** camera, lens, exposure, file and location of a photo.
 - **Crop:** a frame with free or fixed aspect ratios, and straightening by
   slider, by turning the photo, or by drawing a line along the horizon.
+- **Settings:** a dark and a light theme, accent colors, and the size of the
+  caches, which can be cleaned. The gear next to "Open folder…" opens them, and
+  they can be searched. They are kept in `raw-power/settings.json` in the folder
+  for settings of your system.
 - **Non-destructive:** edits and ratings are saved automatically in a small JSON file next to
   each photo (`photo.ARW.rawpower.json`). The photo itself is never changed.
 
@@ -64,6 +68,7 @@ So far, the app has only been tested on Linux.
 | Action | Input |
 |---|---|
 | Open a folder | Ctrl+O |
+| Open the settings | Ctrl+, |
 | Previous or next photo | Arrow keys |
 | Rate with 0 to 5 stars, and go to the next photo | 0 to 5 |
 | Reject, and go to the next photo; again to take it back | X |
@@ -82,7 +87,7 @@ So far, the app has only been tested on Linux.
 | Level the horizon while cropping | Ctrl and drag along it |
 | Keep the shape / resize from the middle | Shift / Alt while dragging the frame |
 | Swap landscape and portrait while cropping | X |
-| Search the tools | Ctrl+F |
+| Search the tools, or the settings while they are open | Ctrl+F |
 | Fine slider control | Shift while dragging |
 | Reset a slider | Double-click it |
 | Collapse or expand a tool | Click its name |
@@ -126,7 +131,7 @@ next time. You can go on editing in the meantime.
 
 Denoised photos are kept in `raw-power/denoised` in the folder for caches of your
 system, up to 4 GB, and the network in `raw-power/models` in the one for data. Both
-can be deleted at any time. JPEGs cannot be denoised.
+can be deleted at any time, the photos also in the settings. JPEGs cannot be denoised.
 
 ## JPEG files
 

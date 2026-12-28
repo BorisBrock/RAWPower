@@ -8,8 +8,8 @@ use std::{
 };
 
 use eframe::egui::{
-    Align2, Button, Color32, Context, FontId, Popup, PopupCloseBehavior, Rect, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo,
+    Align, Align2, Button, Color32, Context, FontId, Layout, Popup, PopupCloseBehavior, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo,
     WidgetType, pos2, vec2,
 };
 
@@ -99,6 +99,8 @@ pub struct Library {
     changed: HashMap<PathBuf, Mark>,
     /// Set when the user wants to move the rejected photos to the trash.
     trash_requested: bool,
+    /// Set when the user wants to open the settings.
+    settings_requested: bool,
     /// Set when the user chose this in the menu of a photo.
     edits_request: Option<EditsRequest>,
     /// Whether there are copied edits.
@@ -131,6 +133,7 @@ impl Library {
             undo: Vec::new(),
             changed: HashMap::new(),
             trash_requested: false,
+            settings_requested: false,
             edits_request: None,
             can_paste: false,
             unsaved: Vec::new(),
@@ -362,6 +365,11 @@ impl Library {
         std::mem::take(&mut self.trash_requested)
     }
 
+    /// Whether the user just chose to open the settings.
+    pub fn take_settings_request(&mut self) -> bool {
+        std::mem::take(&mut self.settings_requested)
+    }
+
     /// What the user just chose to do with the edits of the selected photo.
     pub fn take_edits_request(&mut self) -> Option<EditsRequest> {
         self.edits_request.take()
@@ -423,18 +431,29 @@ impl Library {
         }
     }
 
-    /// Shows the panel; returns true if the user wants to open a folder.
-    pub fn ui(&mut self, ui: &mut Ui, can_open: bool, shortcut: &str) -> bool {
+    /// Shows the panel; returns true if the user wants to open a folder. The
+    /// shortcuts are for that, and for the settings.
+    pub fn ui(&mut self, ui: &mut Ui, can_open: bool, shortcuts: [&str; 2]) -> bool {
         self.receive(ui.ctx());
         ui.spacing_mut().item_spacing.y = 8.0;
-        let open = ui
-            .add_enabled_ui(can_open, |ui| {
-                let button = eframe::egui::Button::new(RichText::new("Open folder…").size(14.0));
-                ui.add_sized([ui.available_width(), 32.0], button)
-                    .on_hover_text(shortcut)
+        let size = vec2(ui.available_width(), 32.0);
+        // From the right, so that the first button gets exactly what is left.
+        let layout = Layout::right_to_left(Align::Center);
+        let row = ui.allocate_ui_with_layout(size, layout, |ui| {
+            let [open, settings] = shortcuts;
+            let gear = Button::new(RichText::new("⚙").size(16.0)).min_size(vec2(32.0, 32.0));
+            let gear = ui.add(gear).on_hover_text(format!("Settings ({settings})"));
+            gear.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Settings"));
+            self.settings_requested |= gear.clicked();
+            ui.add_enabled_ui(can_open, |ui| {
+                let button = Button::new(RichText::new("Open folder…").size(14.0));
+                ui.add_sized(ui.available_size(), button)
+                    .on_hover_text(open)
                     .clicked()
             })
-            .inner;
+            .inner
+        });
+        let open = row.inner;
 
         if let Some(folder) = self.folder.clone() {
             ui.horizontal(|ui| {
@@ -446,25 +465,19 @@ impl Library {
                 } else {
                     format!("{shown} of {all}")
                 };
-                let count = RichText::new(count).color(theme::TEXT_DIM);
-                ui.with_layout(
-                    eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                    |ui| {
-                        ui.label(count)
-                            .on_hover_text("Number of photos in this folder");
-                        if all > 0 {
-                            self.filter_button(ui);
-                        }
-                        let name = RichText::new(file_name(&folder)).size(14.0);
-                        ui.with_layout(
-                            eframe::egui::Layout::left_to_right(eframe::egui::Align::Center),
-                            |ui| {
-                                ui.add(eframe::egui::Label::new(name).truncate())
-                                    .on_hover_text(folder.display().to_string());
-                            },
-                        );
-                    },
-                );
+                let count = RichText::new(count).color(theme::text_dim());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(count)
+                        .on_hover_text("Number of photos in this folder");
+                    if all > 0 {
+                        self.filter_button(ui);
+                    }
+                    let name = RichText::new(file_name(&folder)).size(14.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(eframe::egui::Label::new(name).truncate())
+                            .on_hover_text(folder.display().to_string());
+                    });
+                });
             });
         }
 
@@ -484,7 +497,7 @@ impl Library {
         if let Some(message) = message {
             ui.add_space(12.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(message).color(theme::TEXT_DIM));
+                ui.label(RichText::new(message).color(theme::text_dim()));
             });
             // Fill the panel, or it would shrink to its contents.
             ui.allocate_space(ui.available_size());
@@ -629,9 +642,9 @@ impl Library {
 
         let frame = Rect::from_min_size(rect.min, vec2(rect.width(), image_height));
         let fill = if response.hovered() {
-            theme::OUTLINE
+            theme::outline()
         } else {
-            theme::PANEL
+            theme::panel()
         };
         let painter = ui.painter().with_clip_rect(ui.clip_rect());
         painter.rect_filled(frame, 6.0, fill);
@@ -651,7 +664,7 @@ impl Library {
                     Align2::CENTER_CENTER,
                     "No preview",
                     FontId::proportional(11.0),
-                    theme::TEXT_DIM,
+                    theme::text_dim(),
                 );
             }
             Cell::Empty => {}
@@ -666,20 +679,24 @@ impl Library {
             painter.galley(space.min + vec2(4.0, 1.0), galley, color);
         };
         if mark.stars > 0 {
-            badge(star_text(mark.stars), Align2::LEFT_BOTTOM, theme::ACCENT);
+            badge(
+                star_text(mark.stars),
+                Align2::LEFT_BOTTOM,
+                theme::accent_on_photo(),
+            );
         }
         if mark.rejected {
-            badge("Rejected".to_owned(), Align2::LEFT_TOP, theme::TEXT);
+            badge("Rejected".to_owned(), Align2::LEFT_TOP, theme::ON_PHOTO);
         }
         if selected {
-            let stroke = Stroke::new(2.0_f32, theme::ACCENT);
+            let stroke = Stroke::new(2.0_f32, theme::accent());
             painter.rect_stroke(frame, 6.0, stroke, StrokeKind::Inside);
         }
 
         let color = if selected {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         };
         let mut job = eframe::egui::text::LayoutJob::simple_singleline(
             name,

@@ -34,7 +34,7 @@ pub enum Picture<'a> {
 pub fn show(ui: &mut Ui, view: &mut View, picture: &Picture, crop: Option<Crop>, values: &Values) {
     let size = vec2(ui.available_width(), HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, 5.0, theme::FIELD);
+    ui.painter().rect_filled(rect, 5.0, theme::field());
     match picture {
         Picture::Photo(photo) => {
             let crop = crop.unwrap_or(Crop::WHOLE);
@@ -146,9 +146,9 @@ fn navigate(
         }
     }
     let color = if held || over_frame {
-        theme::ACCENT
+        theme::accent()
     } else {
-        theme::THUMB
+        theme::ON_PHOTO
     };
     painter.rect_stroke(frame, 1.0, Stroke::new(1.5_f32, color), StrokeKind::Inside);
 }

@@ -115,7 +115,7 @@ impl<'a> SettingSlider<'a> {
         let painter = ui.painter();
         let font = FontId::proportional(14.0);
         let left = rect.left_center();
-        let mut text = painter.text(left, Align2::LEFT_CENTER, self.label, font, theme::TEXT);
+        let mut text = painter.text(left, Align2::LEFT_CENTER, self.label, font, theme::text());
         if !self.unit.is_empty() {
             let pos = pos2(text.right() + 6.0, left.y);
             let font = FontId::proportional(11.0);
@@ -124,7 +124,7 @@ impl<'a> SettingSlider<'a> {
                 Align2::LEFT_CENTER,
                 self.unit,
                 font,
-                theme::TEXT_DIM,
+                theme::text_dim(),
             ));
         }
 
@@ -147,9 +147,9 @@ impl<'a> SettingSlider<'a> {
                 WidgetInfo::labeled(eframe::egui::WidgetType::Button, true, name.as_str())
             });
             let color = if reset.hovered() || reset.has_focus() {
-                theme::ACCENT
+                theme::accent()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             };
             let font = FontId::proportional(15.0);
             ui.painter()
@@ -185,15 +185,15 @@ impl<'a> SettingSlider<'a> {
 
         let hovered = ui.rect_contains_pointer(rect);
         let border = if editing {
-            theme::ACCENT
+            theme::accent()
         } else if hovered {
-            theme::TEXT_DIM
+            theme::text_dim()
         } else {
-            theme::OUTLINE
+            theme::outline()
         };
         let stroke = Stroke::new(1.0_f32, border);
         ui.painter()
-            .rect(rect, 5.0, theme::FIELD, stroke, StrokeKind::Inside);
+            .rect(rect, 5.0, theme::field(), stroke, StrokeKind::Inside);
 
         let edit = TextEdit::singleline(&mut buffer)
             .id(id)
@@ -314,19 +314,19 @@ impl<'a> SettingSlider<'a> {
         let bar =
             |a: f32, b: f32| Rect::from_min_max(pos2(a.min(b), y - 1.5), pos2(a.max(b), y + 1.5));
         let painter = ui.painter();
-        painter.rect_filled(bar(x_of(0.0), x_of(1.0)), 1.5, theme::TRACK);
+        painter.rect_filled(bar(x_of(0.0), x_of(1.0)), 1.5, theme::track());
         let tick = Rect::from_center_size(pos2(default_x, y), vec2(2.0, 9.0));
-        painter.rect_filled(tick, 1.0, theme::TRACK);
-        painter.rect_filled(bar(origin_x, thumb_x), 1.5, theme::ACCENT);
+        painter.rect_filled(tick, 1.0, theme::track());
+        painter.rect_filled(bar(origin_x, thumb_x), 1.5, theme::accent());
 
         let thumb: Pos2 = pos2(thumb_x, y);
-        let halo = theme::ACCENT.gamma_multiply(0.25 * glow);
+        let halo = theme::accent().gamma_multiply(0.25 * glow);
         painter.circle_filled(thumb, THUMB_RADIUS + 4.0 * glow, halo);
         painter.circle(
             thumb,
             THUMB_RADIUS,
-            theme::THUMB,
-            Stroke::new(2.0_f32, theme::PANEL.lerp_to_gamma(theme::ACCENT, glow)),
+            theme::thumb(),
+            Stroke::new(2.0_f32, theme::panel().lerp_to_gamma(theme::accent(), glow)),
         );
         response
     }

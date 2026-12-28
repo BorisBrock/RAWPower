@@ -590,7 +590,7 @@ impl GpuPhoto {
         rest[3] = f32::from(self.has_curve);
         rest[4..10].copy_from_slice(&[corner.x, corner.y, right.x, right.y, down.x, down.y]);
         rest[10..12].copy_from_slice(&[self.curve.power, self.curve.middle]);
-        let background = theme::CANVAS.to_array().map(|c| f32::from(c) / 255.0);
+        let background = theme::canvas().to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
         let (min, size) = (in_frame.min, in_frame.size());
         rest[16..PLACE].copy_from_slice(&[min.x, min.y, size.x, size.y]);

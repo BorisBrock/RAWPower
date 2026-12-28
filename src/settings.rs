@@ -1,0 +1,550 @@
+//! The settings of the app and the dialog to change them.
+//!
+//! To add a setting: add an entry to `ENTRIES`, and show it in
+//! `SettingsDialog::entry`. If it has to be kept, add it to `Settings` as well.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+};
+
+use eframe::egui::{
+    Align, Button, Context, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modal, Modifiers,
+    RichText, ScrollArea, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    theme::{self, Accent, Look, Theme},
+    tools::{card, matches, search_field, soon},
+};
+
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Group {
+    General,
+    Storage,
+    About,
+}
+
+impl Group {
+    const ALL: [Self; 3] = [Self::General, Self::Storage, Self::About];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Storage => "Storage",
+            Self::About => "About",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Theme,
+    Accent,
+    Language,
+    /// Position in `SettingsDialog::caches`.
+    Cache(usize),
+    Version,
+    Links,
+}
+
+struct Entry {
+    name: &'static str,
+    /// Further words the search finds it by, in lower case.
+    keywords: &'static str,
+    group: Group,
+    content: Content,
+}
+
+const ENTRIES: [Entry; 7] = [
+    Entry {
+        name: "Theme",
+        keywords: "appearance dark light mode color colour",
+        group: Group::General,
+        content: Content::Theme,
+    },
+    Entry {
+        name: "Accent color",
+        keywords: "appearance theme colour highlight orange green blue purple pink gray grey",
+        group: Group::General,
+        content: Content::Accent,
+    },
+    Entry {
+        name: "Language",
+        keywords: "english translation locale",
+        group: Group::General,
+        content: Content::Language,
+    },
+    Entry {
+        name: "Thumbnails",
+        keywords: "cache folder clean clear delete disk space previews",
+        group: Group::Storage,
+        content: Content::Cache(0),
+    },
+    Entry {
+        name: "Denoised photos",
+        keywords: "cache folder clean clear delete disk space noise reduction",
+        group: Group::Storage,
+        content: Content::Cache(1),
+    },
+    Entry {
+        name: "Raw Power",
+        keywords: "version copyright license mit author",
+        group: Group::About,
+        content: Content::Version,
+    },
+    Entry {
+        name: "Links",
+        keywords: "github repository source code website issues bug report problem help feedback",
+        group: Group::About,
+        content: Content::Links,
+    },
+];
+
+/// What is kept between starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub look: Look,
+}
+
+impl Settings {
+    /// Unknown values are replaced by the default.
+    fn from_json(json: &Value) -> Self {
+        let name = |key| json.get(key).and_then(Value::as_str);
+        let theme = |theme: &Theme| Some(theme.name()) == name("theme");
+        let accent = |accent: &Accent| Some(accent.name()) == name("accent");
+        Self {
+            look: Look {
+                theme: Theme::ALL.into_iter().find(theme).unwrap_or_default(),
+                accent: Accent::ALL.into_iter().find(accent).unwrap_or_default(),
+            },
+        }
+    }
+
+    fn to_json(self) -> Value {
+        json!({
+            "theme": self.look.theme.name(),
+            "accent": self.look.accent.name(),
+        })
+    }
+}
+
+/// A folder with files that can be made again.
+struct Cache {
+    /// `None` if the system has no place for it.
+    folder: Option<PathBuf>,
+    /// Of the files in it.
+    extension: &'static str,
+    note: &'static str,
+    /// Size in bytes; `None` while it is measured or cleaned.
+    size: Option<u64>,
+    /// Why it could not be cleaned.
+    error: Option<String>,
+}
+
+/// Position of a cache, its size, and why it could not be cleaned.
+type Measured = (usize, u64, Option<String>);
+
+pub struct SettingsDialog {
+    pub settings: Settings,
+    /// Where the settings are saved.
+    file: Option<PathBuf>,
+    is_open: bool,
+    group: Group,
+    search: String,
+    caches: [Cache; 2],
+    sender: mpsc::Sender<Measured>,
+    measured: mpsc::Receiver<Measured>,
+}
+
+impl SettingsDialog {
+    /// Uses the settings from `file`, and saves changes there. The others are
+    /// the folders of the caches.
+    pub fn new(
+        file: Option<PathBuf>,
+        thumbnails: Option<PathBuf>,
+        denoised: Option<PathBuf>,
+    ) -> Self {
+        let json = file.as_ref().and_then(|file| fs::read(file).ok());
+        let json = json.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let (sender, measured) = mpsc::channel();
+        let cache = |folder, extension, note| Cache {
+            folder,
+            extension,
+            note,
+            size: None,
+            error: None,
+        };
+        Self {
+            settings: json.map_or_else(Settings::default, |json| Settings::from_json(&json)),
+            file,
+            is_open: false,
+            group: Group::General,
+            search: String::new(),
+            caches: [
+                cache(
+                    thumbnails,
+                    "jpg",
+                    "Up to 1 GB. They are made again when you open a folder.",
+                ),
+                cache(
+                    denoised,
+                    "bin",
+                    "Up to 4 GB. Photos are denoised again when you open them, which takes a while.",
+                ),
+            ],
+            sender,
+            measured,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    pub fn open(&mut self, ctx: &Context) {
+        self.is_open = true;
+        self.search.clear();
+        for index in 0..self.caches.len() {
+            self.measure(ctx, index, false);
+        }
+    }
+
+    /// Finds out the size of a cache in the background, maybe after cleaning it.
+    fn measure(&mut self, ctx: &Context, index: usize, clean_first: bool) {
+        let cache = &mut self.caches[index];
+        let Some(folder) = cache.folder.clone() else {
+            return;
+        };
+        (cache.size, cache.error) = (None, None);
+        let (extension, sender, ctx) = (cache.extension, self.sender.clone(), ctx.clone());
+        thread::spawn(move || {
+            let result = if clean_first {
+                clean(&folder, extension)
+            } else {
+                Ok(())
+            };
+            let error = result.err().map(|error| error.to_string());
+            // Fails only when the app is closing.
+            let _ = sender.send((index, size(&folder, extension), error));
+            ctx.request_repaint();
+        });
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        // Replaced in one step, so that a crash cannot leave half of it.
+        let temporary = file.with_extension("tmp");
+        fs::write(&temporary, format!("{:#}\n", self.settings.to_json()))?;
+        fs::rename(&temporary, file)
+    }
+
+    /// Shows the dialog if it is open. Fails if the settings could not be saved.
+    pub fn show(&mut self, ctx: &Context) -> Result<(), String> {
+        while let Ok((index, size, error)) = self.measured.try_recv() {
+            self.caches[index].size = Some(size);
+            self.caches[index].error = error;
+        }
+        if !self.is_open {
+            return Ok(());
+        }
+        let before = self.settings;
+        let frame = Frame::popup(&ctx.style())
+            .fill(theme::background())
+            .inner_margin(Margin::same(16));
+        let modal = Modal::new("settings".into())
+            .frame(frame)
+            .show(ctx, |ui| self.contents(ui));
+        if modal.inner || modal.should_close() {
+            self.is_open = false;
+        }
+        if self.settings == before {
+            return Ok(());
+        }
+        theme::apply(ctx, self.settings.look);
+        // Some of this frame was drawn with the old colors.
+        ctx.request_repaint();
+        self.save()
+            .map_err(|error| format!("Could not save the settings: {error}"))
+    }
+
+    /// Returns true if the user wants to close the dialog.
+    fn contents(&mut self, ui: &mut Ui) -> bool {
+        ui.set_width(620.0);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Settings").size(18.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = ui.button("Close").on_hover_text("Esc").clicked();
+            });
+        });
+        let was_searching = !self.search.is_empty();
+        search_field(
+            ui,
+            &mut self.search,
+            Id::new("settings search"),
+            "Search settings",
+        );
+        if was_searching && self.search.is_empty() {
+            // Esc has cleared the search, and must not close the dialog as well.
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        }
+        let searching = !self.search.trim().is_empty();
+        ui.horizontal_top(|ui| {
+            // The same for all groups, so that the dialog does not jump.
+            ui.set_height(340.0);
+            ui.allocate_ui_with_layout(vec2(120.0, 340.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(120.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                self.groups(ui, searching);
+            });
+            ui.vertical(|ui| {
+                ScrollArea::vertical()
+                    .id_salt((self.group.name(), searching))
+                    .auto_shrink(false)
+                    .show(ui, |ui| self.entries(ui, searching));
+            });
+        });
+        close
+    }
+
+    fn groups(&mut self, ui: &mut Ui, searching: bool) {
+        for group in Group::ALL {
+            let button = Button::new(group.name())
+                .selected(!searching && self.group == group)
+                .frame_when_inactive(false)
+                .min_size(vec2(120.0, 28.0));
+            if ui.add(button).clicked() {
+                self.group = group;
+                self.search.clear();
+            }
+        }
+    }
+
+    fn entries(&mut self, ui: &mut Ui, searching: bool) {
+        let mut found = false;
+        for entry in &ENTRIES {
+            let group = entry.group.name();
+            let shown = if searching {
+                let text = format!("{} {group} {}", entry.name, entry.keywords);
+                matches(&text, &self.search)
+            } else {
+                entry.group == self.group
+            };
+            if !shown {
+                continue;
+            }
+            found = true;
+            card(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(entry.name).size(14.0));
+                    if searching {
+                        // Shows where to find it next time.
+                        ui.label(dim(group).size(11.0));
+                    }
+                });
+                self.entry(ui, entry.content);
+            });
+        }
+        if !found {
+            card(ui, |ui| ui.label(dim("No matching settings")));
+        }
+    }
+
+    fn entry(&mut self, ui: &mut Ui, content: Content) {
+        let look = &mut self.settings.look;
+        match content {
+            Content::Theme => {
+                ui.horizontal(|ui| {
+                    for theme in Theme::ALL {
+                        let button = Button::new(theme.name()).selected(look.theme == theme);
+                        if ui.add(button).clicked() {
+                            look.theme = theme;
+                        }
+                    }
+                });
+            }
+            Content::Accent => accents(ui, look),
+            Content::Language => {
+                ui.horizontal(|ui| {
+                    ui.label("English");
+                    ui.label(dim("Other languages"));
+                    soon(ui);
+                });
+            }
+            Content::Cache(index) => {
+                if self.cache(ui, index) {
+                    self.measure(ui.ctx(), index, true);
+                }
+            }
+            Content::Version => {
+                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                ui.label(dim("Copyright © 2026 Boris Brock"));
+                ui.label(dim("Free software, under the MIT License"));
+            }
+            Content::Links => {
+                ui.hyperlink_to("Project on GitHub", REPOSITORY)
+                    .on_hover_text(REPOSITORY);
+                let issues = format!("{REPOSITORY}/issues");
+                ui.hyperlink_to("Report a problem or suggest something", &issues)
+                    .on_hover_text(&issues);
+            }
+        }
+    }
+
+    /// Returns true if the user wants to clean it.
+    fn cache(&self, ui: &mut Ui, index: usize) -> bool {
+        let cache = &self.caches[index];
+        let Some(folder) = &cache.folder else {
+            ui.label(dim("There is no folder for caches on this system"));
+            return false;
+        };
+        let path = folder.display().to_string();
+        ui.add(Label::new(dim(&path)).truncate());
+        ui.label(dim(cache.note).size(11.0));
+        if let Some(error) = &cache.error {
+            let text = format!("Could not delete everything: {error}");
+            ui.label(RichText::new(text).color(theme::accent()));
+        }
+        ui.horizontal(|ui| {
+            let name = ENTRIES
+                .iter()
+                .find(|entry| entry.content == Content::Cache(index))
+                .map_or("", |entry| entry.name);
+            let button = ui.add_enabled(
+                cache.size.is_some_and(|size| size > 0),
+                Button::new("Clean"),
+            );
+            let enabled = button.enabled();
+            button.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, enabled, format!("Clean: {name}"))
+            });
+            ui.label(match cache.size {
+                Some(size) => format_size(size),
+                None => "…".to_owned(),
+            });
+            button.clicked()
+        })
+        .inner
+    }
+}
+
+fn dim(text: &str) -> RichText {
+    RichText::new(text).color(theme::text_dim())
+}
+
+fn accents(ui: &mut Ui, look: &mut Look) {
+    ui.horizontal(|ui| {
+        for accent in Accent::ALL {
+            let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+            let selected = look.accent == accent;
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::RadioButton, true, selected, accent.name())
+            });
+            let painter = ui.painter();
+            painter.circle_filled(rect.center(), 9.0, accent.color(look.theme));
+            let ring = if selected {
+                Some(theme::text())
+            } else if response.hovered() || response.has_focus() {
+                Some(theme::text_dim())
+            } else {
+                None
+            };
+            if let Some(color) = ring {
+                painter.circle_stroke(rect.center(), 12.5, Stroke::new(1.5_f32, color));
+            }
+            if response.clicked() {
+                look.accent = accent;
+            }
+            response
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(accent.name());
+        }
+    });
+}
+
+/// The files of a cache, including half-written ones. Anything else in the
+/// folder is not ours.
+fn files(folder: &Path, extension: &str) -> io::Result<Vec<fs::DirEntry>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let is_ours = |entry: &fs::DirEntry| {
+        let path = entry.path();
+        entry.file_type().is_ok_and(|file| file.is_file())
+            && path
+                .extension()
+                .is_some_and(|ext| ext == extension || ext == "tmp")
+    };
+    Ok(entries.flatten().filter(is_ours).collect())
+}
+
+fn size(folder: &Path, extension: &str) -> u64 {
+    let files = files(folder, extension).unwrap_or_default();
+    let sizes = files.iter().filter_map(|file| file.metadata().ok());
+    sizes.map(|file| file.len()).sum()
+}
+
+/// Deletes as much as possible, and returns the first error.
+fn clean(folder: &Path, extension: &str) -> io::Result<()> {
+    let mut result = Ok(());
+    for file in files(folder, extension)? {
+        match fs::remove_file(file.path()) {
+            // Someone else was faster, for example when a file was completed.
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                result = result.and(Err(error));
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+fn format_size(bytes: u64) -> String {
+    match bytes {
+        0 => "Empty".to_owned(),
+        1..1_000_000 => format!("{} kB", bytes.div_ceil(1000)),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.2} GB", bytes as f64 / 1e9),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_saving_and_damage() {
+        let settings = Settings {
+            look: Look {
+                theme: Theme::Light,
+                accent: Accent::Blue,
+            },
+        };
+        assert_eq!(Settings::from_json(&settings.to_json()), settings);
+        let odd = json!({"theme": 3, "accent": "Blue"});
+        let read = Settings::from_json(&odd).look;
+        assert_eq!((read.theme, read.accent), (Theme::Dark, Accent::Blue));
+        assert_eq!(Settings::from_json(&json!([])), Settings::default());
+    }
+
+    #[test]
+    fn sizes_are_readable() {
+        let sizes = [0, 1, 1_000, 2_500_000, 3_210_000_000].map(format_size);
+        assert_eq!(sizes, ["Empty", "1 kB", "1 kB", "2.5 MB", "3.21 GB"]);
+    }
+}

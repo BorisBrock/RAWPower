@@ -22,7 +22,8 @@ use crate::{
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
-    theme,
+    settings::SettingsDialog,
+    theme::{self, Accent, Look, Theme},
     tools::{DENOISE, SETTINGS, Tab, ToolsPanel, Values},
 };
 
@@ -34,7 +35,7 @@ fn app(exposure: f64) -> Harness<'static, App> {
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(120)
         .build_eframe(|cc| {
-            theme::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx, Look::default());
             App::new(&cc.egui_ctx, None, None)
         });
     harness.state_mut().values[0] = exposure;
@@ -378,6 +379,129 @@ fn last_folder_is_kept() {
     assert_eq!(start().state().start_folder(), Some(&*photos));
     fs::remove_dir_all(&photos).unwrap();
     assert_eq!(start().state().start_folder(), None);
+}
+
+fn type_text(h: &mut Harness<'_, App>, text: &str) {
+    h.event(Event::Text(text.to_owned()));
+    h.run();
+}
+
+/// There is also a tab with the name "Light", at the right of the dialog.
+fn choose_theme(h: &Harness<'_, App>, theme: Theme) {
+    let buttons = h.get_all_by_role_and_label(Role::Button, theme.name());
+    let left = |node: &egui_kittest::Node<'_>| node.rect().left() as i32;
+    buttons.min_by_key(left).unwrap().click();
+}
+
+#[test]
+fn settings_are_applied_and_kept() {
+    let folder = Folder::new("settings");
+    let file = folder.0.join("new/settings.json");
+    let start = || {
+        let mut h = app(0.0);
+        h.state_mut().settings = SettingsDialog::new(Some(file.clone()), None, None);
+        h.run();
+        h
+    };
+    let mut h = start();
+    let gear = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::Button, "Settings").rect();
+    let before = gear(&h);
+    h.run_steps(20);
+    assert_eq!(gear(&h), before, "the panel must not grow");
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run();
+    assert!(h.state().settings.is_open());
+    assert!(!file.exists(), "nothing changed yet");
+    // Keys must not reach the photo behind the dialog.
+    press(&mut h, Key::B);
+    assert!(!h.state().compare);
+    choose_theme(&h, Theme::Light);
+    h.run();
+    h.get_by_label("Blue").click();
+    h.run();
+    let look = Look {
+        theme: Theme::Light,
+        accent: Accent::Blue,
+    };
+    assert_eq!(theme::accent(), Accent::Blue.color(Theme::Light));
+    assert_eq!(h.ctx.style().visuals.panel_fill, theme::background());
+    assert_eq!(h.state().warning, None);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().settings.is_open());
+    drop(h);
+    assert_eq!(start().state().settings.settings.look, look);
+    fs::write(&file, "{ half").unwrap();
+    assert_eq!(start().state().settings.settings.look, Look::default());
+}
+
+#[test]
+fn settings_can_be_searched() {
+    let mut h = app(0.0);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    assert!(h.query_by_label("Theme").is_some() && h.query_by_label("Links").is_none());
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    assert!(h.query_by_label("Theme").is_none() && h.query_by_label("Links").is_some());
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    assert!(h.query_by_label(&version).is_some());
+
+    // The search covers all groups, and is not the one of the tools.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run();
+    type_text(&mut h, "Cache clean");
+    assert_eq!(h.state().tools.search, "");
+    assert!(h.query_by_label("Thumbnails").is_some());
+    assert!(h.query_by_label("Links").is_none() && h.query_by_label("Theme").is_none());
+    type_text(&mut h, "x");
+    assert!(h.query_by_label("No matching settings").is_some());
+    // The first Esc only clears the search.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().settings.is_open());
+    assert!(h.query_by_label("Links").is_some());
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().settings.is_open());
+}
+
+#[test]
+fn caches_are_cleaned_separately() {
+    let folder = Folder::new("caches");
+    let [thumbnails, denoised] = ["thumbnails", "denoised"].map(|name| folder.0.join(name));
+    fs::create_dir(&thumbnails).unwrap();
+    fs::create_dir(&denoised).unwrap();
+    for name in ["a.jpg", "b.jpg", "c.1.tmp", "other.txt"] {
+        fs::write(thumbnails.join(name), vec![0; 1_000_000]).unwrap();
+    }
+    fs::create_dir(thumbnails.join("folder.jpg")).unwrap();
+    fs::write(denoised.join("a.bin"), vec![0; 1_500_000]).unwrap();
+    let mut h = app(0.0);
+    h.state_mut().settings =
+        SettingsDialog::new(None, Some(thumbnails.clone()), Some(denoised.clone()));
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Storage").click();
+    let wait_for = |h: &mut Harness<'_, App>, text: &str| {
+        let start = Instant::now();
+        while h.query_by_label(text).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10), "no {text}");
+            h.step();
+        }
+    };
+    wait_for(&mut h, "3.0 MB");
+    wait_for(&mut h, "1.5 MB");
+    assert!(
+        h.query_by_label(&thumbnails.display().to_string())
+            .is_some()
+    );
+    h.get_by_label("Clean: Thumbnails").click();
+    h.step();
+    wait_for(&mut h, "Empty");
+    let left = fs::read_dir(&thumbnails).unwrap().count();
+    assert_eq!(left, 2, "other files and folders stay");
+    assert!(thumbnails.join("other.txt").exists() && denoised.join("a.bin").exists());
 }
 
 #[test]
@@ -1185,7 +1309,7 @@ fn gpu_harness(cache: Option<PathBuf>) -> Harness<'static, App> {
         .with_max_steps(120)
         .wgpu()
         .build_eframe(|cc| {
-            theme::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx, Look::default());
             App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), cache)
         })
 }
@@ -1205,7 +1329,7 @@ fn gpu_app(photo: &Photo) -> Harness<'static, App> {
         .with_max_steps(120)
         .wgpu()
         .build_eframe(|cc| {
-            theme::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx, Look::default());
             renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
             App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), None)
         });
@@ -1267,7 +1391,7 @@ fn previews_keep_the_look_of_the_camera() {
         .with_max_steps(120)
         .wgpu()
         .build_eframe(|cc| {
-            theme::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx, Look::default());
             renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
             App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), None)
         });
@@ -2282,6 +2406,46 @@ fn screenshot() {
     drag(&mut h, from, from + vec2(20.0, 0.0), Modifiers::NONE);
     h.run_steps(30);
     h.render().unwrap().save("target/crop.png").unwrap();
+}
+
+/// Writes pictures of the settings and of the light theme to target.
+#[test]
+#[ignore]
+fn settings_screenshot() {
+    let folder = Folder::new("settings-pictures");
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let cache = |name: &str| Some(folder.0.join(name));
+    h.state_mut().settings = SettingsDialog::new(None, cache("thumbnails"), cache("denoised"));
+    h.state_mut().library.rate(3);
+    let save = |h: &mut Harness<'_, App>, name: &str| {
+        h.run_steps(30);
+        let image = h.render().unwrap();
+        image.save(format!("target/settings-{name}.png")).unwrap();
+    };
+    for theme in Theme::ALL {
+        h.get_by_role_and_label(Role::Button, "Settings").click();
+        h.run_steps(5);
+        choose_theme(&h, theme);
+        h.run_steps(5);
+        for group in ["General", "Storage", "About"] {
+            h.get_by_role_and_label(Role::Button, group).click();
+            save(&mut h, &format!("{}-{group}", theme.name()).to_lowercase());
+        }
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run_steps(5);
+        h.event(Event::Text("color".to_owned()));
+        save(&mut h, &format!("{}-search", theme.name()).to_lowercase());
+        h.key_press(Key::Escape);
+        h.run_steps(5);
+        h.key_press(Key::Escape);
+        save(&mut h, &format!("{}-app", theme.name()).to_lowercase());
+        h.key_press(Key::R);
+        save(&mut h, &format!("{}-crop", theme.name()).to_lowercase());
+        h.key_press(Key::Escape);
+        h.run_steps(5);
+        // Every group starts from the first one.
+        h.state_mut().settings = SettingsDialog::new(None, cache("thumbnails"), cache("denoised"));
+    }
 }
 
 /// Shifts nothing, until parts of it are changed.

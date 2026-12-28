@@ -288,15 +288,14 @@ impl Tool {
 
     /// What a search shows of it; `None` if nothing.
     fn search(&self, search: &str) -> Option<Shown> {
-        let search = search.to_lowercase();
-        let own = format!("{} {} {}", self.name, self.tab.name(), self.keywords).to_lowercase();
-        let finds = |text: &str| search.split_whitespace().all(|word| text.contains(word));
-        if finds(&own) {
+        let own = format!("{} {} {}", self.name, self.tab.name(), self.keywords);
+        if matches(&own, search) {
             return Some(Shown::All);
         }
         let found = self.settings().iter().copied().filter(|i| {
             let setting = &SETTINGS[*i];
-            finds(&format!("{own} {} {}", setting.name, setting.keywords).to_lowercase())
+            let text = format!("{own} {} {}", setting.name, setting.keywords);
+            matches(&text, search)
         });
         let found: Vec<usize> = found.collect();
         (!found.is_empty()).then_some(Shown::Only(found))
@@ -567,7 +566,7 @@ impl ToolsPanel {
 
     fn contents(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         ui.spacing_mut().item_spacing.y = 10.0;
-        self.search_field(ui);
+        search_field(ui, &mut self.search, Id::new("tool search"), "Search tools");
         section(ui, "Histogram", "", &mut self.layout.histogram, |ui| {
             histogram::show(ui, photo.histogram);
         });
@@ -620,13 +619,13 @@ impl ToolsPanel {
                     "Click the ☆ of a tool to add it to your favorites"
                 };
                 card(ui, |ui| {
-                    ui.label(RichText::new(text).color(theme::TEXT_DIM))
+                    ui.label(RichText::new(text).color(theme::text_dim()))
                 });
             }
             if self.tab != Tab::Info || searching {
                 ui.vertical_centered(|ui| {
                     let hint = "Shift-drag for fine control  ·  Double-click to reset";
-                    ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(hint).size(11.0).color(theme::text_dim()));
                 });
             }
         });
@@ -639,7 +638,8 @@ impl ToolsPanel {
         let font = FontId::proportional(13.5);
         let texts = Tab::ALL.map(|tab| {
             let text = tab.name().to_owned();
-            ui.painter().layout_no_wrap(text, font.clone(), theme::TEXT)
+            ui.painter()
+                .layout_no_wrap(text, font.clone(), theme::text())
         });
         let count = Tab::ALL.len() as f32;
         let used = texts.iter().map(|text| text.size().x).sum::<f32>() + (count - 1.0) * GAP;
@@ -660,17 +660,17 @@ impl ToolsPanel {
                 let fill = if selected {
                     ui.visuals().selection.bg_fill
                 } else if response.hovered() || response.has_focus() {
-                    theme::OUTLINE
+                    theme::outline()
                 } else {
                     Color32::TRANSPARENT
                 };
                 ui.painter().rect_filled(rect, 5.0, fill);
                 let corner = rect.center() - text.size() / 2.0;
-                ui.painter().galley(corner, text, theme::TEXT);
+                ui.painter().galley(corner, text, theme::text());
                 let edited = |tool: &Tool| tool.tab == tab && tool.is_edited(photo);
                 if TOOLS.iter().any(edited) {
                     let dot = rect.right_top() + vec2(-4.0, 5.0);
-                    ui.painter().circle_filled(dot, 2.0, theme::ACCENT);
+                    ui.painter().circle_filled(dot, 2.0, theme::accent());
                 }
                 if response.clicked() {
                     self.tab = tab;
@@ -765,9 +765,9 @@ impl ToolsPanel {
 
         let left = rect.left_center() + vec2(if searching { 0.0 } else { 18.0 }, 0.0);
         let color = if tool.is_planned() {
-            theme::TEXT_DIM
+            theme::text_dim()
         } else {
-            theme::TEXT
+            theme::text()
         };
         let font = FontId::proportional(14.0);
         let painter = ui.painter();
@@ -776,12 +776,12 @@ impl ToolsPanel {
             // Shows where to find it next time.
             let at = pos2(text.right() + 6.0, left.y);
             let (tab, font) = (tool.tab.name(), FontId::proportional(11.0));
-            text = painter.text(at, Align2::LEFT_CENTER, tab, font, theme::TEXT_DIM);
+            text = painter.text(at, Align2::LEFT_CENTER, tab, font, theme::text_dim());
         }
         let edited = tool.is_edited(photo);
         if edited {
             let dot = pos2(text.right() + 8.0, left.y);
-            painter.circle_filled(dot, 2.5, theme::ACCENT);
+            painter.circle_filled(dot, 2.5, theme::accent());
         }
 
         let center = rect.right_center() - vec2(10.0, 0.0);
@@ -808,45 +808,52 @@ impl ToolsPanel {
             }
         }
     }
-
-    fn search_field(&mut self, ui: &mut Ui) {
-        Frame::new()
-            .fill(theme::FIELD)
-            .stroke(Stroke::new(1.0_f32, theme::OUTLINE))
-            .corner_radius(6)
-            .inner_margin(Margin::symmetric(8, 5))
-            .show(ui, |ui| {
-                let size = vec2(ui.available_width(), 18.0);
-                let layout = Layout::right_to_left(Align::Center);
-                ui.allocate_ui_with_layout(size, layout, |ui| {
-                    if !self.search.is_empty()
-                        && ui.small_button("✖").on_hover_text("Clear search").clicked()
-                    {
-                        self.search.clear();
-                    }
-                    let field = ui.add(
-                        TextEdit::singleline(&mut self.search)
-                            // Fixed, as the clear button would change it.
-                            .id(Id::new("tool search"))
-                            .hint_text(RichText::new("Search tools").color(theme::TEXT_DIM))
-                            .frame(false)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if ui.input_mut(|i| i.consume_shortcut(&SEARCH)) {
-                        field.request_focus();
-                    }
-                    if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.search.clear();
-                    }
-                });
-            });
-    }
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) {
+/// Ctrl+F moves to it, and Esc clears it.
+pub fn search_field(ui: &mut Ui, search: &mut String, id: Id, hint: &str) {
     Frame::new()
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0_f32, theme::OUTLINE))
+        .fill(theme::field())
+        .stroke(Stroke::new(1.0_f32, theme::outline()))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            let size = vec2(ui.available_width(), 18.0);
+            let layout = Layout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                if !search.is_empty()
+                    && ui.small_button("✖").on_hover_text("Clear search").clicked()
+                {
+                    search.clear();
+                }
+                let field = ui.add(
+                    TextEdit::singleline(search)
+                        // Fixed, as the clear button would change it.
+                        .id(id)
+                        .hint_text(RichText::new(hint).color(theme::text_dim()))
+                        .frame(false)
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.input_mut(|i| i.consume_shortcut(&SEARCH)) {
+                    field.request_focus();
+                }
+                if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    search.clear();
+                }
+            });
+        });
+}
+
+/// Whether a text contains all words of a search.
+pub fn matches(text: &str, search: &str) -> bool {
+    let (text, search) = (text.to_lowercase(), search.to_lowercase());
+    search.split_whitespace().all(|word| text.contains(word))
+}
+
+pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) {
+    Frame::new()
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0_f32, theme::outline()))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
@@ -862,10 +869,10 @@ fn section(ui: &mut Ui, name: &str, note: &str, open: &mut bool, add: impl FnOnc
         let left = rect.left_center() + vec2(18.0, 0.0);
         let font = FontId::proportional(14.0);
         ui.painter()
-            .text(left, Align2::LEFT_CENTER, name, font, theme::TEXT);
+            .text(left, Align2::LEFT_CENTER, name, font, theme::text());
         let (right, font) = (rect.right_center(), FontId::proportional(12.0));
         ui.painter()
-            .text(right, Align2::RIGHT_CENTER, note, font, theme::TEXT_DIM);
+            .text(right, Align2::RIGHT_CENTER, note, font, theme::text_dim());
         if response.clicked() {
             *open = !*open;
         }
@@ -890,9 +897,9 @@ fn header(ui: &mut Ui, name: &str, open: Option<bool>) -> (Rect, Response) {
     });
     if let Some(open) = open {
         let color = if response.hovered() || response.has_focus() {
-            theme::ACCENT
+            theme::accent()
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         };
         let center = rect.left_center() + vec2(5.0, 0.0);
         let points = match open {
@@ -925,9 +932,9 @@ fn icon_button(
         .on_hover_text(hint);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
     let color = if active || response.hovered() || response.has_focus() {
-        theme::ACCENT
+        theme::accent()
     } else {
-        theme::TEXT_DIM
+        theme::text_dim()
     };
     let font = FontId::proportional(15.0);
     ui.painter()
@@ -936,21 +943,26 @@ fn icon_button(
 }
 
 /// Marks what does not work yet.
-fn soon(ui: &mut Ui) {
+pub fn soon(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
     soon_at(ui, rect.center());
 }
 
 fn soon_at(ui: &Ui, center: Pos2) {
     let rect = Rect::from_center_size(center, vec2(34.0, 16.0));
-    ui.painter().rect_filled(rect, 8.0, theme::OUTLINE);
+    ui.painter().rect_filled(rect, 8.0, theme::outline());
     let font = FontId::proportional(10.5);
-    ui.painter()
-        .text(center, Align2::CENTER_CENTER, "Soon", font, theme::TEXT_DIM);
+    ui.painter().text(
+        center,
+        Align2::CENTER_CENTER,
+        "Soon",
+        font,
+        theme::text_dim(),
+    );
 }
 
 fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {
-    let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
+    let dim = |text: &str| RichText::new(text).color(theme::text_dim());
     let lens = match &photo.picture {
         Picture::Photo(photo) => photo.lens(),
         Picture::Thumbnail(_) => Err("Loading…"),
@@ -991,7 +1003,7 @@ fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {
 }
 
 fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
-    let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
+    let dim = |text: &str| RichText::new(text).color(theme::text_dim());
     let is_loaded = match &photo.picture {
         Picture::Photo(photo) => {
             if let Err(reason) = photo.can_denoise() {
@@ -1014,7 +1026,7 @@ fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         }
         Status::NoModel(reason) => {
             if let Some(reason) = reason {
-                ui.label(RichText::new(reason).color(theme::ACCENT));
+                ui.label(RichText::new(reason).color(theme::accent()));
             }
             if *value > 0.0 {
                 ui.label(dim("Needs a model that has to be downloaded once"));
@@ -1046,7 +1058,7 @@ fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
             }
         }
         Status::Failed(error) => {
-            ui.label(RichText::new(error).color(theme::ACCENT));
+            ui.label(RichText::new(error).color(theme::accent()));
             if ui.button("Try again").clicked() {
                 return Some(Request::RetryDenoise);
             }
@@ -1078,7 +1090,7 @@ fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
                 text += &format!("  ·  {:+.2}°", crop.angle);
             }
         }
-        ui.label(RichText::new(text).color(theme::TEXT_DIM));
+        ui.label(RichText::new(text).color(theme::text_dim()));
     }
     let button = Button::new("Crop and straighten…");
     ui.add_enabled(photo.size.is_some(), button)
@@ -1087,7 +1099,7 @@ fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
 }
 
 fn rows(ui: &mut Ui, photo: &PanelPhoto, choose: fn(&Info) -> &Vec<Row>, missing: &str) {
-    let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
+    let dim = |text: &str| RichText::new(text).color(theme::text_dim());
     let Some(info) = photo.info else {
         let text = if photo.is_open {
             "Loading…"
@@ -1128,16 +1140,16 @@ fn planned_curve(ui: &mut Ui) {
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(width, width * 0.7), Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 5.0, theme::FIELD);
+        painter.rect_filled(rect, 5.0, theme::field());
         for i in 1..4 {
             let at = rect.min + rect.size() * (i as f32 / 4.0);
-            painter.vline(at.x, rect.y_range(), (1.0, theme::OUTLINE));
-            painter.hline(rect.x_range(), at.y, (1.0, theme::OUTLINE));
+            painter.vline(at.x, rect.y_range(), (1.0, theme::outline()));
+            painter.hline(rect.x_range(), at.y, (1.0, theme::outline()));
         }
         let ends = [rect.left_bottom(), rect.right_top()];
-        painter.line_segment(ends, Stroke::new(2.0_f32, theme::ACCENT));
+        painter.line_segment(ends, Stroke::new(2.0_f32, theme::accent()));
         for t in [0.25, 0.5, 0.75] {
-            painter.circle_filled(ends[0].lerp(ends[1], t), 4.0, theme::THUMB);
+            painter.circle_filled(ends[0].lerp(ends[1], t), 4.0, theme::thumb());
         }
     });
 }
@@ -1161,7 +1173,7 @@ fn planned_mixer(ui: &mut Ui) {
             let center = pos2(x, rect.center().y);
             ui.painter().circle_filled(center, 9.0, color);
             if i == 0 {
-                let ring = Stroke::new(1.5_f32, theme::THUMB);
+                let ring = Stroke::new(1.5_f32, theme::thumb());
                 ui.painter().circle_stroke(center, 12.0, ring);
             }
         }
