@@ -1,0 +1,78 @@
+---
+title: Help
+hide:
+  - navigation
+  - toc
+---
+
+<div class="rp-hero" markdown>
+
+# RAW photos, developed fast
+
+Raw Power is a free photo editor that runs on your graphics card.
+Your originals are never changed.
+
+[Get started](start/install.md){ .md-button .md-button--primary }
+[Shortcuts](reference/shortcuts.md){ .md-button }
+
+</div>
+
+![The Raw Power window with a folder of photos, the main view and the editing tools](screenshot.png){ .rp-shot }
+
+<div class="grid cards" markdown>
+
+-   :lucide-star:{ .lg .middle } __Pick the best photos__
+
+    ---
+
+    Go through a folder with the keyboard, give stars, and reject the rest.
+
+    [Rate and sort](guide/rate.md)
+
+-   :lucide-sun:{ .lg .middle } __Get the light right__
+
+    ---
+
+    What each slider does, and which one to try first.
+
+    [Light and color](guide/light-and-color.md)
+
+-   :lucide-sparkles:{ .lg .middle } __Remove noise__
+
+    ---
+
+    One button cleans up photos taken at high ISO, on your own computer.
+
+    [Noise and vignette](guide/detail.md)
+
+-   :lucide-crop:{ .lg .middle } __Straighten the horizon__
+
+    ---
+
+    Draw a line along it, and the photo turns until it is level.
+
+    [Crop and straighten](guide/crop.md)
+
+-   :lucide-hard-drive:{ .lg .middle } __Know where your edits are__
+
+    ---
+
+    They are in a small file next to each photo. Keep the two together.
+
+    [Files and folders](reference/files.md)
+
+-   :lucide-life-buoy:{ .lg .middle } __Fix a problem__
+
+    ---
+
+    What the messages of the app mean, and what to do about them.
+
+    [Troubleshooting](reference/troubleshooting.md)
+
+</div>
+
+!!! warning "There is no export yet"
+
+    Raw Power is at an early stage. You can rate and edit photos, but not save
+    the result as a new image yet. Tools marked with "Soon" do not work yet
+    either.

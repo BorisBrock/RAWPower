@@ -1,0 +1,102 @@
+/* The colors of the app, see src/theme.rs. */
+body[data-md-color-scheme="default"][data-md-color-primary] {
+  --rp-accent: #b85400;
+  --rp-on-accent: #fff;
+  --rp-outline: #d0d0d4;
+  --md-primary-fg-color: #b85400;
+  --md-accent-fg-color: #b85400;
+  --md-accent-fg-color--transparent: #b854001a;
+  --md-typeset-a-color: #b85400;
+}
+
+body[data-md-color-scheme="slate"][data-md-color-primary] {
+  --rp-accent: #ff9538;
+  --rp-on-accent: #18181a;
+  --rp-outline: #343438;
+  --md-default-bg-color: #18181a;
+  --md-primary-fg-color: #ff9538;
+  --md-accent-fg-color: #ff9538;
+  --md-accent-fg-color--transparent: #ff95381a;
+  --md-typeset-a-color: #ff9538;
+}
+
+/* Start page */
+.md-typeset .rp-hero {
+  margin: 1.5rem auto 2rem;
+  max-width: 36rem;
+  text-align: center;
+}
+
+.md-typeset .rp-hero h1 {
+  color: inherit;
+  font-size: clamp(2rem, 7vw, 3.2rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.08;
+  margin: 0 0 1rem;
+  text-wrap: balance;
+}
+
+.md-typeset .rp-hero h1 .headerlink {
+  display: none;
+}
+
+.md-typeset .rp-hero p {
+  font-size: 0.95rem;
+}
+
+.md-typeset .rp-hero .md-button {
+  margin: 0.2rem;
+}
+
+.md-typeset .md-button--primary {
+  background: var(--rp-accent);
+  border-color: var(--rp-accent);
+  color: var(--rp-on-accent);
+}
+
+/* It would push the headline aside. */
+.md-content:has(.rp-hero) .md-content__button {
+  display: none;
+}
+
+/* Screenshots */
+.md-typeset .rp-shot {
+  border: 1px solid var(--rp-outline);
+  border-radius: 0.5rem;
+  display: block;
+  margin: 1.5rem auto;
+}
+
+.md-typeset .rp-tour {
+  margin: 1.5rem 0;
+  position: relative;
+}
+
+.md-typeset .rp-tour .rp-shot {
+  margin: 0;
+  width: 100%;
+}
+
+.rp-tour span {
+  background: #ff9538;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #18181a;
+  color: #18181a;
+  font-size: 0.65rem;
+  font-weight: 700;
+  height: 1.1rem;
+  line-height: 1.1rem;
+  position: absolute;
+  text-align: center;
+  transform: translate(-50%, -50%);
+  width: 1.1rem;
+}
+
+@media (min-width: 45em) {
+  .md-typeset .rp-side {
+    float: right;
+    margin: 0 0 1rem 1.5rem;
+    max-width: 38%;
+  }
+}

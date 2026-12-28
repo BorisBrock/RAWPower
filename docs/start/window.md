@@ -1,0 +1,49 @@
+# The window
+
+<div class="rp-tour">
+<img class="rp-shot" src="../screenshot.png" alt="The window, with numbers for the parts described below">
+<span style="left:20%;top:3.4%">1</span>
+<span style="left:12%;top:8%">2</span>
+<span style="left:12%;top:18%">3</span>
+<span style="left:41%;top:2.6%">4</span>
+<span style="left:50%;top:65%">5</span>
+<span style="left:92%;top:3.4%">6</span>
+<span style="left:92%;top:9.2%">7</span>
+<span style="left:92%;top:27.5%">8</span>
+<span style="left:76%;top:56.5%">9</span>
+</div>
+
+1.  **Open folder and settings.** The gear opens the [settings](../reference/settings.md).
+2.  **Filter.** Shows only photos with [certain ratings](../guide/rate.md#filter).
+    The number next to it counts the photos.
+3.  **Photos.** Right-click one to rate it, or to copy its edits.
+4.  **Toolbar.** Zoom, crop, compare, copy edits, and reset.
+5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse.
+6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
+7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are.
+8.  **Navigator.** Shows which part of the photo you see.
+9.  **Tabs with tools.** A dot marks tabs and tools you have used on this photo.
+
+You can drag the lines between the three areas to make the side panels wider or
+narrower.
+
+## Arrange the tools
+
+![The tab Light with the tool Tone](../images/light-tab.png){ .rp-shot .rp-side width="329" }
+
+- **Collapse or expand** a tool by clicking its name. This also works for the
+  histogram and the navigator.
+- **Add it to your favorites** with its star. They are in the first tab.
+- **Reset the whole tool** with the round arrow next to the star. It appears
+  once you have changed something.
+
+The app remembers this arrangement for all photos.
+
+## Use the sliders
+
+| To | Do this |
+|---|---|
+| Change a value | Drag anywhere on the track |
+| Change it in small steps | Hold ++shift++ while dragging |
+| Type a value | Click the number, then press ++enter++ |
+| Reset | Double-click the track or the name |
