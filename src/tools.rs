@@ -1077,15 +1077,12 @@ impl ToolsPanel {
             true => format!("Show the effect of {}", tool.name),
             false => format!("Hide the effect of {}", tool.name),
         };
-        if icon_button(ui, center, "👁", &name, &name, hidden).clicked() {
+        let (response, color) = icon_area(ui, center, &name, &name, hidden);
+        paint_eye(ui, center, color, hidden);
+        if response.clicked() {
             photo.hidden.toggle(tool, photo.values);
             // Otherwise, nothing would seem to happen.
             *photo.compare = false;
-        }
-        if hidden {
-            let line = [center + vec2(-7.0, 6.0), center + vec2(7.0, -6.0)];
-            let stroke = Stroke::new(1.5_f32, theme::accent());
-            ui.painter().line_segment(line, stroke);
         }
     }
 }
@@ -1201,6 +1198,15 @@ fn icon_button(
     hint: &str,
     active: bool,
 ) -> Response {
+    let (response, color) = icon_area(ui, center, name, hint, active);
+    let font = FontId::proportional(15.0);
+    ui.painter()
+        .text(center, Align2::CENTER_CENTER, icon, font, color);
+    response
+}
+
+/// An icon button without its icon, and the color to paint it with.
+fn icon_area(ui: &Ui, center: Pos2, name: &str, hint: &str, active: bool) -> (Response, Color32) {
     let rect = Rect::from_center_size(center, vec2(22.0, 22.0));
     let response = ui
         .interact(
@@ -1216,10 +1222,29 @@ fn icon_button(
     } else {
         theme::text_dim()
     };
-    let font = FontId::proportional(15.0);
-    ui.painter()
-        .text(center, Align2::CENTER_CENTER, icon, font, color);
-    response
+    (response, color)
+}
+
+/// Painted, because the eye of the font is much smaller than the other icons.
+fn paint_eye(ui: &Ui, center: Pos2, color: Color32, crossed: bool) {
+    const HALF: Vec2 = vec2(8.0, 5.0);
+    const STEPS: i32 = 12;
+    let lid = |step: i32, side: f32| {
+        let x = step as f32 / STEPS as f32;
+        center + vec2(x * HALF.x, side * (1.0 - x * x) * HALF.y)
+    };
+    let upper = (-STEPS..STEPS).map(|step| lid(step, -1.0));
+    let lower = (-STEPS..STEPS).map(|step| lid(-step, 1.0));
+    let outline = upper.chain(lower).collect();
+    let painter = ui.painter();
+    painter.add(Shape::closed_line(outline, Stroke::new(1.4_f32, color)));
+    if crossed {
+        let line = [center + vec2(-6.5, 6.5), center + vec2(6.5, -6.5)];
+        // A gap in the outline keeps it apart from the line.
+        painter.line_segment(line, Stroke::new(4.5_f32, theme::panel()));
+        painter.line_segment(line, Stroke::new(1.5_f32, color));
+    }
+    painter.circle_filled(center, 2.4, color);
 }
 
 /// Marks what does not work yet.
