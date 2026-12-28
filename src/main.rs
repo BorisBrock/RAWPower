@@ -56,7 +56,7 @@ use loader::Loader;
 use navigator::Picture;
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
-use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, Values};
+use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
@@ -103,7 +103,7 @@ enum Undo {
     /// The library knows which one.
     Rating,
     /// A photo and its edits before the change.
-    Edits(PathBuf, Edits),
+    Edits(PathBuf, Box<Edits>),
 }
 
 struct App {
@@ -189,7 +189,7 @@ impl App {
             compare: false,
             hidden: Hidden::default(),
             current: None,
-            values: Values::default(),
+            values: UNEDITED,
             edits: HashMap::new(),
             saver: Saver::new(ctx),
             last_edits: Edits::default(),
@@ -609,7 +609,7 @@ impl App {
     /// The edits the photo is shown with at the moment.
     fn shown_values(&self) -> Values {
         if self.compare {
-            Values::default()
+            UNEDITED
         } else {
             self.hidden.apply(&self.values)
         }
@@ -635,7 +635,8 @@ impl App {
         let edits = self.current_edits();
         if edits != self.settled {
             if let Some(path) = &self.current {
-                self.undo.push(Undo::Edits(path.clone(), self.settled));
+                self.undo
+                    .push(Undo::Edits(path.clone(), Box::new(self.settled)));
             }
             self.settled = edits;
         }
@@ -679,7 +680,7 @@ impl App {
     }
 
     fn reset_edits(&mut self) {
-        self.values = Values::default();
+        self.values = UNEDITED;
         self.crop = None;
         self.view.fit();
     }
@@ -701,8 +702,8 @@ impl App {
                     Edits {
                         values: self.values,
                         crop: self.crop,
-                    } = edits;
-                    self.settled = edits;
+                    } = *edits;
+                    self.settled = *edits;
                 }
             }
             return;

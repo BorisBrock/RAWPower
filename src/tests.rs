@@ -27,7 +27,7 @@ use crate::{
     raw::{self, Photo},
     settings::SettingsDialog,
     theme::{self, Accent, Look, Theme},
-    tools::{DENOISE, SETTINGS, Tab, ToolsPanel, Values},
+    tools::{DENOISE, MIXER, SETTINGS, Tab, ToolsPanel, UNEDITED},
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -215,7 +215,7 @@ fn each_slider_changes_only_its_own_value() {
         h.set_size(vec2(SIZE.x, 1100.0));
         h.run();
         let tab = match i {
-            5..=8 => "Color",
+            5..=8 | MIXER.. => "Color",
             11 | 15 => "Detail",
             _ => "Light",
         };
@@ -223,6 +223,12 @@ fn each_slider_changes_only_its_own_value() {
         h.run();
         if name == "Corners" {
             h.get_by_label("Vignette").click();
+            h.run();
+        }
+        if i >= MIXER {
+            h.get_by_label("Color mixer").click();
+            h.run();
+            h.get_by_label(name.split(' ').next().unwrap()).click();
             h.run();
         }
         let (center, right) = (center(&h, name), right(&h, name));
@@ -292,6 +298,9 @@ fn search_understands_problems_and_opens_collapsed_tools() {
     for (search, found, hidden) in [
         ("too dark", "Shadows", "Contrast"),
         ("yellow", "Temperature", "Tint"),
+        // Only the sliders of this color.
+        ("yellow", "Yellow hue", "Green hue"),
+        ("skin", "Orange lightness", "Red lightness"),
         ("noisy", "Strength", "Exposure"),
         // Collapsed by default.
         ("corners", "Corners", "Exposure"),
@@ -515,7 +524,7 @@ fn resetting_a_tool_leaves_the_others() {
     h.run();
     h.get_by_label("Reset all of Tone").click();
     h.run();
-    let mut expected = Values::default();
+    let mut expected = UNEDITED;
     expected[5] = 30.0;
     assert_eq!(h.state().values, expected);
     assert!(h.query_by_label("Reset all of Tone").is_none());
@@ -587,7 +596,7 @@ fn planned_tools_change_nothing() {
     open_tab(&mut h, "Detail");
     let (from, to) = (center(&h, "Clarity"), right(&h, "Clarity"));
     drag(&mut h, from, to, Modifiers::NONE);
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
 }
 
 #[test]
@@ -617,14 +626,14 @@ fn undo_takes_back_edits_and_ratings_in_order() {
 
     undo(&mut h);
     assert_eq!(current(&h), "b.ARW");
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
     undo(&mut h);
     assert_eq!(current(&h), "a.ARW");
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
     undo(&mut h);
     assert_eq!(h.state().values[2], contrast);
     undo(&mut h);
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
     undo(&mut h);
     assert_eq!(current(&h), "a.ARW");
 
@@ -632,10 +641,7 @@ fn undo_takes_back_edits_and_ratings_in_order() {
     drop(h);
     for name in ["a.ARW", "b.ARW"] {
         let file = folder.0.join(name);
-        assert_eq!(
-            crate::sidecar::load(&file).unwrap().values,
-            Values::default()
-        );
+        assert_eq!(crate::sidecar::load(&file).unwrap().values, UNEDITED);
         assert_eq!(crate::sidecar::load_mark(&file).stars, 0);
     }
 }
@@ -921,7 +927,7 @@ fn folder_is_listed_and_only_nearby_thumbnails_are_loaded() {
             .unwrap()
             .ends_with("photo001.ARW")
     );
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
     h.key_press(Key::ArrowLeft);
     h.run_steps(3);
     assert_eq!(h.state().values[0], 1.0);
@@ -964,7 +970,7 @@ fn edits_are_saved_next_to_the_photo_and_restored() {
     h.state_mut().values[0] = 1.5;
     h.get_by_label("b.ARW").click();
     h.run_steps(3);
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
     h.state_mut().values[7] = -20.0;
     eframe::App::on_exit(h.state_mut(), None);
     drop(h);
@@ -1254,7 +1260,7 @@ fn filter_and_context_menu() {
     h.run_steps(3);
     h.get_by_label("Reset all edits").click();
     h.run_steps(3);
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
 
     h.get_by_label("c.ARW").click_secondary();
     h.run_steps(3);
@@ -1313,7 +1319,7 @@ fn rejected_photos_are_moved_to_the_trash() {
     choose(&mut h, "Move to trash");
     wait_until(&mut h, |app| app.library.photo_count() == 2);
     assert_eq!(current(&h), "c.ARW");
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
     // Undo skips what is gone, and finds the right photo.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
@@ -1653,11 +1659,103 @@ fn color_tools_change_colors_but_not_brightness_of_grey() {
     let [r, g, b] = pixel(&mut h, 0.6, 0.6);
     assert!([r, g, b].iter().all(|c| c.abs_diff(shown_grey()) <= 1));
 
-    h.state_mut().values = Values::default();
+    h.state_mut().values = UNEDITED;
     h.state_mut().values[5] = 50.0;
     h.run();
     let [r, _, b] = pixel(&mut h, 0.6, 0.6);
     assert!(r > shown_grey() && b < shown_grey(), "warmer: {r} {b}");
+}
+
+#[test]
+#[ignore]
+fn color_mixer_changes_only_its_color() {
+    const BLUE: usize = MIXER + 5 * 3;
+    // The red, green, blue and grey part of the photo.
+    let parts = |h: &mut Harness<'_, App>| {
+        [(0.4, 0.4), (0.6, 0.4), (0.4, 0.6), (0.6, 0.6)].map(|(x, y)| pixel(h, x, y))
+    };
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let before = parts(&mut h);
+    let sum = |color: [u8; 3]| color.into_iter().map(u32::from).sum::<u32>();
+    for (setting, value) in [
+        (0, -100.0),
+        (0, 100.0),
+        (1, -100.0),
+        (2, -100.0),
+        (2, 100.0),
+    ] {
+        h.state_mut().values = UNEDITED;
+        h.state_mut().values[BLUE + setting] = value;
+        h.run();
+        let after = parts(&mut h);
+        for i in [0, 1, 3] {
+            assert_eq!(after[i], before[i], "{setting} {value}");
+        }
+        let [r, g, b] = after[2];
+        match (setting, value > 0.0) {
+            (0, false) => assert!(g > before[2][1] + 20, "towards aqua: {after:?}"),
+            (0, true) => assert!(r > before[2][0] + 20, "towards purple: {after:?}"),
+            (1, _) => assert!(r.abs_diff(g) <= 1 && g.abs_diff(b) <= 1, "{after:?}"),
+            (_, false) => assert!(sum(after[2]) + 20 < sum(before[2]), "{after:?}"),
+            (_, true) => assert!(sum(after[2]) > sum(before[2]) + 10, "{after:?}"),
+        }
+    }
+
+    // Grey stays, whatever happens to the colors.
+    h.state_mut().values[MIXER..].fill(100.0);
+    h.run();
+    assert_eq!(parts(&mut h)[3], before[3]);
+
+    // The lightness also works in black and white.
+    let mut gray = |lightness: f64| {
+        h.state_mut().values = UNEDITED;
+        h.state_mut().values[8] = -100.0;
+        h.state_mut().values[BLUE + 2] = lightness;
+        h.run();
+        parts(&mut h)[2]
+    };
+    let (dark, bright) = (gray(-100.0), gray(100.0));
+    assert!(bright[0] > dark[0] + 20, "{dark:?} {bright:?}");
+    assert!(bright[0].abs_diff(bright[2]) <= 1, "{bright:?}");
+}
+
+/// All hues side by side, with the opposite changes for neighboring colors.
+#[test]
+#[ignore]
+fn color_mixer_has_no_visible_edges() {
+    let photo = Photo {
+        width: 1024,
+        height: 64,
+        pixels: (0..1024 * 64)
+            .map(|i| {
+                let turn = (i % 1024) as f32 / 1024.0;
+                [0.0, 2.0, 1.0].map(|shift| {
+                    let wave = (std::f32::consts::TAU * (turn + shift / 3.0)).cos();
+                    0.2 + 0.07 * wave
+                })
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let mut h = gpu_app(&photo);
+    for setting in 0..3 {
+        for sign in [-100.0, 100.0] {
+            h.state_mut().values = UNEDITED;
+            for color in 0..8 {
+                let sign = if color % 2 == 0 { sign } else { -sign };
+                h.state_mut().values[MIXER + 3 * color + setting] = sign;
+            }
+            h.run();
+            let image = h.render().unwrap();
+            let canvas = canvas(&h).shrink(20.0);
+            let y = canvas.center().y as u32;
+            for x in canvas.left() as u32..canvas.right() as u32 {
+                let (a, b) = (image.get_pixel(x, y).0, image.get_pixel(x + 1, y).0);
+                let step = a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+                assert!(step <= 8, "{setting} {sign} at {x}: {a:?} {b:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1728,7 +1826,7 @@ fn compare_shows_the_original() {
     assert!(pixel(&mut h, 0.6, 0.6)[0] > shown_grey() + 20);
     h.get_by_label("Reset all").click();
     h.run();
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
 }
 
 /// As if the photo had been denoised to a single colour.
@@ -1801,7 +1899,7 @@ fn denoising_asks_before_downloading() {
     h.get_by_label("Cancel").click();
     h.run();
     assert!(h.query_by_label("Download the denoise model?").is_none());
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
 
     // Pasted edits can ask for it as well, but do not download on their own.
     h.state_mut().values[DENOISE] = 60.0;
@@ -2473,6 +2571,13 @@ fn screenshot() {
         let image = h.render().unwrap();
         image.save(format!("target/{name}.png")).unwrap();
     }
+    h.state_mut().tools.search = "mixer".to_owned();
+    h.run_steps(3);
+    h.get_by_label("Blue").click();
+    h.state_mut().values[MIXER + 5 * 3 + 2] = -60.0;
+    h.run_steps(30);
+    h.render().unwrap().save("target/mixer.png").unwrap();
+    h.state_mut().values[MIXER + 5 * 3 + 2] = 0.0;
     h.state_mut().tools.search = "color".to_owned();
     h.run_steps(30);
     h.render().unwrap().save("target/search.png").unwrap();
@@ -2646,7 +2751,7 @@ fn lens_tool_tells_what_it_does() {
     assert_eq!(h.state().values[12], 1.0);
     h.get_by_label("Reset all of Lens correction").click();
     h.run();
-    assert_eq!(h.state().values, Values::default());
+    assert_eq!(h.state().values, UNEDITED);
     // Others explain why there is nothing.
     let photo = Photo {
         lens: Err("Unknown lens"),

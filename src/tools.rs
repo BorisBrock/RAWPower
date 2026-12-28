@@ -80,6 +80,8 @@ pub struct Setting {
     scale: f64,
     /// A checkbox instead of a slider, which is on at 0 and off at 1.
     pub is_switch: bool,
+    /// Colors along the slider, which show what it does.
+    track: Option<[Color32; 3]>,
 }
 
 impl Setting {
@@ -96,6 +98,52 @@ impl Setting {
             decimals: 0,
             scale: 0.01,
             is_switch: false,
+            track: None,
+        }
+    }
+
+    /// The color mixer's sliders for one of the `MIXER_COLORS`.
+    const fn hue(
+        key: &'static str,
+        name: &'static str,
+        keywords: &'static str,
+        color: usize,
+    ) -> Self {
+        const COUNT: usize = MIXER_COLORS.len();
+        let next = MIXER_COLORS[(color + 1) % COUNT].1;
+        let previous = MIXER_COLORS[(color + COUNT - 1) % COUNT].1;
+        let own = MIXER_COLORS[color].1;
+        Self {
+            // The ends are halfway to the neighbors.
+            track: Some([blend(own, previous), own, blend(own, next)]),
+            ..Self::percent(key, name, keywords)
+        }
+    }
+
+    const fn chroma(
+        key: &'static str,
+        name: &'static str,
+        keywords: &'static str,
+        color: usize,
+    ) -> Self {
+        let own = MIXER_COLORS[color].1;
+        let gray = Color32::from_gray(128);
+        Self {
+            track: Some([gray, blend(gray, own), own]),
+            ..Self::percent(key, name, keywords)
+        }
+    }
+
+    const fn lightness(
+        key: &'static str,
+        name: &'static str,
+        keywords: &'static str,
+        color: usize,
+    ) -> Self {
+        let own = MIXER_COLORS[color].1;
+        Self {
+            track: Some([blend(own, Color32::BLACK), own, blend(own, Color32::WHITE)]),
+            ..Self::percent(key, name, keywords)
         }
     }
 
@@ -133,15 +181,42 @@ impl Setting {
         }
         // Keeps the slider's state when others are filtered out.
         ui.push_id(self.key, |ui| {
-            ui.add(
-                SettingSlider::new(value, self.lowest..=self.limit, self.name)
-                    .unit(self.unit)
-                    .step(self.step)
-                    .decimals(self.decimals),
-            );
+            let mut slider = SettingSlider::new(value, self.lowest..=self.limit, self.name)
+                .unit(self.unit)
+                .step(self.step)
+                .decimals(self.decimals);
+            if let Some(colors) = self.track {
+                slider = slider.colors(colors);
+            }
+            ui.add(slider);
         });
     }
 }
+
+const fn blend(a: Color32, b: Color32) -> Color32 {
+    const fn middle(a: u8, b: u8) -> u8 {
+        ((a as u16 + b as u16) / 2) as u8
+    }
+    Color32::from_rgb(
+        middle(a.r(), b.r()),
+        middle(a.g(), b.g()),
+        middle(a.b(), b.b()),
+    )
+}
+
+/// The colors of the mixer. Their hues are also in `develop.wgsl`.
+const MIXER_COLORS: [(&str, Color32); 8] = [
+    ("Red", Color32::from_rgb(224, 72, 72)),
+    ("Orange", Color32::from_rgb(236, 142, 56)),
+    ("Yellow", Color32::from_rgb(232, 210, 70)),
+    ("Green", Color32::from_rgb(92, 184, 92)),
+    ("Aqua", Color32::from_rgb(80, 196, 200)),
+    ("Blue", Color32::from_rgb(76, 122, 224)),
+    ("Purple", Color32::from_rgb(146, 92, 214)),
+    ("Magenta", Color32::from_rgb(214, 84, 176)),
+];
+/// Hue, saturation and lightness.
+const SLIDERS_PER_COLOR: usize = 3;
 
 const EXPOSURE: usize = 0;
 const BRIGHTNESS: usize = 1;
@@ -159,11 +234,22 @@ const DISTORTION_OFF: usize = 12;
 const CORNERS_OFF: usize = 13;
 const FRINGES_OFF: usize = 14;
 pub const DENOISE: usize = 15;
+/// The first of the color mixer, which has three for each of its colors.
+pub const MIXER: usize = 16;
+const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
+    let mut settings = [MIXER; MIXER_COLORS.len() * SLIDERS_PER_COLOR];
+    let mut i = 0;
+    while i < settings.len() {
+        settings[i] += i;
+        i += 1;
+    }
+    settings
+};
 /// What the button sets it to.
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 16] = [
+pub const SETTINGS: [Setting; 40] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -175,6 +261,7 @@ pub const SETTINGS: [Setting; 16] = [
         decimals: 2,
         scale: 1.0,
         is_switch: false,
+        track: None,
     },
     Setting::percent("brightness", "Brightness", "midtones gamma too dark"),
     Setting::percent("contrast", "Contrast", "flat dull"),
@@ -199,10 +286,61 @@ pub const SETTINGS: [Setting; 16] = [
         "colour purple green edges ca",
     ),
     Setting::amount("denoise", "Strength", "amount"),
+    Setting::hue("red_hue", "Red hue", "lips", 0),
+    Setting::chroma("red_saturation", "Red saturation", "lips", 0),
+    Setting::lightness("red_lightness", "Red lightness", "lips", 0),
+    Setting::hue("orange_hue", "Orange hue", "skin faces", 1),
+    Setting::chroma("orange_saturation", "Orange saturation", "skin faces", 1),
+    Setting::lightness("orange_lightness", "Orange lightness", "skin faces", 1),
+    Setting::hue("yellow_hue", "Yellow hue", "leaves sun", 2),
+    Setting::chroma("yellow_saturation", "Yellow saturation", "leaves sun", 2),
+    Setting::lightness("yellow_lightness", "Yellow lightness", "leaves sun", 2),
+    Setting::hue("green_hue", "Green hue", "grass trees leaves plants", 3),
+    Setting::chroma(
+        "green_saturation",
+        "Green saturation",
+        "grass trees leaves plants",
+        3,
+    ),
+    Setting::lightness(
+        "green_lightness",
+        "Green lightness",
+        "grass trees leaves plants",
+        3,
+    ),
+    Setting::hue("aqua_hue", "Aqua hue", "cyan turquoise sea water", 4),
+    Setting::chroma(
+        "aqua_saturation",
+        "Aqua saturation",
+        "cyan turquoise sea water",
+        4,
+    ),
+    Setting::lightness(
+        "aqua_lightness",
+        "Aqua lightness",
+        "cyan turquoise sea water",
+        4,
+    ),
+    Setting::hue("blue_hue", "Blue hue", "sky water", 5),
+    Setting::chroma("blue_saturation", "Blue saturation", "sky water", 5),
+    Setting::lightness("blue_lightness", "Blue lightness", "sky water", 5),
+    Setting::hue("purple_hue", "Purple hue", "violet", 6),
+    Setting::chroma("purple_saturation", "Purple saturation", "violet", 6),
+    Setting::lightness("purple_lightness", "Purple lightness", "violet", 6),
+    Setting::hue("magenta_hue", "Magenta hue", "pink flowers", 7),
+    Setting::chroma(
+        "magenta_saturation",
+        "Magenta saturation",
+        "pink flowers",
+        7,
+    ),
+    Setting::lightness("magenta_lightness", "Magenta lightness", "pink flowers", 7),
 ];
 
 /// One value per setting; all zero is the unedited photo.
 pub type Values = [f64; SETTINGS.len()];
+
+pub const UNEDITED: Values = [0.0; SETTINGS.len()];
 
 pub fn shader_values(values: &Values) -> [f32; SETTINGS.len()] {
     std::array::from_fn(|i| (values[i] * SETTINGS[i].scale) as f32)
@@ -273,6 +411,7 @@ enum Content {
     WhiteBalance(&'static [usize]),
     Lens(&'static [usize]),
     Denoise(&'static [usize]),
+    Mixer(&'static [usize]),
     Crop,
     Camera,
     File,
@@ -280,7 +419,6 @@ enum Content {
     /// Not working yet: names of its sliders, and whether they go below zero.
     Planned(&'static [(&'static str, bool)]),
     PlannedCurve,
-    PlannedMixer,
 }
 
 struct Tool {
@@ -316,16 +454,14 @@ impl Tool {
             Content::Settings(settings)
             | Content::WhiteBalance(settings)
             | Content::Lens(settings)
-            | Content::Denoise(settings) => settings,
+            | Content::Denoise(settings)
+            | Content::Mixer(settings) => settings,
             _ => &[],
         }
     }
 
     fn is_planned(&self) -> bool {
-        matches!(
-            self.content,
-            Content::Planned(_) | Content::PlannedCurve | Content::PlannedMixer
-        )
+        matches!(self.content, Content::Planned(_) | Content::PlannedCurve)
     }
 
     fn is_edited(&self, photo: &PanelPhoto) -> bool {
@@ -401,8 +537,9 @@ const TOOLS: [Tool; 16] = [
         "Color mixer",
         Tab::Color,
         false,
-        "colour hsl hue saturation lightness red orange yellow green blue purple magenta",
-        Content::PlannedMixer,
+        // Not the names of the colors, to find just their sliders.
+        "colour hsl hue saturation lightness luminance",
+        Content::Mixer(&MIXER_SETTINGS),
     ),
     Tool::new(
         "Clarity & haze",
@@ -515,6 +652,8 @@ pub enum Request {
 pub struct ToolsPanel {
     pub tab: Tab,
     pub search: String,
+    /// Selected in the color mixer, as an index in `MIXER_COLORS`.
+    mixer_color: usize,
     layout: PanelLayout,
     /// Where the layout is saved.
     file: Option<PathBuf>,
@@ -580,6 +719,7 @@ impl Default for ToolsPanel {
         Self {
             tab: Tab::Light,
             search: String::new(),
+            mixer_color: 0,
             layout: PanelLayout::default(),
             file: None,
         }
@@ -636,7 +776,7 @@ impl ToolsPanel {
         };
         section(ui, "Navigator", &zoom, &mut self.layout.navigator, |ui| {
             let values = if *photo.compare {
-                Values::default()
+                UNEDITED
             } else {
                 photo.hidden.apply(photo.values)
             };
@@ -774,6 +914,9 @@ impl ToolsPanel {
                     soon(ui);
                 });
             }
+            (Content::Mixer(_), Shown::All) => {
+                mixer_content(ui, photo.values, &mut self.mixer_color);
+            }
             (Content::Lens(_), Shown::All) => lens_content(ui, photo),
             (Content::Denoise(_), Shown::All) => return denoise_content(ui, photo),
             (Content::Crop, Shown::All) => {
@@ -802,7 +945,6 @@ impl ToolsPanel {
                 ui.add_enabled_ui(false, |ui| planned_sliders(ui, sliders));
             }
             (Content::PlannedCurve, Shown::All) => planned_curve(ui),
-            (Content::PlannedMixer, Shown::All) => planned_mixer(ui),
         }
         None
     }
@@ -1238,32 +1380,46 @@ fn planned_curve(ui: &mut Ui) {
     });
 }
 
-fn planned_mixer(ui: &mut Ui) {
-    const COLORS: [Color32; 8] = [
-        Color32::from_rgb(224, 72, 72),
-        Color32::from_rgb(236, 142, 56),
-        Color32::from_rgb(232, 210, 70),
-        Color32::from_rgb(92, 184, 92),
-        Color32::from_rgb(80, 196, 200),
-        Color32::from_rgb(76, 122, 224),
-        Color32::from_rgb(146, 92, 214),
-        Color32::from_rgb(214, 84, 176),
-    ];
-    ui.add_enabled_ui(false, |ui| {
-        let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
-        for (i, color) in COLORS.into_iter().enumerate() {
-            let x = rect.left() + width * (i as f32 + 0.5) / COLORS.len() as f32;
-            let center = pos2(x, rect.center().y);
-            ui.painter().circle_filled(center, 9.0, color);
-            if i == 0 {
-                let ring = Stroke::new(1.5_f32, theme::thumb());
-                ui.painter().circle_stroke(center, 12.0, ring);
+/// One color at a time, as all sliders together would be too many.
+fn mixer_content(ui: &mut Ui, values: &mut Values, selected: &mut usize) {
+    let settings = |color: usize| {
+        let first = MIXER + color * SLIDERS_PER_COLOR;
+        first..first + SLIDERS_PER_COLOR
+    };
+    let size = vec2(ui.available_width() / MIXER_COLORS.len() as f32, 34.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, (name, color)) in MIXER_COLORS.into_iter().enumerate() {
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            if response.clicked() {
+                *selected = i;
             }
+            let is_selected = *selected == i;
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::RadioButton, true, is_selected, name)
+            });
+            let painter = ui.painter();
+            let center = rect.center_top() + vec2(0.0, 14.0);
+            painter.circle_filled(center, 9.0, color);
+            let ring = if is_selected {
+                Some(theme::text())
+            } else if response.hovered() || response.has_focus() {
+                Some(theme::text_dim())
+            } else {
+                None
+            };
+            if let Some(ring) = ring {
+                painter.circle_stroke(center, 12.0, Stroke::new(1.5_f32, ring));
+            }
+            if values[settings(i)].iter().any(|value| *value != 0.0) {
+                painter.circle_filled(center + vec2(0.0, 17.0), 2.0, theme::accent());
+            }
+            response
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(name);
         }
-        planned_sliders(
-            ui,
-            &[("Hue", true), ("Saturation", true), ("Lightness", true)],
-        );
     });
+    for i in settings(*selected) {
+        SETTINGS[i].show(ui, &mut values[i]);
+    }
 }

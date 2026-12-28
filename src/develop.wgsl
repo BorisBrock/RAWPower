@@ -1,6 +1,6 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
-    values: array<vec4f, 4>,
+    values: array<vec4f, 10>,
     // Orientation: transpose, flip x, flip y; and 1 if the camera has
     // already applied its curve.
     flips: vec4f,
@@ -41,6 +41,13 @@ const DISTORTION_OFF = 12u;
 const CORNERS_OFF = 13u;
 const FRINGES_OFF = 14u;
 const DENOISE = 15u;
+// Hue, saturation and lightness for each of the colours below.
+const MIXER = 16u;
+
+const MIXER_COLORS = 8u;
+// Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
+// magenta. The same as the colours in tools.rs.
+const MIXER_HUES = array<f32, MIXER_COLORS>(25.0, 59.0, 100.0, 144.0, 198.0, 264.0, 301.0, 341.0);
 
 @group(0) @binding(0) var photo: texture_2d<f32>;
 @group(0) @binding(1) var photo_sampler: sampler;
@@ -142,6 +149,96 @@ fn inverse_tone_curve(color: vec3f) -> vec3f {
     return pow(middle * c / (1.0 + middle - c), vec3f(1.0 / params.down.z));
 }
 
+// Oklab (https://bottosson.github.io/posts/oklab/), where colours that differ only
+// in brightness or saturation have the same hue to the eye.
+fn to_oklab(color: vec3f) -> vec3f {
+    let cones = vec3f(
+        dot(color, vec3f(0.4122214708, 0.5363325363, 0.0514459929)),
+        dot(color, vec3f(0.2119034982, 0.6806995451, 0.1073969566)),
+        dot(color, vec3f(0.0883024619, 0.2817188376, 0.6299787005)),
+    );
+    let c = pow(max(cones, vec3f(0.0)), vec3f(1.0 / 3.0));
+    return vec3f(
+        dot(c, vec3f(0.2104542553, 0.7936177850, -0.0040720468)),
+        dot(c, vec3f(1.9779984951, -2.4285922050, 0.4505937099)),
+        dot(c, vec3f(0.0259040371, 0.7827717662, -0.8086757660)),
+    );
+}
+
+fn from_oklab(lab: vec3f) -> vec3f {
+    let c = vec3f(
+        dot(lab, vec3f(1.0, 0.3963377774, 0.2158037573)),
+        dot(lab, vec3f(1.0, -0.1055613458, -0.0638541728)),
+        dot(lab, vec3f(1.0, -0.0894841775, -1.2914855480)),
+    );
+    let cones = c * c * c;
+    return vec3f(
+        dot(cones, vec3f(4.0767416621, -3.3077115913, 0.2309699292)),
+        dot(cones, vec3f(-1.2684380046, 2.6097574011, -0.3413193965)),
+        dot(cones, vec3f(-0.0041960863, -0.7034186147, 1.7076147010)),
+    );
+}
+
+// Makes colours that the screen cannot show paler. Just cutting off the negative
+// values would change their hue.
+fn without_negatives(color: vec3f) -> vec3f {
+    let low = min(color.r, min(color.g, color.b));
+    if low >= 0.0 {
+        return color;
+    }
+    let grey = luminance(color);
+    return max(mix(vec3f(grey), color, grey / (grey - low)), vec3f(0.0));
+}
+
+fn mixer(color: u32) -> vec3f {
+    let first = MIXER + 3u * color;
+    return vec3f(value(first), value(first + 1u), value(first + 2u));
+}
+
+// Changes the hue, saturation and lightness of some colours only.
+fn mix_colors(color: vec3f) -> vec3f {
+    let lab = to_oklab(color);
+    let chroma = length(lab.yz);
+    if chroma <= 1e-5 {
+        return color;
+    }
+    // Between which two of the colours it is, and where: from 0 to 1.
+    let hue = degrees(atan2(lab.z, lab.y));
+    var hues = MIXER_HUES;
+    var i = MIXER_COLORS - 1u;
+    for (var k = 0u; k < MIXER_COLORS - 1u; k++) {
+        if fract((hue - hues[k]) / 360.0) * 360.0 < hues[k + 1u] - hues[k] {
+            i = k;
+        }
+    }
+    let next = (i + 1u) % MIXER_COLORS;
+    let gap = fract((hues[next] - hues[i]) / 360.0) * 360.0;
+    let at = clamp(fract((hue - hues[i]) / 360.0) * 360.0 / gap, 0.0, 1.0);
+    let before = hues[i] - hues[(i + MIXER_COLORS - 1u) % MIXER_COLORS];
+    let after = hues[(next + 1u) % MIXER_COLORS] - hues[next];
+    let a = mixer(i);
+    let b = mixer(next);
+    if all(a == vec3f(0.0)) && all(b == vec3f(0.0)) {
+        return color;
+    }
+
+    // Up to halfway to the next colour. Together with the even blending, hues can
+    // meet but never swap their order.
+    let shift_a = 0.5 * a.x * select(fract(before / 360.0) * 360.0, gap, a.x > 0.0);
+    let shift_b = 0.5 * b.x * select(gap, fract(after / 360.0) * 360.0, b.x > 0.0);
+    let turn = radians(mix(shift_a, shift_b, at));
+    // The others blend smoothly, as edges in the brightness would be visible.
+    let amount = mix(a.yz, b.yz, smoothstep(0.0, 1.0, at));
+    let turned = vec2f(
+        lab.y * cos(turn) - lab.z * sin(turn),
+        lab.y * sin(turn) + lab.z * cos(turn),
+    );
+    let mixed = without_negatives(from_oklab(vec3f(lab.x, turned * (1.0 + amount.x))));
+    // Grey has no reliable hue; its noise would turn into bright and dark spots.
+    let colorfulness = smoothstep(0.01, 0.08, chroma / max(lab.x, 1e-5));
+    return mixed * exp2(1.5 * amount.y * colorfulness);
+}
+
 @fragment
 fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let position = params.corner_and_right.xy
@@ -184,6 +281,10 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
 
     // Contrast: a power curve that leaves middle grey (18 %) unchanged.
     color *= pow(luminance(color) / 0.18, exp2(0.6 * value(CONTRAST)) - 1.0);
+
+    // Before the saturation, so that it also controls how bright each colour gets
+    // in black and white.
+    color = mix_colors(color);
 
     // Vibrance mostly affects colours that are not saturated yet.
     let high = max(color.r, max(color.g, color.b));

@@ -16,6 +16,7 @@ there, work from top to bottom: first the exposure, then the rest.
 | Everything looks yellow | Temperature to the left |
 | There is a green tinge | Tint to the right |
 | Colors look pale | Vibrance to the right |
+| Only one color is wrong, such as the sky or the grass | [Color mixer](#color-mixer) |
 
 You can also type the problem into the search above the tools.
 
@@ -62,7 +63,37 @@ Vibrance
 Saturation
 :   Changes all colors equally. At -100, the photo is black and white.
 
+## Color mixer
+
+Changes one color and leaves the others alone. You find it in the tab "Color".
+
+1.  Expand "Color mixer" and click a color, such as blue for the sky.
+2.  Drag its sliders. Their tracks show what each direction does.
+
+A small dot marks the colors you have changed. Neighboring colors blend into each
+other, so that there are no visible edges.
+
+Hue
+:   Shifts the color towards its neighbors, for example green towards yellow or
+    aqua.
+
+Saturation
+:   Makes the color stronger or paler. At -100, it turns gray.
+
+Lightness
+:   Makes the color brighter or darker. Gray areas stay as they are.
+
+!!! tip "Which color is it?"
+
+    Skin is mostly orange, and grass is often between yellow and green. If a slider
+    does too little, try the color next to it.
+
+!!! tip "Black and white"
+
+    Set the saturation in the tool "Color" to -100. The lightness in the mixer then
+    controls how bright each color becomes: darker blue makes a dramatic sky.
+
 ## Not working yet
 
-The tone curve, the color mixer, and picking a gray area for the white balance
-are marked with "Soon".
+The tone curve, and picking a gray area for the white balance, are marked with
+"Soon".

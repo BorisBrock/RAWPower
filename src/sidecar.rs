@@ -15,14 +15,23 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     crop::{ASPECTS, Crop, MAX_ANGLE},
-    tools::{SETTINGS, Values},
+    tools::{SETTINGS, UNEDITED, Values},
 };
 
 /// Everything the user changed on a photo.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edits {
     pub values: Values,
     pub crop: Option<Crop>,
+}
+
+impl Default for Edits {
+    fn default() -> Self {
+        Self {
+            values: UNEDITED,
+            crop: None,
+        }
+    }
 }
 
 /// What the user thinks of a photo.
@@ -213,7 +222,7 @@ fn write(file: &Path, text: &str) -> io::Result<()> {
 }
 
 enum Change {
-    Edits(Edits),
+    Edits(Box<Edits>),
     Mark(Mark),
     Trash,
 }
@@ -289,7 +298,7 @@ impl Saver {
     }
 
     pub fn save(&self, photo: PathBuf, edits: Edits) {
-        self.send(photo, Change::Edits(edits));
+        self.send(photo, Change::Edits(Box::new(edits)));
     }
 
     pub fn save_mark(&self, photo: PathBuf, mark: Mark) {
@@ -337,7 +346,7 @@ mod tests {
     }
 
     fn values(exposure: f64, contrast: f64) -> Edits {
-        let mut values = Values::default();
+        let mut values = UNEDITED;
         values[0] = exposure;
         values[2] = contrast;
         Edits { values, crop: None }

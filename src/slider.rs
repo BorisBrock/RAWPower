@@ -9,8 +9,8 @@
 use std::ops::RangeInclusive;
 
 use eframe::egui::{
-    Align2, CursorIcon, EventFilter, FontId, Id, Key, Margin, Modifiers, Pos2, Rect, Response,
-    Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Widget, WidgetInfo, pos2,
+    Align2, Color32, CursorIcon, EventFilter, FontId, Id, Key, Margin, Mesh, Modifiers, Pos2, Rect,
+    Response, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Widget, WidgetInfo, pos2,
     text::{CCursor, CCursorRange},
     vec2,
 };
@@ -33,6 +33,7 @@ pub struct SettingSlider<'a> {
     origin: f64,
     step: f64,
     decimals: usize,
+    colors: Option<[Color32; 3]>,
 }
 
 impl<'a> SettingSlider<'a> {
@@ -50,6 +51,7 @@ impl<'a> SettingSlider<'a> {
             range,
             step: 1.0,
             decimals: 0,
+            colors: None,
         }
     }
 
@@ -74,6 +76,12 @@ impl<'a> SettingSlider<'a> {
     /// Number of decimals shown; values are rounded to it.
     pub fn decimals(mut self, decimals: usize) -> Self {
         self.decimals = decimals;
+        self
+    }
+
+    /// Colors of the track at its left end, middle and right end.
+    pub fn colors(mut self, colors: [Color32; 3]) -> Self {
+        self.colors = Some(colors);
         self
     }
 
@@ -320,10 +328,26 @@ impl<'a> SettingSlider<'a> {
         let bar =
             |a: f32, b: f32| Rect::from_min_max(pos2(a.min(b), y - 1.5), pos2(a.max(b), y + 1.5));
         let painter = ui.painter();
-        painter.rect_filled(bar(x_of(0.0), x_of(1.0)), 1.5, theme::track());
+        if let Some(colors) = self.colors {
+            let mut mesh = Mesh::default();
+            for (i, color) in colors.into_iter().enumerate() {
+                let x = x_of(i as f32 / 2.0);
+                mesh.colored_vertex(pos2(x, y - 2.0), color);
+                mesh.colored_vertex(pos2(x, y + 2.0), color);
+            }
+            for i in [0, 2] {
+                mesh.add_triangle(i, i + 1, i + 2);
+                mesh.add_triangle(i + 1, i + 2, i + 3);
+            }
+            painter.add(mesh);
+        } else {
+            painter.rect_filled(bar(x_of(0.0), x_of(1.0)), 1.5, theme::track());
+        }
         let tick = Rect::from_center_size(pos2(default_x, y), vec2(2.0, 9.0));
         painter.rect_filled(tick, 1.0, theme::track());
-        painter.rect_filled(bar(origin_x, thumb_x), 1.5, theme::accent());
+        if self.colors.is_none() {
+            painter.rect_filled(bar(origin_x, thumb_x), 1.5, theme::accent());
+        }
 
         let thumb: Pos2 = pos2(thumb_x, y);
         let halo = theme::accent().gamma_multiply(0.25 * glow);
