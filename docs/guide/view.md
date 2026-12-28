@@ -6,8 +6,8 @@
 
 | To | Do this |
 |---|---|
-| Zoom | Turn the mouse wheel, or pinch |
-| Move | Drag the photo, or use two fingers on a touchpad |
+| Zoom | Turn the mouse wheel, or swipe with two fingers or pinch on a touchpad |
+| Move | Drag the photo |
 | Switch between the whole photo and 100% | Double-click |
 | See the whole photo | ++ctrl+0++ |
 | See it at 100% | ++ctrl+1++ |

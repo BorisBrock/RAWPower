@@ -29,8 +29,8 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 
 | Action | Keys or mouse |
 |---|---|
-| Zoom | Mouse wheel, pinch, ++ctrl+plus++ or ++ctrl+minus++ |
-| Move the photo | Drag, or two fingers on a touchpad |
+| Zoom | Mouse wheel, two fingers on a touchpad, pinch, ++ctrl+plus++ or ++ctrl+minus++ |
+| Move the photo | Drag |
 | Whole photo | ++ctrl+0++ |
 | 100% | ++ctrl+1++ |
 | Switch between the two | Double-click |

@@ -8,6 +8,8 @@ use eframe::egui::{Event, MouseWheelUnit, Pos2, Rect, Response, Ui, Vec2, pos2, 
 const STEPS: [f32; 10] = [0.0625, 0.125, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0];
 const MAX_ZOOM: f32 = 8.0;
 const MARGIN: f32 = 16.0;
+/// How far to swipe on a touchpad to zoom by a factor of e, as egui does with Ctrl.
+const POINTS_PER_ZOOM: f32 = 200.0;
 
 /// The visible part of the photo.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,10 +148,8 @@ impl View {
         self.fit_zoom = (space.x / size.x).min(space.y / size.y);
         self.room = area.size() * ppp / size;
 
-        let mut pan = response.drag_delta();
         if let Some(pointer) = response.hover_pos() {
-            let (factor, scrolled) = scroll_input(ui);
-            pan += scrolled;
+            let factor = zoom_input(ui);
             if factor != 1.0 {
                 self.zoom_at(pointer, self.zoom() * factor, area, size, ppp);
                 if self.zoom() <= self.fit_zoom {
@@ -165,16 +165,15 @@ impl View {
             }
         }
 
-        self.pan(pan, size, ppp);
+        self.pan(response.drag_delta(), size, ppp);
         self.photo_rect(area, size, ppp)
     }
 }
 
-/// How much to zoom, and how far to move the photo in points: wheel and pinch
-/// zoom; two fingers on a touchpad pan.
-pub fn scroll_input(ui: &Ui) -> (f32, Vec2) {
+/// How much to zoom: with the mouse wheel, two fingers on a touchpad, or a pinch.
+pub fn zoom_input(ui: &Ui) -> f32 {
     ui.input(|i| {
-        let (mut factor, mut pan) = (i.zoom_delta(), Vec2::ZERO);
+        let mut factor = i.zoom_delta();
         for event in &i.events {
             if let Event::MouseWheel {
                 unit,
@@ -184,15 +183,13 @@ pub fn scroll_input(ui: &Ui) -> (f32, Vec2) {
                 // Already part of `zoom_delta`.
                 && !modifiers.command
             {
-                match unit {
-                    MouseWheelUnit::Point => pan += *delta,
-                    MouseWheelUnit::Line | MouseWheelUnit::Page => {
-                        factor *= 1.2_f32.powf(delta.y);
-                    }
-                }
+                factor *= match unit {
+                    MouseWheelUnit::Point => (delta.y / POINTS_PER_ZOOM).exp(),
+                    MouseWheelUnit::Line | MouseWheelUnit::Page => 1.2_f32.powf(delta.y),
+                };
             }
         }
-        (factor, pan)
+        factor
     })
 }
 

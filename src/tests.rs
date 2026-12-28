@@ -2427,6 +2427,33 @@ fn wheel_zooms_and_dragging_pans() {
 
 #[test]
 #[ignore]
+fn two_fingers_zoom_at_the_pointer() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let corner = canvas(&h).lerp_inside(vec2(0.25, 0.35));
+    let swipe = |h: &mut Harness<'static, App>, distance: f32| {
+        for _ in 0..20 {
+            h.event(Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, distance / 20.0),
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run();
+    };
+    h.hover_at(corner);
+    h.step();
+    swipe(&mut h, 400.0);
+    assert!(!h.state().view.is_fit());
+    // The red corner was under the pointer, and now covers the middle too.
+    let [r, g, _] = pixel(&mut h, 0.6, 0.6);
+    assert!(r > 150 && g < 50, "{r} {g}");
+    swipe(&mut h, -500.0);
+    assert!(h.state().view.is_fit());
+}
+
+#[test]
+#[ignore]
 fn navigator_moves_and_zooms_the_view() {
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     let area = h.get_by_label("Visible part of the photo").rect();

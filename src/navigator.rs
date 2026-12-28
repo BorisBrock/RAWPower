@@ -1,7 +1,7 @@
 //! A small picture of the whole photo, which shows and moves the visible part.
 //!
 //! - Drag the frame to move the main view, or click anywhere to go there
-//! - Mouse wheel, pinch and the slider zoom; double-click for fit or 100%
+//! - Mouse wheel, touchpad and the slider zoom; double-click for fit or 100%
 
 use eframe::egui::{
     Color32, CursorIcon, PointerButton, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
@@ -14,7 +14,7 @@ use crate::{
     slider::SettingSlider,
     theme,
     tools::Values,
-    viewer::{View, scroll_input},
+    viewer::{View, zoom_input},
 };
 
 /// The same for all photos, so that the tools below do not move.
@@ -38,11 +38,10 @@ pub fn show(ui: &mut Ui, view: &mut View, picture: &Picture, crop: Option<Crop>,
     match picture {
         Picture::Photo(photo) => {
             let crop = crop.unwrap_or(Crop::WHOLE);
-            let size = crop.size(photo.size());
-            let image = fit_inside(rect, size);
+            let image = fit_inside(rect, crop.size(photo.size()));
             let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
                 .map(|corner| crop.to_photo(corner, photo.size()));
-            navigate(ui, view, size, rect, image, |ui| {
+            navigate(ui, view, rect, image, |ui| {
                 ui.painter()
                     .add(photo.paint_small(image, corners, image, values));
             });
@@ -63,28 +62,17 @@ fn fit_inside(area: Rect, size: Vec2) -> Rect {
     Rect::from_center_size(area.center(), size * scale)
 }
 
-/// `size` is that of the photo in pixels, and `image` its place inside of `area`.
-fn navigate(
-    ui: &mut Ui,
-    view: &mut View,
-    size: Vec2,
-    area: Rect,
-    image: Rect,
-    paint: impl FnOnce(&Ui),
-) {
+/// `image` is the place of the photo inside of `area`.
+fn navigate(ui: &mut Ui, view: &mut View, area: Rect, image: Rect, paint: impl FnOnce(&Ui)) {
     let id = ui.id().with("navigator");
     let response = ui.interact(area, id, Sense::click_and_drag());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, NAME));
 
     if let Some(pointer) = response.hover_pos() {
         let place = ((pointer - image.min) / image.size()).clamp(Vec2::ZERO, Vec2::splat(1.0));
-        let (factor, pan) = scroll_input(ui);
+        let factor = zoom_input(ui);
         if factor != 1.0 {
             view.zoom_around(place, view.zoom() * factor);
-        }
-        if pan != Vec2::ZERO {
-            // The photo follows the fingers, as in the main view.
-            view.pan(pan, size, ui.pixels_per_point());
         }
         if response.double_clicked() {
             if view.is_fit() {
