@@ -1,0 +1,47 @@
+# Checks the format, warnings and tests. One job on purpose: all steps share
+# one build and one cache.
+name: CI
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - src/**
+      - assets/**
+      - build.rs
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/ci.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit in a pull request replaces the run of the previous one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Makes builds faster and the cache smaller.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # ONNX Runtime, which the build downloads.
+          cache-directories: ~/.cache/ort.pyke.io
+          # Pull requests use the cache of main, instead of storing their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # Runners have no GPU, so the tests that need one are left out.
+      - run: cargo test --locked

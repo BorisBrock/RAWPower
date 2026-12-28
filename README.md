@@ -4,6 +4,11 @@
 
 **Powerful RAW development, lightning fast**
 
+[![CI](https://github.com/BorisBrock/RAWPower/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BorisBrock/RAWPower/actions/workflows/ci.yml)
+[![Help](https://github.com/BorisBrock/RAWPower/actions/workflows/docs.yml/badge.svg?branch=main)](https://borisbrock.github.io/RAWPower/)
+[![Rust 1.92 or newer](https://img.shields.io/badge/rust-1.92%2B-orange?logo=rust)](https://rustup.rs)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 A GPU-accelerated RAW photo editor, written in Rust with
 [egui](https://github.com/emilk/egui) and [wgpu](https://wgpu.rs).
 
@@ -173,6 +178,9 @@ models of a manufacturer; other cameras use a default curve.
 cargo test                  # without a GPU
 cargo test -- --ignored     # the tests that need a GPU
 ```
+
+For every pull request that changes the code, GitHub Actions runs the tests that do
+not need a GPU, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
 
 ## Help
 
