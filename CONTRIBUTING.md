@@ -1,0 +1,32 @@
+# Contributing
+
+Bug reports and ideas are welcome as [issues](https://github.com/BorisBrock/RAWPower/issues).
+To build the app, see [Install](https://borisbrock.github.io/RAWPower/start/install/)
+in the help.
+
+## Tests
+
+```sh
+cargo test                  # without a GPU
+cargo test -- --ignored     # the tests that need a GPU
+```
+
+For every pull request that changes the code, GitHub Actions runs the tests that do
+not need a GPU, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+
+## Adding cameras and colour spaces
+
+Tone curves of cameras and the known colour spaces are lists in
+[`src/profile.rs`](src/profile.rs). A curve can be for one model, or for all
+models of a manufacturer; other cameras use a default curve.
+
+## Help
+
+The [help](https://borisbrock.github.io/RAWPower/) is made with
+[Zensical](https://zensical.org) from the files in [`docs`](docs), and published
+when they change on `main`. To see your changes while you write:
+
+```sh
+pip install -r requirements-docs.txt
+zensical serve
+```

@@ -16,7 +16,8 @@ At 100%, one pixel of the photo is one pixel of your screen. Use this to judge
 sharpness and noise.
 
 The **navigator** on the right shows which part you see. Drag its frame, or click
-a place to go there. The slider below it changes the zoom, with a mark at 100%.
+a place to go there. To zoom, turn the mouse wheel over it, double-click it,
+or use the slider below it, which has a mark at 100%.
 
 When you switch to another photo, the zoom and the place stay.
 

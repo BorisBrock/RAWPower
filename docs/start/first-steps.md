@@ -4,7 +4,8 @@ Edit your first photo in five minutes. Nothing here can damage it: the app never
 changes the photo itself.
 
 1.  **Open a folder.** Click "Open folder…" or press ++ctrl+o++. The RAW and JPEG
-    photos in it appear on the left. Photos in subfolders are not shown.
+    photos in it appear on the left. Photos in subfolders are not shown. Next time,
+    the dialog starts in this folder.
 
 2.  **Choose a photo.** Click one, or use the arrow keys. A small spinner in the
     corner means that you see the preview while the full photo is loading.
