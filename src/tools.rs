@@ -237,6 +237,8 @@ pub const DENOISE: usize = 15;
 /// The first of the color mixer, which has three for each of its colors.
 pub const MIXER: usize = 16;
 pub const SHARPENING: usize = 40;
+pub const CLARITY: usize = 41;
+pub const DEHAZE: usize = 42;
 const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
     let mut settings = [MIXER; MIXER_COLORS.len() * SLIDERS_PER_COLOR];
     let mut i = 0;
@@ -250,7 +252,7 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 41] = [
+pub const SETTINGS: [Setting; 43] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -337,6 +339,8 @@ pub const SETTINGS: [Setting; 41] = [
     ),
     Setting::lightness("magenta_lightness", "Magenta lightness", "pink flowers", 7),
     Setting::amount("sharpening", "Amount", ""),
+    Setting::percent("clarity", "Clarity", "flat dull soft skin"),
+    Setting::percent("dehaze", "Remove haze", "add flat dull"),
 ];
 
 /// One value per setting; all zero is the unedited photo.
@@ -548,7 +552,7 @@ const TOOLS: [Tool; 16] = [
         Tab::Detail,
         true,
         "dehaze fog mist local contrast structure texture",
-        Content::Planned(&[("Clarity", true), ("Remove haze", true)]),
+        Content::Settings(&[CLARITY, DEHAZE]),
     ),
     Tool::new(
         "Sharpening",

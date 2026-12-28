@@ -27,7 +27,7 @@ use crate::{
     raw::{self, Photo},
     settings::SettingsDialog,
     theme::{self, Accent, Look, Theme},
-    tools::{DENOISE, MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED},
+    tools::{CLARITY, DEHAZE, DENOISE, MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED},
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -216,7 +216,7 @@ fn each_slider_changes_only_its_own_value() {
         h.run();
         let tab = match i {
             5..=8 | MIXER..SHARPENING => "Color",
-            11 | 15 | SHARPENING => "Detail",
+            11 | 15 | SHARPENING..=DEHAZE => "Detail",
             _ => "Light",
         };
         h.get_by_label(tab).click();
@@ -594,8 +594,10 @@ fn hidden_tools_return_with_the_next_photo() {
 #[test]
 fn planned_tools_change_nothing() {
     let mut h = app(0.0);
-    open_tab(&mut h, "Detail");
-    let (from, to) = (center(&h, "Clarity"), right(&h, "Clarity"));
+    open_tab(&mut h, "Shape");
+    h.get_by_label("Perspective").click();
+    h.run_steps(3);
+    let (from, to) = (center(&h, "Vertical"), right(&h, "Vertical"));
     drag(&mut h, from, to, Modifiers::NONE);
     assert_eq!(h.state().values, UNEDITED);
 }
@@ -1831,6 +1833,305 @@ fn sharpening_changes_only_edges() {
     });
     let preview = renderer.upload_preview(&image, [6000, 4000], DEFAULT_CURVE);
     assert_eq!(row(&preview, full, 100.0), row(&preview, full, 0.0));
+}
+
+fn renderer() -> Renderer {
+    let mut renderer = None;
+    let _harness = Harness::builder().wgpu().build_eframe(|cc| {
+        renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
+        App::new(&cc.egui_ctx, None, None)
+    });
+    renderer.unwrap()
+}
+
+fn grey_photo(light: impl Fn(usize, usize) -> f32) -> Photo {
+    Photo {
+        pixels: (0..600 * 400)
+            .map(|i| [light(i % 600, i / 600); 3])
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    }
+}
+
+/// Exports with these settings, and returns a function for its pixels.
+fn developed(
+    renderer: &Renderer,
+    photo: &Photo,
+    size: [u32; 2],
+    edits: &[(usize, f64)],
+) -> impl Fn(usize, usize) -> [f32; 3] + use<> {
+    let mut values = UNEDITED;
+    for (setting, value) in edits {
+        values[*setting] = *value;
+    }
+    let photo = renderer.upload(photo).unwrap();
+    let picture = renderer.export(&photo, size, |at| at, &values).unwrap();
+    move |x, y| picture.pixels[y * picture.width + x]
+}
+
+const FULL: [u32; 2] = [600, 400];
+
+#[test]
+#[ignore]
+fn clarity_changes_local_contrast_but_not_flat_areas_or_edges() {
+    let renderer = renderer();
+    // Flat on the left, soft spots on the right, and an edge of four stops between.
+    let photo = grey_photo(|x, y| {
+        let spots = (x as f32 / 4.0).sin() * (y as f32 / 4.0).sin();
+        if x < 300 {
+            0.03
+        } else if x < 450 {
+            0.48
+        } else {
+            0.18 * (0.4 * spots).exp2()
+        }
+    });
+    let contrast = |value: f64, size: [u32; 2]| {
+        let pixel = developed(&renderer, &photo, size, &[(CLARITY, value)]);
+        let (width, height) = (size[0] as usize, size[1] as usize);
+        let spots = (width * 5 / 6..width * 9 / 10)
+            .flat_map(|x| (height / 4..height * 3 / 4).map(move |y| (x, y)))
+            .map(|(x, y)| pixel(x, y)[0]);
+        spots.clone().fold(0.0, f32::max) - spots.fold(1.0, f32::min)
+    };
+    let before = contrast(0.0, FULL);
+    assert!(contrast(100.0, FULL) > 1.3 * before);
+    assert!(contrast(50.0, FULL) > 1.15 * before);
+    assert!(contrast(-100.0, FULL) < 0.7 * before);
+    // Also when the photo is zoomed out.
+    let small = [300, 200];
+    assert!(contrast(100.0, small) > 1.3 * contrast(0.0, small));
+
+    let before = developed(&renderer, &photo, FULL, &[]);
+    for value in [-100.0, 100.0] {
+        let after = developed(&renderer, &photo, FULL, &[(CLARITY, value)]);
+        for x in 10..430 {
+            let change = (after(x, 200)[0] - before(x, 200)[0]).abs();
+            let limit = if (270..330).contains(&x) { 0.06 } else { 0.01 };
+            assert!(change < limit, "{value} at {x}: {change}");
+        }
+    }
+}
+
+/// Dark and bright squares in colored haze, which gets denser to the right.
+fn hazy_photo() -> Photo {
+    Photo {
+        pixels: (0..600 * 400)
+            .map(|i| {
+                let (x, y) = (i % 600, i / 600);
+                let scene: [f32; 3] = match (x / 5 + y / 5) % 3 {
+                    0 => [0.01; 3],
+                    1 => [0.3, 0.15, 0.05],
+                    _ => [0.1, 0.2, 0.08],
+                };
+                let haze = match y < 80 {
+                    true => 1.0,
+                    false => 0.2 + 0.6 * x as f32 / 600.0,
+                };
+                let color = [0.6, 0.62, 0.65];
+                [0, 1, 2].map(|c| scene[c] * (1.0 - haze) + color[c] * haze)
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    }
+}
+
+#[test]
+#[ignore]
+fn haze_can_be_removed_and_added() {
+    let renderer = renderer();
+    let photo = hazy_photo();
+    // Between the darkest and brightest pixels, and of the colors.
+    let contrast = |value: f64| {
+        let pixel = developed(&renderer, &photo, FULL, &[(DEHAZE, value)]);
+        let area = (400..500).flat_map(|x| (200..300).map(move |y| (x, y)));
+        let pixels: Vec<_> = area.map(|(x, y)| pixel(x, y)).collect();
+        let green = pixels.iter().map(|pixel| pixel[1]);
+        let colorful = pixels.iter().map(|[r, _, b]| (r - b).abs());
+        let range = green.clone().fold(0.0, f32::max) - green.fold(1.0, f32::min);
+        (range, colorful.fold(0.0, f32::max))
+    };
+    let [added, before, half, removed] = [-100.0, 0.0, 50.0, 100.0].map(contrast);
+    assert!(added.0 < 0.9 * before.0, "{added:?} {before:?}");
+    assert!(half.0 > 1.1 * before.0, "{half:?} {before:?}");
+    assert!(removed.0 > 1.5 * before.0, "{removed:?} {before:?}");
+    assert!(removed.1 > 1.2 * before.1, "{removed:?} {before:?}");
+}
+
+#[test]
+#[ignore]
+fn haze_tool_spares_clear_photos() {
+    let renderer = renderer();
+    // Nothing but the color of the haze.
+    let flat = grey_photo(|_, _| 0.18);
+    let after = developed(&renderer, &flat, FULL, &[(DEHAZE, 100.0)]);
+    let before = developed(&renderer, &flat, FULL, &[]);
+    assert!((after(300, 200)[0] - before(300, 200)[0]).abs() < 0.01);
+
+    // A dark area next to a bright one keeps its details, and the order of tones.
+    let steps = grey_photo(|x, _| if x < 300 { 0.005 + x as f32 / 6e4 } else { 0.7 });
+    let before = developed(&renderer, &steps, FULL, &[]);
+    for (value, kept) in [(-100.0, 0.9), (50.0, 0.5), (100.0, 0.2)] {
+        let after = developed(&renderer, &steps, FULL, &[(DEHAZE, value)]);
+        for x in [100, 200, 280, 296] {
+            let (old, new) = (before(x, 200)[0], after(x, 200)[0]);
+            assert!(new > kept * old, "{value} at {x}: {old} {new}");
+            assert!(new < old + 0.15, "{value} at {x}: {old} {new}");
+        }
+        assert!(after(280, 200)[0] > after(20, 200)[0], "{value}");
+    }
+
+    // The sky stays even next to trees with small gaps.
+    let sky = Photo {
+        pixels: (0..600 * 400)
+            .map(|i| {
+                let (x, y) = (i % 600, i / 600);
+                match x < 250 && (x % 12 > 2 || y % 12 > 2) {
+                    true => [0.02, 0.03, 0.01],
+                    false => [0.35, 0.42, 0.5],
+                }
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let after = developed(&renderer, &sky, FULL, &[(DEHAZE, 100.0)]);
+    let (near, far) = (after(260, 200), after(550, 200));
+    for (near, far) in near.iter().zip(far) {
+        assert!((near - far).abs() < 0.08, "{near} {far}");
+    }
+
+    // Vivid colors neither turn grey nor get another hue.
+    let vivid = test_photo(Orientation::Normal);
+    let after = developed(&renderer, &vivid, FULL, &[(DEHAZE, 100.0)]);
+    let [r, g, b] = after(150, 100);
+    assert!(r > 0.5 && g < 0.15 && b < 0.15, "{r} {g} {b}");
+}
+
+#[test]
+#[ignore]
+fn clarity_and_haze_look_the_same_at_all_sizes_and_for_jpegs() {
+    let renderer = renderer();
+    let photo = hazy_photo();
+    let edits = [(CLARITY, 60.0), (DEHAZE, 60.0)];
+    let average = |pixel: &dyn Fn(usize, usize) -> [f32; 3], [w, h]: [u32; 2]| {
+        let (w, h) = (w as usize, h as usize);
+        let area = (w / 2..w * 3 / 4).flat_map(|x| (h / 2..h * 3 / 4).map(move |y| (x, y)));
+        let sum: f32 = area.map(|(x, y)| pixel(x, y)[1]).sum();
+        sum / ((w * 3 / 4 - w / 2) * (h * 3 / 4 - h / 2)) as f32
+    };
+    let full = average(&developed(&renderer, &photo, FULL, &edits), FULL);
+    let small = [150, 100];
+    let small = average(&developed(&renderer, &photo, small, &edits), small);
+    assert!((full - small).abs() < 0.03, "{full} {small}");
+
+    // A photo to which the camera has already applied the curve.
+    let jpeg = Photo {
+        pixels: (photo.pixels.iter())
+            .map(|pixel| pixel.map(|v| DEFAULT_CURVE.apply(v)))
+            .collect(),
+        has_curve: true,
+        ..hazy_photo()
+    };
+    let raw = developed(&renderer, &photo, FULL, &edits);
+    let jpeg = developed(&renderer, &jpeg, FULL, &edits);
+    for (x, y) in [(50, 40), (103, 203), (402, 297), (590, 390)] {
+        for (a, b) in raw(x, y).iter().zip(jpeg(x, y)) {
+            assert!((a - b).abs() < 0.02, "{x} {y}: {a} {b}");
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn corrected_corners_have_no_haze_or_detail() {
+    let renderer = renderer();
+    let corners = knots(|distance| 1.0 + distance as f32);
+    let photo = Photo {
+        lens: Ok(Lens {
+            name: None,
+            distortion: None,
+            distortion_source: Source::Database,
+            fringes: None,
+            corners: Some(corners),
+            has_bright_corners: false,
+            to_camera: IDENTITY,
+        }),
+        ..grey_photo(|x, y| {
+            let from = (x as f32 - 299.5).hypot(y as f32 - 199.5);
+            0.18 / (1.0 + from / 300_f32.hypot(200.0))
+        })
+    };
+    // Also if the user wants dark corners.
+    for corners_off in [0.0, 1.0] {
+        let off = (13, corners_off);
+        let before = developed(&renderer, &photo, FULL, &[off]);
+        let after = developed(
+            &renderer,
+            &photo,
+            FULL,
+            &[off, (CLARITY, 100.0), (DEHAZE, 100.0)],
+        );
+        for (x, y) in [(0, 0), (30, 380), (300, 200), (450, 100)] {
+            let (a, b) = (before(x, y)[0], after(x, y)[0]);
+            assert!((a - b).abs() < 0.015, "{corners_off} {x} {y}: {a} {b}");
+        }
+    }
+}
+
+/// Writes a real photo with different settings to target, and tells the time.
+/// `RAW_FILE=photo.arw cargo test --release
+/// clarity_and_haze_of_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn clarity_and_haze_of_a_real_photo() {
+    let Some(raw) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let path = PathBuf::from(raw);
+    let photo = raw::load(&path).unwrap();
+    let average = |[x, y]: [usize; 2], [right, bottom]: [usize; 2]| {
+        let mut sum = [0.0; 3];
+        for pixel in (y..bottom).flat_map(|y| &photo.pixels[y * photo.width..][x..right]) {
+            sum = [0, 1, 2].map(|c| sum[c] + pixel[c]);
+        }
+        sum.map(|sum| sum / ((right - x) * (bottom - y)) as f32)
+    };
+    let start = Instant::now();
+    let measured = crate::local::measure([photo.width, photo.height], average, None);
+    println!("measured in {:.1?}: {:?}", start.elapsed(), measured.haze);
+
+    let renderer = renderer();
+    let loaded = renderer.upload(&photo).unwrap();
+    let height = (1200 * photo.height / photo.width) as u32;
+    let settings = [
+        ("original", 0.0, 0.0),
+        ("clarity", 60.0, 0.0),
+        ("clarity-full", 100.0, 0.0),
+        ("clarity-less", -100.0, 0.0),
+        ("dehaze", 0.0, 50.0),
+        ("dehaze-full", 0.0, 100.0),
+        ("dehaze-less", 0.0, -100.0),
+    ];
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    for (setting, clarity, dehaze) in settings {
+        let mut values = UNEDITED;
+        values[CLARITY] = clarity;
+        values[DEHAZE] = dehaze;
+        let size = [1200, height];
+        // All of it, and the middle at 100%.
+        let part = vec2(1200.0, height as f32) / vec2(photo.width as f32, photo.height as f32);
+        for (view, part) in [("", vec2(1.0, 1.0)), ("-middle", part)] {
+            let to_photo = |at: Vec2| vec2(0.5, 0.5) + (at - vec2(0.5, 0.5)) * part;
+            let picture = renderer.export(&loaded, size, to_photo, &values).unwrap();
+            let image = image::RgbImage::from_fn(1200, height, |x, y| {
+                let pixel = picture.pixels[(y * 1200 + x) as usize];
+                image::Rgb(pixel.map(|v| (v * 255.0).round() as u8))
+            });
+            let file = format!("target/local-{name}-{setting}{view}.png");
+            image.save(file).unwrap();
+        }
+    }
 }
 
 #[test]

@@ -45,7 +45,7 @@ Your originals are never changed.
 
     One button cleans up photos taken at high ISO, on your own computer.
 
-    [Noise, sharpness and vignette](guide/detail.md)
+    [Clarity, noise and vignette](guide/detail.md)
 
 -   :lucide-crop:{ .lg .middle } __Straighten the horizon__
 

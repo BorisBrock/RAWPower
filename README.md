@@ -16,7 +16,7 @@ A GPU-accelerated RAW photo editor, written in Rust with
   [MIT license](LICENSE).
 - ⚡ **Small and blazingly fast:** a lean native app. Edits are applied on the
   graphics card, and photos appear at once.
-- 🎞️ **Powerful RAW editing:** light, color, crop and lens correction, without ever
+- 🎞️ **Powerful RAW editing:** light, color, clarity, haze, crop and lens correction, without ever
   changing the original.
 - ✨ **Powerful AI-based denoising:** [one button](https://borisbrock.github.io/RAWPower/guide/detail/#remove-noise)
   removes noise and keeps the details, on your own computer.
@@ -58,7 +58,7 @@ To work on the app or the help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE). The lens correction is partly based on
+[MIT](LICENSE). The lens correction, clarity and haze removal are partly based on
 [LightCraft](licenses/LightCraft-MIT.txt), which is also licensed under the MIT
 license. The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written

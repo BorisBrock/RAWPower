@@ -17,7 +17,7 @@ pub struct Picture {
     pub pixels: Vec<[f32; 3]>,
 }
 
-fn to_linear(value: f32) -> f32 {
+pub fn to_linear(value: f32) -> f32 {
     if value <= 0.04045 {
         value / 12.92
     } else {

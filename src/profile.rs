@@ -19,6 +19,12 @@ impl ToneCurve {
         let value = value.max(0.0).powf(self.power);
         (1.0 + self.middle) * value / (value + self.middle)
     }
+
+    /// The opposite.
+    pub fn invert(self, value: f32) -> f32 {
+        let value = value.clamp(0.0, 1.0);
+        (self.middle * value / (1.0 + self.middle - value)).powf(1.0 / self.power)
+    }
 }
 
 struct Camera {

@@ -1,4 +1,4 @@
-# Noise, sharpness and vignette
+# Clarity, noise and vignette
 
 You find all of them in the tab "Detail".
 
@@ -48,6 +48,31 @@ RAW photos are a little soft, as the camera does not sharpen them like its JPEGs
 - When you make a photo smaller, the
   [sharpening of the export](export.md#size-and-sharpening) is added to this one.
 
+## Add clarity
+
+"Clarity" makes textures such as stone, bark or clouds stand out, without making
+the whole photo darker or brighter. You find it in the tool "Clarity & haze".
+
+- **To the right:** more contrast between neighboring areas, up to the size of a leaf
+  or a brick. Often, 20 to 40 is enough.
+- **To the left:** a soft look, for example for portraits.
+
+It also makes noise more visible, so remove strong noise first.
+
+## Remove haze
+
+"Remove haze" brings back contrast and colors in photos with fog, mist or hazy
+mountains. Drag it to the right until the distance looks clear. To the left, it
+adds haze.
+
+**Good to know**
+
+- The app finds out where there is haze, and changes clear areas less.
+- The photo can become darker. Then raise the exposure or the shadows.
+- High values can make a blue sky look unnatural, or uneven next to trees.
+- Dust on the sensor becomes more visible in the sky.
+- It always considers the whole photo, so cropping does not change the effect.
+
 ## Add a vignette
 
 Expand "Vignette" and drag "Corners" to the left to darken the corners, which
@@ -59,4 +84,4 @@ To remove dark corners caused by the lens, use the
 
 ## Not working yet
 
-Clarity, haze removal and grain are marked with "Soon".
+Grain is marked with "Soon".

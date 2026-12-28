@@ -11,6 +11,8 @@ there, work from top to bottom: first the exposure, then the rest.
 | The sky is too bright | Highlights to the left |
 | Faces are in the shade | Shadows to the right |
 | The photo looks flat | Contrast to the right |
+| Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
+| Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
 | Black looks gray | Blacks to the left |
 | Skin or snow looks blue | Temperature to the right |
 | Everything looks yellow | Temperature to the left |

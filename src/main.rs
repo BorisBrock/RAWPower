@@ -14,6 +14,7 @@ mod lens;
 mod lensfun;
 mod library;
 mod loader;
+mod local;
 mod navigator;
 mod preview;
 mod profile;

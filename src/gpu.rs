@@ -22,11 +22,12 @@ use std::{
 use crate::{
     denoise::Image,
     lens::{IDENTITY, KNOTS, Lens},
+    local::{self, Haze, Surroundings},
     profile::ToneCurve,
     raw::Photo,
-    resize::Picture,
+    resize::{Picture, to_linear},
     theme,
-    tools::{SETTINGS, SHARPENING, Values, shader_values},
+    tools::{DEHAZE, SETTINGS, SHARPENING, Values, shader_values},
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -35,8 +36,8 @@ const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 44;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
-/// Orientation, visible part, background and frame.
-const PLACE: usize = 20;
+/// Orientation, visible part, background, frame and haze.
+const PLACE: usize = 24;
 /// Two matrices, whose rows are filled up to four values, and the table.
 const LENS: usize = 24 + 4 * KNOTS;
 /// All of that and the settings.
@@ -100,6 +101,7 @@ impl Renderer {
                     },
                 ),
                 entry(3, texture),
+                entry(4, texture),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -155,6 +157,7 @@ impl Renderer {
         &self,
         view: &wgpu::TextureView,
         denoised: &wgpu::TextureView,
+        guides: &wgpu::TextureView,
         params: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -177,6 +180,10 @@ impl Renderer {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(denoised),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(guides),
+                },
             ],
         })
     }
@@ -195,7 +202,26 @@ impl Renderer {
         let curve = (photo.curve, photo.has_curve);
         let flips = photo.orientation.to_flips();
         let lens = photo.lens.clone();
-        Ok(self.finish(&texture, flips, size, curve, lens, photo.can_denoise))
+        let average = |[left, top]: [usize; 2], [right, bottom]: [usize; 2]| {
+            let mut sum = [0.0; 3];
+            for y in top..bottom {
+                for pixel in &photo.pixels[y * photo.width + left..y * photo.width + right] {
+                    for (sum, value) in sum.iter_mut().zip(pixel) {
+                        *sum += value;
+                    }
+                }
+            }
+            let light = sum.map(|sum| sum / ((right - left) * (bottom - top)) as f32);
+            if photo.has_curve {
+                light.map(|v| photo.curve.invert(v))
+            } else {
+                light
+            }
+        };
+        let corners = lens.as_ref().ok().and_then(|lens| lens.corners.as_ref());
+        let around = local::measure([photo.width, photo.height], average, corners);
+        let textures = (&texture, &around);
+        Ok(self.finish(textures, flips, size, curve, lens, photo.can_denoise))
     }
 
     /// For `add_denoised`. The original must have been uploaded before, so the
@@ -210,7 +236,8 @@ impl Renderer {
     /// Lets the photo use its version without noise.
     pub fn add_denoised(&self, photo: &mut GpuPhoto, denoised: wgpu::TextureView) {
         for target in [&mut photo.main, &mut photo.small] {
-            target.bind_group = self.bind_group(&photo.view, &denoised, &target.params);
+            target.bind_group =
+                self.bind_group(&photo.view, &denoised, &photo.guides, &target.params);
         }
         photo.denoised = Some(denoised);
         // The histogram has to be made again.
@@ -254,7 +281,23 @@ impl Renderer {
         let flips = (false, false, false);
         // The camera has usually corrected it.
         let lens = Err("Loading…");
-        let photo = self.finish(&texture, flips, size, (curve, true), lens, Ok(()));
+        let pixels = [image.width() as usize, image.height() as usize];
+        let light: [f32; 256] = std::array::from_fn(|value| to_linear(value as f32 / 255.0));
+        let average = |[left, top]: [usize; 2], [right, bottom]: [usize; 2]| {
+            let mut sum = [0.0; 3];
+            for y in top..bottom {
+                let row = &image.as_raw()[4 * y * pixels[0]..];
+                for pixel in row[4 * left..4 * right].chunks_exact(4) {
+                    for (sum, value) in sum.iter_mut().zip(pixel) {
+                        *sum += light[usize::from(*value)];
+                    }
+                }
+            }
+            sum.map(|sum| curve.invert(sum / ((right - left) * (bottom - top)) as f32))
+        };
+        let around = local::measure(pixels, average, None);
+        let textures = (&texture, &around);
+        let photo = self.finish(textures, flips, size, (curve, true), lens, Ok(()));
         GpuPhoto {
             is_preview: true,
             ..photo
@@ -367,7 +410,7 @@ impl Renderer {
         });
 
         let denoised = photo.denoised.as_ref().unwrap_or(&photo.view);
-        let bind_group = self.bind_group(&photo.view, denoised, &params);
+        let bind_group = self.bind_group(&photo.view, denoised, &photo.guides, &params);
         let view = target.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -464,7 +507,7 @@ impl Renderer {
     /// has already applied it.
     fn finish(
         &self,
-        texture: &wgpu::Texture,
+        (texture, around): (&wgpu::Texture, &Surroundings),
         flips: (bool, bool, bool),
         size: Vec2,
         (curve, has_curve): (ToneCurve, bool),
@@ -476,8 +519,9 @@ impl Renderer {
         let small_params = self.params_buffer("navigator settings");
 
         let view = texture.create_view(&Default::default());
+        let guides = self.upload_guides(around);
         let target = |params: wgpu::Buffer| Target {
-            bind_group: self.bind_group(&view, &view, &params),
+            bind_group: self.bind_group(&view, &view, &guides, &params),
             params,
         };
         let (transpose, flip_x, flip_y) = flips;
@@ -486,6 +530,8 @@ impl Renderer {
             main: target(params),
             small: target(small_params),
             view,
+            guides,
+            haze: around.haze,
             denoised: None,
             can_denoise,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -497,6 +543,19 @@ impl Renderer {
             lens: lens.map(Arc::new),
             size: if transpose { size.yx() } else { size },
         }
+    }
+
+    fn upload_guides(&self, around: &Surroundings) -> wgpu::TextureView {
+        let texture = self.texture(around.width as u32, around.height as u32, FORMAT);
+        let bytes: Vec<[u8; 2]> = (around.guides.as_flattened().iter())
+            .map(|value| f16::from_f32(*value).to_le_bytes())
+            .collect();
+        self.write_rows(&texture, 0, bytes.as_flattened());
+        // The smaller copies stay empty.
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            mip_level_count: Some(1),
+            ..Default::default()
+        })
     }
 
     /// Smaller copies of the photo, so it stays smooth when scaled down.
@@ -516,7 +575,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for level in 1..texture.mip_level_count() {
             let source = level_view(level - 1);
-            let source = self.bind_group(&source, &source, params);
+            let source = self.bind_group(&source, &source, &source, params);
             let target = level_view(level);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -568,6 +627,9 @@ pub struct GpuPhoto {
     main: Target,
     small: Target,
     view: wgpu::TextureView,
+    /// See `Surroundings`.
+    guides: wgpu::TextureView,
+    haze: Haze,
     denoised: Option<wgpu::TextureView>,
     can_denoise: Result<(), &'static str>,
     id: u64,
@@ -682,6 +744,7 @@ impl GpuPhoto {
             // Its pixels are bigger, and the camera has already sharpened them.
             params[SHARPENING] = 0.0;
         }
+        let dehaze = params[DEHAZE];
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);
@@ -690,7 +753,9 @@ impl GpuPhoto {
         let background = theme::canvas().to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
         let (min, size) = (in_frame.min, in_frame.size());
-        rest[16..PLACE].copy_from_slice(&[min.x, min.y, size.x, size.y]);
+        rest[16..20].copy_from_slice(&[min.x, min.y, size.x, size.y]);
+        rest[20..23].copy_from_slice(&self.haze.color);
+        rest[23] = self.haze.gain(dehaze);
         rest[PLACE..].copy_from_slice(&*self.lens_params);
         params
     }

@@ -13,6 +13,9 @@ struct Params {
     background: vec4f,
     // The viewport's top left corner and size, relative to the cropped photo.
     frame: vec4f,
+    // Square roots of the colour of the haze in Rec. 2020, and how much brighter
+    // the photo gets when it is removed. See local.rs.
+    haze: vec4f,
     // Between linear sRGB and the colours of the sensor. The rows are stored as
     // columns, so the colour has to come first when multiplying.
     to_camera: mat3x3f,
@@ -44,6 +47,8 @@ const DENOISE = 15u;
 // Hue, saturation and lightness for each of the colours below.
 const MIXER = 16u;
 const SHARPENING = 40u;
+const CLARITY = 41u;
+const DEHAZE = 42u;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
@@ -55,6 +60,8 @@ const MIXER_HUES = array<f32, MIXER_COLORS>(25.0, 59.0, 100.0, 144.0, 198.0, 264
 @group(0) @binding(2) var<uniform> params: Params;
 // The same as `photo` until the noise has been removed.
 @group(0) @binding(3) var denoised: texture_2d<f32>;
+// The surroundings of each pixel, see local.rs.
+@group(0) @binding(4) var guides: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -78,12 +85,16 @@ fn value(setting: u32) -> f32 {
     return params.values[setting / 4u][setting % 4u];
 }
 
+fn whole_lens(distance: f32) -> vec4f {
+    let at = clamp(distance, 0.0, 1.0) * f32(LENS_KNOTS - 1u);
+    let i = min(u32(at), LENS_KNOTS - 2u);
+    return mix(params.lens[i], params.lens[i + 1u], at - f32(i));
+}
+
 // What `params.lens` has for a distance from the middle, which is 1 in the
 // corners, except for corrections that are turned off.
 fn lens(distance: f32) -> vec4f {
-    let at = clamp(distance, 0.0, 1.0) * f32(LENS_KNOTS - 1u);
-    let i = min(u32(at), LENS_KNOTS - 2u);
-    let correction = mix(params.lens[i], params.lens[i + 1u], at - f32(i));
+    let correction = whole_lens(distance);
     let off = vec4f(
         value(DISTORTION_OFF),
         value(FRINGES_OFF),
@@ -105,13 +116,10 @@ fn source(uv: vec2f) -> vec3f {
 // The same limit as in resize.rs.
 const MAX_SHARPENING = 0.15;
 
-// Colour of the photo with a corrected lens, and sharpened.
-fn corrected(uv: vec2f) -> vec3f {
+// Colour of the photo with a corrected lens, and sharpened. `place` is relative to
+// the middle of the original, and `correction` what `lens` has for it.
+fn corrected(place: vec2f, correction: vec4f) -> vec3f {
     let size = vec2f(textureDimensions(photo));
-    let distance = length((uv - 0.5) * size) / (0.5 * length(size));
-    let distortion = lens(distance).x;
-    let correction = lens(distance * distortion);
-    let place = (uv - 0.5) * distortion;
     let color = color_at(place, correction);
     if value(SHARPENING) <= 0.0 {
         return color;
@@ -285,6 +293,76 @@ fn mix_colors(color: vec3f) -> vec3f {
     return mixed * exp2(1.5 * amount.y * colorfulness);
 }
 
+fn to_rec2020(color: vec3f) -> vec3f {
+    return vec3f(
+        dot(color, vec3f(0.6274039, 0.3292830, 0.0433131)),
+        dot(color, vec3f(0.0690973, 0.9195404, 0.0113623)),
+        dot(color, vec3f(0.0163914, 0.0880133, 0.8955953)),
+    );
+}
+
+fn from_rec2020(color: vec3f) -> vec3f {
+    return without_negatives(vec3f(
+        dot(color, vec3f(1.6604910, -0.5876411, -0.0728499)),
+        dot(color, vec3f(-0.1245505, 1.1328999, -0.0083494)),
+        dot(color, vec3f(-0.0181508, -0.1005789, 1.1187297)),
+    ));
+}
+
+fn lowest(color: vec3f) -> f32 {
+    return min(color.r, min(color.g, color.b));
+}
+
+fn highest(color: vec3f) -> f32 {
+    return max(color.r, max(color.g, color.b));
+}
+
+// Removes haze, or adds it. `guide` turns the darkest colour into how much haze
+// there is. The first half is also in local.rs.
+fn change_haze(original: vec3f, guide: vec2f) -> vec3f {
+    let slider = value(DEHAZE);
+    let color = to_rec2020(original);
+    let root = sqrt(max(color, vec3f(0.0)));
+    let haze_root = params.haze.rgb;
+    let dark = min(lowest(root / haze_root), 1.5);
+    let haze = clamp(guide.x * dark + guide.y, 0.0, 1.0);
+    // Finer at the start of the slider.
+    let strength = abs(slider) * (0.4 + 0.6 * abs(slider));
+    let haze_color = haze_root * haze_root;
+
+    if slider > 0.0 {
+        // The sky often has the colour of haze, and would become dark and noisy.
+        let distance = highest(abs(root - haze_root)) / highest(haze_root);
+        let unlike = smoothstep(0.0, 0.3, distance);
+        let transmission = max(1.0 - 0.95 * strength * haze * haze, mix(1.0, 0.35, strength));
+        let removed = (1.0 - transmission) * unlike;
+        // Never all of a colour, which keeps shadows from becoming black.
+        let veil = min(removed / (transmission + removed), 0.9 * lowest(color / haze_color));
+        let clear = max((color - haze_color * veil) / (1.0 - veil), vec3f(0.0));
+        let result = from_rec2020(clear * mix(1.0, params.haze.w, unlike));
+        // Half of the change in saturation is enough to look natural.
+        return mix(result, original * luminance(result) / luminance(original), 0.5);
+    }
+    // Not brighter than white.
+    let target_color = haze_color * min(1.0 / highest(haze_color), 1.0);
+    let own = luminance(original) / luminance(from_rec2020(target_color));
+    // Dark pixels next to bright haze stay dark.
+    let amount = 0.45 * strength * min(haze, sqrt(min(own, 1.0)));
+    let mixed = mix(root, sqrt(target_color), amount);
+    return from_rec2020(mixed * mixed);
+}
+
+// How many stops clarity makes a colour brighter. `guide` turns its brightness into
+// that of its surroundings.
+fn clarity(color: vec3f, guide: vec2f) -> f32 {
+    let own = log2(luminance(color) / 0.18);
+    let around = guide.x * own + guide.y;
+    // Mostly the midtones, as they are on the screen.
+    let tone = (around + value(EXPOSURE)) / 3.2;
+    let part = 0.35 + 0.65 * exp(-tone * tone);
+    return 0.85 * value(CLARITY) * clamp(own - around, -2.5, 2.5) * part;
+}
+
 @fragment
 fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let position = params.corner_and_right.xy
@@ -295,7 +373,24 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let coverage = clamp(min(inside.x, inside.y), 0.0, 1.0);
     var uv = select(position, position.yx, params.flips.x > 0.5);
     uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
-    var color = corrected(uv);
+    let size = vec2f(textureDimensions(photo));
+    let distance = length((uv - 0.5) * size) / (0.5 * length(size));
+    let distortion = lens(distance).x;
+    let correction = lens(distance * distortion);
+    let place = (uv - 0.5) * distortion;
+    var color = corrected(place, correction);
+
+    // Before everything else, as the haze was measured without any edits. The
+    // corners were as bright as they should be, even if that is turned off.
+    var clearer = 0.0;
+    if value(CLARITY) != 0.0 || value(DEHAZE) != 0.0 {
+        let guide = textureSampleLevel(guides, photo_sampler, 0.5 + place, 0.0);
+        let corners = whole_lens(distance * distortion).w / correction.w;
+        clearer = clarity(color * corners, guide.xy);
+        if value(DEHAZE) != 0.0 {
+            color = change_haze(color * corners, guide.zw) / corners;
+        }
+    }
 
     // White balance; dividing by the luminance keeps grey equally bright.
     let warmth = 0.4 * value(TEMPERATURE);
@@ -303,7 +398,7 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     color *= gains / luminance(gains);
 
     // The light tools scale the whole colour, which keeps its hue.
-    color *= exp2(value(EXPOSURE));
+    color *= exp2(value(EXPOSURE) + clearer);
 
     // Highlights and shadows: up to 1.5 stops, on their part of the tones only,
     // as they appear on the screen.
