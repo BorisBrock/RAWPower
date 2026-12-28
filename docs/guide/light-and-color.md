@@ -228,6 +228,12 @@ If ranges overlap, their changes add up. The order does not matter.
     The tool only knows colors, not things: a blue car changes together with the blue
     sky behind it.
 
+!!! example "Turn a blue jacket red"
+
+    Pick the blue of the jacket and drag the hue to about +125. With "Show selection",
+    make the range wide enough for all of the jacket, also its folds. Reduce the
+    smoothness if other colors change, too.
+
 ## Not working yet
 
 Picking a gray area for the white balance is marked with "Soon".

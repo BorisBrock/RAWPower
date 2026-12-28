@@ -34,7 +34,7 @@ pub struct SettingSlider<'a> {
     origin: f64,
     step: f64,
     decimals: usize,
-    colors: Option<[Color32; 3]>,
+    colors: Option<Vec<Color32>>,
 }
 
 impl<'a> SettingSlider<'a> {
@@ -80,9 +80,9 @@ impl<'a> SettingSlider<'a> {
         self
     }
 
-    /// Colors of the track at its left end, middle and right end.
-    pub fn colors(mut self, colors: [Color32; 3]) -> Self {
-        self.colors = Some(colors);
+    /// Colors of the track from its left to its right end, at least two.
+    pub fn colors(mut self, colors: impl Into<Vec<Color32>>) -> Self {
+        self.colors = Some(colors.into());
         self
     }
 
@@ -344,14 +344,15 @@ impl<'a> SettingSlider<'a> {
         let bar =
             |a: f32, b: f32| Rect::from_min_max(pos2(a.min(b), y - 1.5), pos2(a.max(b), y + 1.5));
         let painter = ui.painter();
-        if let Some(colors) = self.colors {
+        if let Some(colors) = &self.colors {
             let mut mesh = Mesh::default();
-            for (i, color) in colors.into_iter().enumerate() {
-                let x = x_of(i as f32 / 2.0);
-                mesh.colored_vertex(pos2(x, y - 2.0), color);
-                mesh.colored_vertex(pos2(x, y + 2.0), color);
+            let last = colors.len() - 1;
+            for (i, color) in colors.iter().enumerate() {
+                let x = x_of(i as f32 / last as f32);
+                mesh.colored_vertex(pos2(x, y - 2.0), *color);
+                mesh.colored_vertex(pos2(x, y + 2.0), *color);
             }
-            for i in [0, 2] {
+            for i in (0..last as u32).map(|i| 2 * i) {
                 mesh.add_triangle(i, i + 1, i + 2);
                 mesh.add_triangle(i + 1, i + 2, i + 3);
             }

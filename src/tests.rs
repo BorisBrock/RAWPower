@@ -822,7 +822,7 @@ fn color_range_is_changed_on_the_wheel() {
 
 #[test]
 fn color_edits_are_listed_and_can_be_undone() {
-    let folder = rating_folder("color-edits");
+    let folder = rating_folder("color-edit-list");
     let mut h = color_editor_app();
     open_photos(&mut h, &folder);
     h.get_by_label("Add all colors").click();
@@ -2280,6 +2280,15 @@ fn color_edits_change_only_their_colors() {
     assert!(g > before[2][1] + 0.1, "towards aqua: {:?}", [r, g, b]);
     let [r, g, b] = parts(0.0, &edits[1..2])[2];
     assert!((r - g).abs() < 2e-3 && (g - b).abs() < 2e-3, "gray");
+    // Blue can become red.
+    let red = ColorEdit {
+        hue_shift: 125.0,
+        ..blue
+    };
+    let after = parts(0.0, &[red]);
+    let [r, g, b] = after[2];
+    assert!(r > 0.4 && g < 0.5 * r && b < 0.5 * r, "red: {:?}", after[2]);
+    assert!([0, 1, 3].iter().all(|i| same(after[*i], before[*i])));
     // Only an edit for all hues changes the brightness of gray.
     let whole = ColorEdit {
         lightness: 50.0,
@@ -2330,24 +2339,27 @@ fn color_edits_have_no_visible_edges() {
     };
     let renderer = renderer();
     let usual = ColorEdit::around([0.4, 0.2, 0.1]);
-    let step = |edits: &[ColorEdit]| {
+    // The biggest difference between places that are so many pixels apart.
+    let step = |edits: &[ColorEdit], apart: usize| {
         let pixels = with_color_edits(&renderer, &photo, 0.0, edits);
         let difference = |a: [f32; 3], b: [f32; 3]| {
             let pairs = a.into_iter().zip(b);
             pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
         };
-        (1..599)
-            .flat_map(|x| (1..399).map(move |y| (x, y)))
+        (1..598)
+            .flat_map(|x| (1..398).map(move |y| (x, y)))
             .map(|(x, y)| {
                 let own = pixels(x, y);
-                difference(own, pixels(x + 1, y)).max(difference(own, pixels(x, y + 1)))
+                difference(own, pixels(x + apart, y)).max(difference(own, pixels(x, y + apart)))
             })
             .fold(0.0, f32::max)
     };
-    let before = step(&[]);
+    let before = step(&[], 1);
     for (hue_shift, saturation_shift, lightness) in [
         (30.0, 0.0, 0.0),
         (-30.0, 0.0, 0.0),
+        (125.0, 0.0, 0.0),
+        (180.0, 0.0, 0.0),
         (0.0, -100.0, 0.0),
         (0.0, 0.0, -100.0),
         (0.0, 0.0, 100.0),
@@ -2360,8 +2372,15 @@ fn color_edits_have_no_visible_edges() {
                 inverted,
                 ..usual
             };
-            let after = step(&[edit]);
-            assert!(after < before + 0.04, "{before} {after} {edit:?}");
+            let after = step(&[edit], 1);
+            if hue_shift.abs() > 100.0 {
+                // Goes through many colors on a short way, but still smoothly: an edge
+                // would be as big from one pixel to the next as over two.
+                let double = step(&[edit], 2);
+                assert!(after < 0.7 * double, "{after} {double} {edit:?}");
+            } else {
+                assert!(after < before + 0.04, "{before} {after} {edit:?}");
+            }
         }
     }
 }

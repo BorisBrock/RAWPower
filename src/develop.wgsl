@@ -524,6 +524,7 @@ fn edit_colors(color: vec3f) -> vec4f {
     let colorfulness = smoothstep(0.01, 0.08, chroma / max(lab.x, 1e-5));
 
     var turn = 0.0;
+    var paler = 1.0;
     var saturation = 0.0;
     var light = 0.0;
     var shown = 0.0;
@@ -543,6 +544,9 @@ fn edit_colors(color: vec3f) -> vec4f {
             light_part = 1.0 - light_part;
         }
         turn += part * edit.change.x;
+        // Where a strong turn fades out, the colours in between are paler, as if both
+        // were blended. Otherwise, there would be a rainbow.
+        paler *= sqrt(max(1.0 - 2.0 * part * (1.0 - part) * (1.0 - cos(edit.change.x)), 0.0));
         saturation += part * edit.change.y;
         light += light_part * edit.change.z;
         if f32(i) == params.extras.w {
@@ -556,7 +560,7 @@ fn edit_colors(color: vec3f) -> vec4f {
         lab.y * cos(turn) - lab.z * sin(turn),
         lab.y * sin(turn) + lab.z * cos(turn),
     );
-    let edited = from_oklab(vec3f(lab.x, turned * max(1.0 + saturation, 0.0)));
+    let edited = from_oklab(vec3f(lab.x, turned * paler * max(1.0 + saturation, 0.0)));
     return vec4f(without_negatives(edited) * exp2(1.5 * light), shown);
 }
 

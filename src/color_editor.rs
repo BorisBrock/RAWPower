@@ -23,7 +23,8 @@ pub const SHADER_TABLE: usize = MAX_EDITS * SHADER_VALUES;
 /// Half a turn: borders that far away on both sides include all hues.
 const ALL_HUES: f64 = 180.0;
 const MIN_WIDTH: f64 = 1.0;
-const MAX_HUE_SHIFT: f64 = 30.0;
+/// Any color can become any other one.
+const MAX_HUE_SHIFT: f64 = 180.0;
 const SMOOTHNESS: f64 = 50.0;
 /// The range of a new edit, to both sides of the picked color.
 const NEW_WIDTH: f64 = 20.0;
@@ -467,7 +468,9 @@ impl Tool<'_> {
 
         ui.separator();
         let own = Self::track_color(edit, 0.0);
-        let hues = [-MAX_HUE_SHIFT, 0.0, MAX_HUE_SHIFT].map(|by| Self::track_color(edit, by));
+        let hues: [_; 13] = std::array::from_fn(|i| {
+            Self::track_color(edit, MAX_HUE_SHIFT * (i as f64 / 6.0 - 1.0))
+        });
         let limits = -MAX_HUE_SHIFT..=MAX_HUE_SHIFT;
         let slider = SettingSlider::new(&mut edit.hue_shift, limits, "Hue");
         ui.add(slider.colors(hues));
