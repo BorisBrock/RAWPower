@@ -1,6 +1,6 @@
 # Concept: Auto adjust
 
-> **Step 1 is implemented:** the button "Auto adjust" in the tab "Light", and the key A.
+> **Step 1 is implemented:** the button "Auto adjust" above the photo, and the key A.
 
 A button that gives a good starting point: it sets the tone and color sliders, and the user
 goes on from there.

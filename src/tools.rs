@@ -34,8 +34,6 @@ use crate::{
 };
 
 const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
-/// For the button that adjusts the photo automatically.
-pub const AUTO: Key = Key::A;
 const HEADER_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -536,8 +534,6 @@ impl Hidden {
 enum Content {
     /// Indices in `SETTINGS`.
     Settings(&'static [usize]),
-    /// With a button that sets them.
-    Tone(&'static [usize]),
     WhiteBalance(&'static [usize]),
     Lens(&'static [usize]),
     Denoise(&'static [usize]),
@@ -584,7 +580,6 @@ impl Tool {
     fn settings(&self) -> &'static [usize] {
         match self.content {
             Content::Settings(settings)
-            | Content::Tone(settings)
             | Content::WhiteBalance(settings)
             | Content::Lens(settings)
             | Content::Denoise(settings)
@@ -675,8 +670,8 @@ const TOOLS: [Tool; 17] = [
         "Tone",
         Tab::Light,
         true,
-        "auto automatic adjust enhance improve fix",
-        Content::Tone(&[
+        "",
+        Content::Settings(&[
             EXPOSURE, BRIGHTNESS, CONTRAST, HIGHLIGHTS, SHADOWS, WHITES, BLACKS,
         ]),
     ),
@@ -828,8 +823,6 @@ pub struct PanelPhoto<'a> {
     pub picking: bool,
     /// Why that is not possible at the moment.
     pub pick_problem: Option<&'static str>,
-    /// Why the photo cannot be adjusted automatically at the moment.
-    pub auto_problem: Option<&'static str>,
 }
 
 impl PanelPhoto<'_> {
@@ -857,8 +850,6 @@ impl PanelPhoto<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Request {
     Crop,
-    /// Set the tone and color automatically.
-    AutoAdjust,
     /// Start or stop picking a color in the photo.
     PickColor,
     /// Needs a download first, which the user has to agree to.
@@ -1048,14 +1039,6 @@ impl ToolsPanel {
         let show_selection = std::mem::take(&mut self.show_selection);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let mut found = false;
-            if photo.layer != BACKGROUND && !searching && self.tab != Tab::Info {
-                card(ui, |ui| {
-                    // Without the state of the sliders of another layer.
-                    ui.push_id(("layer", photo.layer), |ui| {
-                        layers::settings(ui, photo.layers, photo.layer, photo.show_mask);
-                    });
-                });
-            }
             for tool in &TOOLS {
                 let shown = if searching {
                     tool.search(&self.search)
@@ -1122,6 +1105,20 @@ impl ToolsPanel {
                 let new = layers::add_buttons(&mut right, photo.layers, photo.size, crop);
                 *photo.selected = new.unwrap_or(*photo.selected);
                 self.layers.ui(ui, photo.layers, photo.selected, photo.size);
+                // Not yet those of a layer that was just selected, as a value may still
+                // be typed for this one.
+                if photo.layers.find(photo.layer).is_some() {
+                    // Without the state of the sliders of another layer.
+                    ui.push_id(("layer", photo.layer), |ui| {
+                        layers::settings(
+                            ui,
+                            photo.layers,
+                            photo.layer,
+                            photo.size,
+                            photo.show_mask,
+                        );
+                    });
+                }
             } else if let Some(layer) = photo.layers.find(photo.layer) {
                 // It must always be clear what the tools change.
                 right.set_max_width(rect.width() - 80.0);
@@ -1204,11 +1201,6 @@ impl ToolsPanel {
         match (&tool.content, shown) {
             (_, Shown::Only(settings)) => show_settings(ui, settings, photo),
             (Content::Settings(settings), Shown::All) => show_settings(ui, settings, photo),
-            (Content::Tone(settings), Shown::All) => {
-                let clicked = auto_button(ui, photo.auto_problem);
-                show_settings(ui, settings, photo);
-                return clicked.then_some(Request::AutoAdjust);
-            }
             (Content::BlackWhite(_), Shown::All) => black_white_content(ui, photo.values),
             (Content::WhiteBalance(settings), Shown::All) => {
                 for i in *settings {
@@ -1715,21 +1707,6 @@ fn planned_sliders(ui: &mut Ui, sliders: &[(&str, bool)]) {
             ui.add(SettingSlider::new(&mut 0.0, start..=100.0, name));
         });
     }
-}
-
-/// Returns whether it was clicked.
-fn auto_button(ui: &mut Ui, problem: Option<&str>) -> bool {
-    let hint = format!(
-        "Find a good starting point for the tone and color of this photo ({})",
-        AUTO.name()
-    );
-    let size = vec2(ui.available_width(), 26.0);
-    let button = |ui: &mut Ui| ui.add_sized(size, Button::new("Auto adjust"));
-    ui.add_enabled_ui(problem.is_none(), button)
-        .inner
-        .on_hover_text(hint)
-        .on_disabled_hover_text(problem.unwrap_or_default())
-        .clicked()
 }
 
 fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {

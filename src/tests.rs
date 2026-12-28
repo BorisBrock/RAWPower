@@ -1427,10 +1427,10 @@ fn edits_are_copied_to_other_photos() {
     // The toolbar, which shortens the names in narrow windows.
     h.set_size(vec2(1440.0, SIZE.y));
     h.run_steps(3);
-    h.get_by_label("Copy edits").click();
+    h.get_by_label("Copy").click();
     h.run_steps(3);
     press(&mut h, Key::ArrowLeft);
-    h.get_by_label("Paste edits").click();
+    h.get_by_label("Paste").click();
     h.run_steps(3);
     assert_eq!(h.state().values[3], 20.0);
     assert_eq!(h.state().values[0], 0.0);
@@ -1473,17 +1473,37 @@ fn toolbar_buttons_never_overlap() {
     let folder = rating_folder("toolbar");
     let mut h = app(0.0);
     open_photos(&mut h, &folder);
-    // In even narrower windows, there is not enough room for the other buttons.
-    for width in (1100..=1440).step_by(10) {
+    // In even narrower windows, not even the zoom and the export have enough room.
+    for width in (960..=1800).step_by(10) {
         h.set_size(vec2(width as f32, 800.0));
         h.run_steps(3);
-        let left = h.get_by_label("+").rect().right();
-        let crop = h.get_all_by_role_and_label(Role::Button, "Crop");
-        let right = crop.map(|node| node.rect().left()).fold(f32::MAX, f32::min);
-        assert!(left < right, "{left} and {right} at a width of {width}");
-        let copy = h.query_by_label("Copy edits").is_some();
-        assert_eq!(copy, width >= 1360, "at a width of {width}");
-        assert!(h.query_by_label("Export…").is_some());
+        let zoom = h.get_by_label("+").rect();
+        let export = h.get_by_label("Export…").rect();
+        let names = [
+            "Crop",
+            "Compare",
+            "Auto adjust",
+            "Copy",
+            "Paste",
+            "Reset all",
+        ];
+        let buttons: Vec<Rect> = names
+            .iter()
+            .filter_map(|name| h.query_by_role_and_label(Role::Button, name))
+            .map(|node| node.rect())
+            .collect();
+        let row: Vec<Rect> = [&[zoom], &buttons[..], &[export]].concat();
+        for pair in row.windows(2) {
+            let [left, right] = [pair[0].right(), pair[1].left()];
+            assert!(left < right, "{left} and {right} at a width of {width}");
+        }
+        // With the default size of the window, nothing is missing.
+        assert!(buttons.len() == 6 || width < 1440, "at a width of {width}");
+        if width >= 1700 {
+            let middle = (buttons[0].left() + buttons[5].right()) / 2.0;
+            let toolbar = (310.0 + width as f32 - 330.0) / 2.0;
+            assert!((middle - toolbar).abs() < 1.5, "{middle} and {toolbar}");
+        }
     }
 }
 
@@ -4588,6 +4608,11 @@ fn layers_are_listed_hidden_moved_and_renamed() {
     assert!(!h.state().layers.find(ids[0]).unwrap().visible);
     press_on(&mut h, "Invert mask");
     assert!(h.state().layers.find(ids[0]).unwrap().mask.inverted);
+    // They are in the box with the list, and only for a layer.
+    assert!(top(&h, "Background") < top(&h, "Opacity"));
+    assert!(top(&h, "Opacity") < top(&h, "Tone"));
+    press_on(&mut h, "Background");
+    assert!(h.query_by_label("Opacity").is_none());
 
     let at = h.get_by_label("Layer: Layer 1").rect().center();
     slow_click(&mut h, at);
@@ -4598,6 +4623,27 @@ fn layers_are_listed_hidden_moved_and_renamed() {
     h.run();
     h.get_by_label("Layer: Sky");
     assert_eq!(h.state().layers.find(ids[0]).unwrap().name, "Sky");
+}
+
+#[test]
+#[ignore]
+fn the_kind_of_a_mask_can_be_changed() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let shape = linear([0.5, 0.25], [0.5, 0.75]);
+    let id = add_layer(&mut h, shape);
+    h.state_mut().selected = id;
+    h.state_mut().change_selected(|values| values[0] = 1.0);
+    h.run();
+    let mask = |h: &Harness<'_, App>| h.state().layers.find(id).unwrap().mask.shape;
+    assert!(h.query_by_label("Feather").is_none());
+    h.get_by_label("Radial").click();
+    h.run();
+    assert!(matches!(mask(&h), Shape::Radial { .. }));
+    assert_eq!(layer_values(&h, id)[0], 1.0);
+    h.get_by_label("Feather");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(mask(&h), shape);
 }
 
 #[test]

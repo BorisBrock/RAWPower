@@ -5,8 +5,8 @@
 This saves time with photos taken in the same light.
 
 1.  Edit one photo.
-2.  Press ++ctrl+c++, or click "Copy edits".
-3.  Go to another photo and press ++ctrl+v++, or click "Paste edits".
+2.  Press ++ctrl+c++, or click "Copy" above the photo.
+3.  Go to another photo and press ++ctrl+v++, or click "Paste".
 
 Pasting **replaces** the edits of the other photo. All tools are included, also
 noise reduction and lens correction. Only the crop and the [layers](layers.md) are

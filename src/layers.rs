@@ -6,8 +6,9 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    Button, Color32, CursorIcon, Id, Key, Label, Mesh, Pos2, Rect, Response, RichText, ScrollArea,
-    Sense, Shape as Paint, Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2,
+    Button, Color32, CursorIcon, Id, Key, Mesh, Pos2, Rect, Response, RichText, ScrollArea, Sense,
+    Shape as Paint, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+    pos2,
     text::{CCursor, CCursorRange},
     vec2,
 };
@@ -65,6 +66,39 @@ impl Shape {
             Self::Linear { .. } => "Linear",
             Self::Radial { .. } => "Radial",
         }
+    }
+
+    /// The other kind of mask at the same place. Switching twice brings most masks back,
+    /// except for the feather and the second radius.
+    fn switched(self, size: Vec2) -> Self {
+        let long = f64::from(size.max_elem());
+        let switched = match self {
+            Self::Linear { from, to } => {
+                let along = vec2((to[0] - from[0]) as f32, (to[1] - from[1]) as f32) * size;
+                // Large enough to be seen and dragged.
+                let radius = (f64::from(along.length()) / 2.0 / long).max(0.05);
+                Self::Radial {
+                    center: [0, 1].map(|i| (from[i] + to[i]) / 2.0),
+                    radii: [radius; 2],
+                    // The start becomes the top.
+                    angle: f64::from((-along.x).atan2(along.y).to_degrees()),
+                    feather: NEW_FEATHER,
+                }
+            }
+            Self::Radial {
+                center,
+                radii,
+                angle,
+                ..
+            } => {
+                let edge = |side: f64| around(center, [0.0, side * radii[1] * long], angle, size);
+                Self::Linear {
+                    from: edge(-1.0),
+                    to: edge(1.0),
+                }
+            }
+        };
+        switched.limited().unwrap_or(self)
     }
 
     /// `size` is the one of the photo.
@@ -687,34 +721,75 @@ pub fn add_buttons(
     added
 }
 
-/// What belongs to the layer itself, and not to one of its tools.
-pub fn settings(ui: &mut Ui, layers: &mut Layers, id: LayerId, show_mask: &mut bool) {
+/// What belongs to the layer itself, and not to one of its tools. `size` is the one of
+/// the photo, once it is loaded.
+pub fn settings(
+    ui: &mut Ui,
+    layers: &mut Layers,
+    id: LayerId,
+    size: Option<Vec2>,
+    show_mask: &mut bool,
+) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    ui.separator();
+    let row = ui.horizontal(|ui| {
+        // As high as the buttons, to be in line with them.
+        ui.set_min_height(26.0);
+        ui.label("Mask");
+        layers.change(id, |layer| {
+            let shape = &mut layer.mask.shape;
+            let is_radial = matches!(shape, Shape::Radial { .. });
+            for (name, radial) in [("Linear", false), ("Radial", true)] {
+                let button = Button::new(name).selected(is_radial == radial);
+                let clicked = ui.add_enabled(size.is_some(), button).clicked();
+                if let Some(size) = size
+                    && clicked
+                    && is_radial != radial
+                {
+                    *shape = shape.switched(size);
+                }
+            }
+        });
+    });
+    if layers.get().len() > 1 {
+        let right = pos2(ui.max_rect().right(), row.response.rect.center().y);
+        for (name, up, from_right) in [("Move up", true, 37.0), ("Move down", false, 13.0)] {
+            let center = right - vec2(from_right, 0.0);
+            if move_button(ui, center, name, up, layers.neighbor(id, up).is_some()) {
+                layers.shift(id, up);
+            }
+        }
+    }
     layers.change(id, |layer| {
-        let text = format!("The tools change only “{}”", layer.name);
-        let text = RichText::new(text).size(12.0).color(theme::accent());
-        ui.add(Label::new(text).truncate());
-        let opacity = SettingSlider::new(&mut layer.opacity, 0.0..=100.0, "Opacity");
-        ui.add(opacity.default(100.0));
+        SettingSlider::new(&mut layer.opacity, 0.0..=100.0, "Opacity")
+            .default(100.0)
+            .one_row(ui);
         if let Shape::Radial { feather, .. } = &mut layer.mask.shape {
-            let slider = SettingSlider::new(feather, 0.0..=100.0, "Feather");
-            ui.add(slider.default(NEW_FEATHER));
+            SettingSlider::new(feather, 0.0..=100.0, "Feather")
+                .default(NEW_FEATHER)
+                .one_row(ui);
         }
         ui.horizontal(|ui| {
             ui.checkbox(&mut layer.mask.inverted, "Invert mask");
             ui.checkbox(show_mask, "Show mask").on_hover_text("M");
         });
     });
-    if layers.get().len() < 2 {
-        return;
+}
+
+/// An arrow that moves the layer in the list. Returns whether it was clicked.
+fn move_button(ui: &mut Ui, center: Pos2, name: &str, up: bool, possible: bool) -> bool {
+    // Takes no space of its own.
+    let mut ui = ui.new_child(UiBuilder::new());
+    if !possible {
+        ui.disable();
     }
-    ui.horizontal(|ui| {
-        for (name, up) in [("Move up", true), ("Move down", false)] {
-            let possible = layers.neighbor(id, up).is_some();
-            if ui.add_enabled(possible, Button::new(name)).clicked() {
-                layers.shift(id, up);
-            }
-        }
-    });
+    let (response, color) = icon_area(&ui, center, name, name, false);
+    let tip = if up { -2.5 } else { 2.5 };
+    let arrow = [vec2(-5.0, -tip), vec2(0.0, tip), vec2(5.0, -tip)];
+    let arrow = arrow.map(|point| center + point).to_vec();
+    ui.painter()
+        .add(Paint::line(arrow, Stroke::new(1.5_f32, color)));
+    response.clicked()
 }
 
 const ROW_HEIGHT: f32 = 28.0;
@@ -1000,6 +1075,25 @@ mod tests {
             unreachable!()
         };
         assert!((radii[0] - 0.4).abs() < 1e-4 && (radii[1] - 0.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn switching_the_kind_of_mask_keeps_its_place() {
+        for (from, to) in [([0.5, 0.25], [0.5, 0.75]), ([0.7, 0.4], [0.2, 0.6])] {
+            let linear = Shape::Linear { from, to };
+            let radial = linear.switched(SIZE);
+            let Shape::Radial { center, .. } = radial else {
+                panic!("{radial:?}")
+            };
+            assert!((0..2).all(|i| (center[i] - (from[i] + to[i]) / 2.0).abs() < 1e-4));
+            let Shape::Linear { from: a, to: b } = radial.switched(SIZE) else {
+                panic!("not linear")
+            };
+            for i in 0..2 {
+                assert!((a[i] - from[i]).abs() < 1e-4, "{a:?} {from:?}");
+                assert!((b[i] - to[i]).abs() < 1e-4, "{b:?} {to:?}");
+            }
+        }
     }
 
     #[test]

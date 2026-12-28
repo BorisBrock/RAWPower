@@ -30,8 +30,11 @@ correction and vignette.
 
 ## Change the mask
 
+The settings of the selected layer are below the list.
+
 | To | Do this |
 |---|---|
+| Change its kind | Click "Linear" or "Radial" next to "Mask". It stays at the same place, and so do your edits |
 | Move it | Drag the point in the middle |
 | Change where a linear mask starts or ends, or turn it | Drag one of the outer points |
 | Change the size of a radial mask | Drag a point on its edge, with ++shift++ to keep its shape |
@@ -46,7 +49,7 @@ The points are visible while the pointer is on the photo.
 
 - **Hide a layer** with the eye next to its name. Hidden layers are not exported.
 - **Rename** it with a double-click.
-- **Change the order** with "Move up" and "Move down". The topmost layer is applied last.
+- **Change the order** with the two arrows next to the kind of mask. The topmost layer is applied last.
 - **Remove** it with the ✕. ++ctrl+z++ brings it back.
 
 A photo can have up to 15 layers and the background. Copying edits to another photo

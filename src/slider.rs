@@ -93,6 +93,21 @@ impl<'a> SettingSlider<'a> {
         self.track(ui, rect, id)
     }
 
+    /// Shows everything in one row, for short names. Those above each other line up.
+    pub fn one_row(mut self, ui: &mut Ui) -> Response {
+        const LABEL_WIDTH: f32 = 58.0;
+        /// For the icon that resets it.
+        const RESET_WIDTH: f32 = 28.0;
+        let width = ui.available_width().max(200.0);
+        let (id, rect) = ui.allocate_space(vec2(width, HEADER_HEIGHT));
+        let track = Rect::from_min_max(
+            pos2(rect.left() + LABEL_WIDTH, rect.top()),
+            pos2(rect.right() - FIELD_WIDTH - RESET_WIDTH, rect.bottom()),
+        );
+        self.header(ui, rect, id);
+        self.track(ui, track, id.with("track"))
+    }
+
     fn set(&mut self, value: f64) {
         let scale = 10_f64.powi(self.decimals as i32);
         let rounded = (value * scale).round() / scale;

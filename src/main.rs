@@ -51,7 +51,8 @@ use denoise::Denoiser;
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Image, Key,
     KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
-    TextEdit, TopBottomPanel, Ui, ViewportCommand, pos2, text_selection::LabelSelectionState, vec2,
+    TextEdit, TopBottomPanel, Ui, UiBuilder, ViewportCommand, pos2,
+    text_selection::LabelSelectionState, vec2,
 };
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use export::{Exporter, Job};
@@ -66,9 +67,7 @@ use navigator::Picture;
 use picker::Picker;
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
-use tools::{
-    AUTO, DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values,
-};
+use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
@@ -84,6 +83,7 @@ const ZOOM_IN: [KeyboardShortcut; 2] = [
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
 const COMPARE: Key = Key::B;
 const CROP: Key = Key::R;
+const AUTO: Key = Key::A;
 /// Picks a color for the color editor.
 const PICK: Key = Key::P;
 /// Shows the mask of the selected layer.
@@ -561,7 +561,6 @@ impl App {
             },
         };
         let pick_problem = self.pick_problem();
-        let auto_problem = self.auto_problem();
         let size = self.photo_size();
         let shown = self.shown_stack();
         let layer = self.selected;
@@ -591,7 +590,6 @@ impl App {
             denoise,
             picking: self.picking,
             pick_problem,
-            auto_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
         if let Some(values) = layer_values {
@@ -603,7 +601,6 @@ impl App {
         }
         match request {
             Ok(Some(Request::Crop)) => self.toggle_crop(),
-            Ok(Some(Request::AutoAdjust)) => self.start_auto(),
             Ok(Some(Request::PickColor)) => self.toggle_picking(),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
             Ok(Some(Request::CancelDownload)) => {
@@ -1208,113 +1205,142 @@ impl App {
         }
     }
 
+    /// Zoom at the left, editing in the middle and the export at the right.
     fn toolbar(&mut self, ui: &mut Ui) {
-        let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
-        let (fit, actual) = (shortcut(&FIT), shortcut(&ACTUAL_SIZE));
-        let (zoom_in, zoom_out) = (shortcut(&ZOOM_IN[0]), shortcut(&ZOOM_OUT));
-        ui.horizontal(|ui| {
-            let cropping = self.crop_tool.is_some();
-            ui.add_enabled_ui(self.current.is_some() && !cropping, |ui| {
-                let button = Button::new("Fit").selected(self.view.is_fit());
-                if ui.add(button).on_hover_text(fit).clicked() {
-                    self.view.fit();
-                }
-                if ui.button("100%").on_hover_text(actual).clicked() {
-                    self.view.set_zoom(1.0);
-                }
-                if ui.button("−").on_hover_text(zoom_out).clicked() {
-                    self.view.zoom_out();
-                }
-                let zoom = format!("{:.0}%", self.view.zoom() * 100.0);
-                ui.add_sized(
-                    [42.0, 20.0],
-                    egui::Label::new(RichText::new(zoom).color(theme::text_dim())),
-                );
-                if ui.button("+").on_hover_text(zoom_in).clicked() {
-                    self.view.zoom_in();
-                }
-            });
-            let loaded = self.photo_size().is_some();
-            ui.add_enabled_ui(self.current.is_some(), |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // Without it, the menu of the photo remains.
-                    let can_reset = ui.available_width() >= 290.0;
-                    let export = ui.add_enabled(!cropping, Button::new("Export…"));
-                    if export
-                        .on_hover_text(format!(
-                            "Save this photo or all of them as new files ({})",
-                            ui.ctx().format_shortcut(&EXPORT)
-                        ))
-                        .clicked()
-                    {
-                        self.open_export();
-                    }
-                    let room = ui.available_width();
-                    let edited = !cropping && self.current_edits() != Edits::default();
-                    if can_reset
-                        && ui
-                            .add_enabled(edited, Button::new("Reset all"))
-                            .on_hover_text("Remove all edits of this photo")
-                            .clicked()
-                    {
-                        self.reset_edits();
-                    }
-                    // In narrow windows, the shortcuts and the menu remain.
-                    if room >= 390.0 {
-                        self.copy_buttons(ui, !cropping, ["Copy edits", "Paste edits"]);
-                    } else if room >= 330.0 {
-                        self.copy_buttons(ui, !cropping, ["Copy", "Paste"]);
-                    }
-                    let compare = Button::new("Compare").selected(self.compare);
-                    if ui
-                        .add(compare)
-                        .on_hover_text(format!(
-                            "Show the photo without edits, except for the crop ({})",
-                            COMPARE.name()
-                        ))
-                        .clicked()
-                    {
-                        self.compare = !self.compare;
-                    }
-                    let crop = Button::new("Crop").selected(cropping);
-                    if ui
-                        .add_enabled(loaded, crop)
-                        .on_hover_text(format!("Crop and straighten ({})", CROP.name()))
-                        .clicked()
-                    {
-                        self.toggle_crop();
-                    }
-                });
-            });
-        });
-    }
+        const GAP: f32 = 12.0;
+        let full = ui.available_rect_before_wrap();
+        let cropping = self.crop_tool.is_some();
+        let zoom = ui.horizontal(|ui| self.zoom_buttons(ui)).response.rect;
+        let row = full.with_max_y(zoom.bottom());
 
-    /// For a layout from right to left.
-    fn copy_buttons(&mut self, ui: &mut Ui, enabled: bool, names: [&str; 2]) {
-        let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
-        let (copy, paste) = (shortcut(&COPY), shortcut(&PASTE));
-        let hint = match &self.copied {
-            Some((name, _)) => {
-                format!("Use the edits of {name}, except for the crop and layers ({paste})")
-            }
-            None => format!("Copy the edits of a photo first ({paste})"),
-        };
-        if ui
-            .add_enabled(enabled && self.copied.is_some(), Button::new(names[1]))
-            .on_hover_text(&hint)
-            .on_disabled_hover_text(&hint)
-            .clicked()
-        {
-            self.paste_edits();
-        }
-        if ui
-            .add_enabled(enabled, Button::new(names[0]))
+        let layout = Layout::right_to_left(Align::Center);
+        let mut right = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
+        let export = Button::new("Export…");
+        if right
+            .add_enabled(self.current.is_some() && !cropping, export)
             .on_hover_text(format!(
-                "Copy the edits of this photo, except for the crop and layers ({copy})"
+                "Save this photo or all of them as new files ({})",
+                ui.ctx().format_shortcut(&EXPORT)
             ))
             .clicked()
         {
-            self.copy_edits(ui.ctx());
+            self.open_export();
+        }
+
+        let free = (zoom.right() + GAP)..=(right.min_rect().left() - GAP);
+        let (buttons, width) = EditButton::fitting(ui, free.end() - free.start());
+        // In the middle, unless the other buttons are in the way.
+        let left = (row.center().x - width / 2.0)
+            .min(free.end() - width)
+            .max(*free.start());
+        let middle = row.with_min_x(left);
+        let layout = Layout::left_to_right(Align::Center);
+        let mut middle = ui.new_child(UiBuilder::new().max_rect(middle).layout(layout));
+        for button in buttons {
+            self.edit_button(&mut middle, button);
+        }
+    }
+
+    fn zoom_buttons(&mut self, ui: &mut Ui) {
+        let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
+        let (fit, actual) = (shortcut(&FIT), shortcut(&ACTUAL_SIZE));
+        let (zoom_in, zoom_out) = (shortcut(&ZOOM_IN[0]), shortcut(&ZOOM_OUT));
+        let enabled = self.current.is_some() && self.crop_tool.is_none();
+        ui.add_enabled_ui(enabled, |ui| {
+            let button = Button::new("Fit").selected(self.view.is_fit());
+            if ui.add(button).on_hover_text(fit).clicked() {
+                self.view.fit();
+            }
+            if ui.button("100%").on_hover_text(actual).clicked() {
+                self.view.set_zoom(1.0);
+            }
+            if ui.button("−").on_hover_text(zoom_out).clicked() {
+                self.view.zoom_out();
+            }
+            let zoom = format!("{:.0}%", self.view.zoom() * 100.0);
+            ui.add_sized(
+                [42.0, 20.0],
+                egui::Label::new(RichText::new(zoom).color(theme::text_dim())),
+            );
+            if ui.button("+").on_hover_text(zoom_in).clicked() {
+                self.view.zoom_in();
+            }
+        });
+    }
+
+    fn edit_button(&mut self, ui: &mut Ui, button: EditButton) {
+        let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
+        let is_open = self.current.is_some();
+        let can_edit = is_open && self.crop_tool.is_none();
+        let (enabled, hint) = match button {
+            EditButton::Crop => (
+                self.photo_size().is_some(),
+                format!("Crop and straighten ({})", CROP.name()),
+            ),
+            EditButton::Compare => (
+                is_open,
+                format!(
+                    "Show the photo without edits, except for the crop ({})",
+                    COMPARE.name()
+                ),
+            ),
+            EditButton::AutoAdjust => {
+                let problem = self.auto_problem();
+                let hint = format!(
+                    "Find a good starting point for the tone and color of this photo ({})",
+                    AUTO.name()
+                );
+                (
+                    can_edit && problem.is_none(),
+                    problem.map_or(hint, str::to_owned),
+                )
+            }
+            EditButton::Copy => (
+                can_edit,
+                format!(
+                    "Copy the edits of this photo, except for the crop and layers ({})",
+                    shortcut(&COPY)
+                ),
+            ),
+            EditButton::Paste => {
+                let paste = shortcut(&PASTE);
+                let hint = match &self.copied {
+                    Some((name, _)) => {
+                        format!("Use the edits of {name}, except for the crop and layers ({paste})")
+                    }
+                    None => format!("Copy the edits of a photo first ({paste})"),
+                };
+                (can_edit && self.copied.is_some(), hint)
+            }
+            EditButton::ResetAll => (
+                can_edit && self.current_edits() != Edits::default(),
+                "Remove all edits of this photo".to_owned(),
+            ),
+        };
+        let selected = match button {
+            EditButton::Crop => self.crop_tool.is_some(),
+            EditButton::Compare => self.compare,
+            _ => false,
+        };
+        let clicked = ui
+            .add_enabled(enabled, Button::new(button.name()).selected(selected))
+            .on_hover_text(&hint)
+            .on_disabled_hover_text(&hint)
+            .clicked();
+        if !clicked {
+            return;
+        }
+        match button {
+            EditButton::Crop => self.toggle_crop(),
+            EditButton::Compare => self.compare = !self.compare,
+            EditButton::AutoAdjust => {
+                self.start_auto();
+                // The result is only looked for before the toolbar.
+                ui.ctx().request_repaint();
+            }
+            EditButton::Copy => self.copy_edits(ui.ctx()),
+            EditButton::Paste => self.paste_edits(),
+            EditButton::ResetAll => self.reset_edits(),
         }
     }
 
@@ -1517,6 +1543,73 @@ fn file_name(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+/// In the middle of the toolbar.
+#[derive(Clone, Copy, PartialEq)]
+enum EditButton {
+    Crop,
+    Compare,
+    AutoAdjust,
+    Copy,
+    Paste,
+    ResetAll,
+}
+
+impl EditButton {
+    const ALL: [Self; 6] = [
+        Self::Crop,
+        Self::Compare,
+        Self::AutoAdjust,
+        Self::Copy,
+        Self::Paste,
+        Self::ResetAll,
+    ];
+    /// What narrow windows leave out first. The shortcuts and the menu of the photo remain.
+    const LEAST_IMPORTANT: [&[Self]; 5] = [
+        &[Self::Copy, Self::Paste],
+        &[Self::ResetAll],
+        &[Self::AutoAdjust],
+        &[Self::Compare],
+        &[Self::Crop],
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Crop => "Crop",
+            Self::Compare => "Compare",
+            Self::AutoAdjust => "Auto adjust",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::ResetAll => "Reset all",
+        }
+    }
+
+    /// The buttons there is room for, and how wide they are together.
+    fn fitting(ui: &Ui, room: f32) -> (Vec<Self>, f32) {
+        let spacing = ui.spacing();
+        let (padding, gap) = (spacing.button_padding.x, spacing.item_spacing.x);
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let width = |button: &Self| {
+            let name = button.name().to_owned();
+            let text = ui
+                .painter()
+                .layout_no_wrap(name, font.clone(), Color32::WHITE);
+            text.size().x + 2.0 * padding + gap
+        };
+        let mut buttons = Self::ALL.to_vec();
+        let mut less = Self::LEAST_IMPORTANT.iter();
+        loop {
+            let total = (buttons.iter().map(width).sum::<f32>() - gap).max(0.0);
+            if total <= room {
+                return (buttons, total);
+            }
+            match less.next() {
+                Some(less) => buttons.retain(|button| !less.contains(button)),
+                None => return (buttons, total),
+            }
+        }
+    }
 }
 
 impl eframe::App for App {
