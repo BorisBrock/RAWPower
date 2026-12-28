@@ -7,6 +7,17 @@
 A GPU-accelerated RAW photo editor, written in Rust with
 [egui](https://github.com/emilk/egui) and [wgpu](https://wgpu.rs).
 
+- 🆓 **Free and open source:** no subscription and no account, under the
+  [MIT license](LICENSE).
+- ⚡ **Small and blazingly fast:** a lean native app. Edits are applied on the
+  graphics card, and photos appear at once.
+- 🎞️ **Powerful RAW editing:** light, color, crop and lens correction, without ever
+  changing the original.
+- ✨ **Powerful AI-based denoising:** [one button](#noise-reduction) removes noise and
+  keeps the details, on your own computer.
+- 👌 **Easy to use:** an intuitive, tidy interface, with a search that also understands
+  problems, such as "too dark".
+
 ![Raw Power with a folder of photos, the main view and the editing tools](docs/screenshot.png)
 
 The project is at an early stage: there is no export yet.
