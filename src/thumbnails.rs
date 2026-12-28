@@ -1,0 +1,308 @@
+//! Creates thumbnails on background threads, with a cache on disk.
+//!
+//! Photos on screen always come first, then those just outside of it. When
+//! those are done, the rest of the folder is put into the disk cache.
+
+use std::{
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
+    thread,
+    time::SystemTime,
+};
+
+use eframe::egui::{ColorImage, Context};
+use image::{ImageReader, RgbImage, codecs::jpeg::JpegEncoder};
+
+use crate::preview;
+
+const JPEG_QUALITY: u8 = 85;
+/// Increase when thumbnails are made differently.
+const CACHE_VERSION: u32 = 1;
+/// Roughly 50,000 thumbnails.
+const MAX_CACHE_BYTES: u64 = 1 << 30;
+
+pub struct Thumbnail {
+    pub folder: u64,
+    pub index: usize,
+    /// `None` if there is no usable image in the file.
+    pub image: Option<ColorImage>,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// Changes with every opened folder.
+    folder: u64,
+    photos: Arc<Vec<PathBuf>>,
+    /// Photos whose thumbnail was requested by, or sent to, the UI.
+    sent: Vec<bool>,
+    /// Photos known to be in the disk cache, or that cannot be.
+    cached: Vec<bool>,
+    visible: Range<usize>,
+    nearby: Range<usize>,
+    /// Everything before this is cached or being worked on.
+    next_uncached: usize,
+    closed: bool,
+}
+
+enum Job {
+    Show(usize),
+    Cache(usize),
+}
+
+impl Queue {
+    fn next_job(&mut self) -> Option<Job> {
+        let wanted = self.visible.clone().chain(self.nearby.clone());
+        for index in wanted {
+            if self.sent.get(index) == Some(&false) {
+                self.sent[index] = true;
+                self.cached[index] = true;
+                return Some(Job::Show(index));
+            }
+        }
+        while self.next_uncached < self.cached.len() {
+            let index = self.next_uncached;
+            self.next_uncached += 1;
+            if !std::mem::replace(&mut self.cached[index], true) {
+                return Some(Job::Cache(index));
+            }
+        }
+        None
+    }
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    wake: Condvar,
+    cache: Option<PathBuf>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub struct Thumbnails {
+    shared: Arc<Shared>,
+    pub results: mpsc::Receiver<Thumbnail>,
+}
+
+impl Thumbnails {
+    /// `cache` is the folder for the disk cache.
+    pub fn new(ctx: &Context, cache: Option<PathBuf>) -> Self {
+        let cache = cache.filter(|folder| fs::create_dir_all(folder).is_ok());
+        if let Some(folder) = cache.clone() {
+            thread::spawn(move || prune(&folder, MAX_CACHE_BYTES));
+        }
+        let shared = Arc::new(Shared {
+            queue: Mutex::default(),
+            wake: Condvar::new(),
+            cache,
+        });
+        let (sender, results) = mpsc::channel();
+        // Leave some cores to the UI and the main photo.
+        let cores = thread::available_parallelism().map_or(4, usize::from);
+        for _ in 0..cores.saturating_sub(2).max(1) {
+            let (shared, sender, ctx) = (shared.clone(), sender.clone(), ctx.clone());
+            thread::spawn(move || work(&shared, &sender, &ctx));
+        }
+        Self { shared, results }
+    }
+
+    pub fn open(&self, folder: u64, photos: Arc<Vec<PathBuf>>) {
+        let mut queue = self.shared.lock();
+        *queue = Queue {
+            folder,
+            sent: vec![false; photos.len()],
+            cached: vec![false; photos.len()],
+            photos,
+            ..Default::default()
+        };
+    }
+
+    /// Tells which photos are on screen, and which might be soon.
+    pub fn request(&self, visible: Range<usize>, nearby: Range<usize>) {
+        let mut queue = self.shared.lock();
+        queue.visible = visible;
+        queue.nearby = nearby;
+        self.shared.wake.notify_all();
+    }
+
+    /// The UI dropped this thumbnail; it must be sent again when needed.
+    pub fn forget(&self, index: usize) {
+        if let Some(sent) = self.shared.lock().sent.get_mut(index) {
+            *sent = false;
+        }
+    }
+}
+
+impl Drop for Thumbnails {
+    fn drop(&mut self) {
+        self.shared.lock().closed = true;
+        self.shared.wake.notify_all();
+    }
+}
+
+fn work(shared: &Shared, sender: &mpsc::Sender<Thumbnail>, ctx: &Context) {
+    loop {
+        let (folder, photos, job) = {
+            let mut queue = shared.lock();
+            loop {
+                if queue.closed {
+                    return;
+                }
+                if let Some(job) = queue.next_job() {
+                    break (queue.folder, queue.photos.clone(), job);
+                }
+                queue = shared.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let cache = shared.cache.as_deref();
+        match job {
+            Job::Show(index) => {
+                let image = load(&photos[index], cache).map(|image| {
+                    let size = [image.width() as usize, image.height() as usize];
+                    ColorImage::from_rgb(size, &image)
+                });
+                let result = Thumbnail {
+                    folder,
+                    index,
+                    image,
+                };
+                if sender.send(result).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+            Job::Cache(index) => {
+                let file = cache.and_then(|cache| cache_file(cache, &photos[index]));
+                if let Some(file) = file
+                    && !file.exists()
+                    && let Some(image) = preview::thumbnail(&photos[index])
+                {
+                    store(&file, &image);
+                }
+            }
+        }
+    }
+}
+
+fn load(photo: &Path, cache: Option<&Path>) -> Option<RgbImage> {
+    let file = cache.and_then(|cache| cache_file(cache, photo));
+    if let Some(file) = &file
+        && let Ok(reader) = ImageReader::open(file)
+        && let Ok(image) = reader.decode()
+    {
+        return Some(image.into_rgb8());
+    }
+    let image = preview::thumbnail(photo)?;
+    if let Some(file) = &file {
+        store(file, &image);
+    }
+    Some(image)
+}
+
+/// The name depends on the photo's path, size and time, so that changed photos
+/// get a new thumbnail.
+fn cache_file(cache: &Path, photo: &Path) -> Option<PathBuf> {
+    let metadata = fs::metadata(photo).ok()?;
+    let mut hasher = DefaultHasher::new();
+    CACHE_VERSION.hash(&mut hasher);
+    photo.hash(&mut hasher);
+    metadata.len().hash(&mut hasher);
+    metadata.modified().ok().hash(&mut hasher);
+    Some(cache.join(format!("{:016x}.jpg", hasher.finish())))
+}
+
+/// Failing to write the cache only costs speed, so errors are ignored.
+fn store(file: &Path, image: &RgbImage) {
+    let mut bytes = Vec::new();
+    let encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
+    if image.write_with_encoder(encoder).is_ok() {
+        // Rename, so that nobody ever reads a half-written file.
+        let temporary = file.with_extension(format!("{:?}.tmp", thread::current().id()));
+        if fs::write(&temporary, bytes).is_ok() {
+            let _ = fs::rename(&temporary, file);
+        }
+    }
+}
+
+/// Deletes the oldest thumbnails if the cache has become too large.
+fn prune(cache: &Path, max_bytes: u64) {
+    let Ok(entries) = fs::read_dir(cache) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jpg"))
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok()?;
+            Some((metadata.modified().ok()?, metadata.len(), entry.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|file| file.1).sum();
+    if total <= max_bytes {
+        return;
+    }
+    files.sort();
+    for (_, size, path) in files {
+        if total <= max_bytes / 5 * 4 {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(count: usize) -> Queue {
+        Queue {
+            sent: vec![false; count],
+            cached: vec![false; count],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn visible_photos_come_first_and_each_job_runs_once() {
+        let mut queue = queue(10);
+        queue.visible = 4..6;
+        queue.nearby = 3..7;
+        let mut jobs = Vec::new();
+        while let Some(job) = queue.next_job() {
+            jobs.push(match job {
+                Job::Show(i) => ("show", i),
+                Job::Cache(i) => ("cache", i),
+            });
+        }
+        let show = [4, 5, 3, 6].map(|i| ("show", i));
+        let cache = [0, 1, 2, 7, 8, 9].map(|i| ("cache", i));
+        assert_eq!(jobs, [&show[..], &cache[..]].concat());
+    }
+
+    #[test]
+    fn pruning_removes_only_old_thumbnails() {
+        let folder = std::env::temp_dir().join(format!("raw-power-prune-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for i in 0..10 {
+            let file = fs::File::create(folder.join(format!("{i}.jpg"))).unwrap();
+            file.set_len(100).unwrap();
+            let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(i);
+            file.set_modified(time).unwrap();
+        }
+        fs::write(folder.join("other.txt"), "keep").unwrap();
+        prune(&folder, 1000);
+        assert!(folder.join("0.jpg").exists());
+        prune(&folder, 500);
+        assert!(!folder.join("5.jpg").exists());
+        assert!(folder.join("6.jpg").exists() && folder.join("other.txt").exists());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}

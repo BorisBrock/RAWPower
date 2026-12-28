@@ -1,0 +1,309 @@
+//! Shows a photo and applies the slider settings on the GPU.
+
+use eframe::{
+    egui::{PaintCallback, PaintCallbackInfo, Rect, Vec2, vec2},
+    egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor},
+    wgpu,
+};
+use half::f16;
+use rayon::prelude::*;
+
+use crate::{
+    raw::Photo,
+    tools::{TOOLS, Values, shader_values},
+};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Space for tool values in the shader.
+const MAX_TOOLS: usize = 16;
+const _: () = assert!(TOOLS.len() <= MAX_TOOLS);
+/// The tool values, orientation and visible part.
+const PARAMS: usize = MAX_TOOLS + 8;
+/// Rows uploaded at once, to keep the temporary buffers small.
+const ROWS_PER_UPLOAD: usize = 512;
+
+/// Creates GPU photos; can be used from any thread.
+#[derive(Clone)]
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    develop: wgpu::RenderPipeline,
+    downsample: wgpu::RenderPipeline,
+}
+
+impl Renderer {
+    pub fn new(state: &RenderState) -> Self {
+        let device = &state.device;
+        let shader = device.create_shader_module(wgpu::include_wgsl!("develop.wgsl"));
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("photo"),
+            entries: &[
+                entry(
+                    0,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                entry(
+                    2,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("photo"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = |entry_point, format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(format.into())],
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
+        Self {
+            // The shader applies the sRGB curve itself, as egui picks a target
+            // format without one wherever it can.
+            develop: pipeline("fs_develop", state.target_format),
+            downsample: pipeline("fs_downsample", FORMAT),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            layout,
+            device: device.clone(),
+            queue: state.queue.clone(),
+        }
+    }
+
+    fn bind_group(&self, view: &wgpu::TextureView, params: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("photo"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    pub fn upload(&self, photo: &Photo) -> Result<GpuPhoto, String> {
+        let (width, height) = (photo.width as u32, photo.height as u32);
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if width.max(height) > limit {
+            return Err(format!(
+                "This photo is {width}×{height}, but the graphics card only supports {limit} pixels per side."
+            ));
+        }
+
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let levels = size.max_mips(wgpu::TextureDimension::D2);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("photo"),
+            size,
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+
+        for (i, rows) in photo
+            .pixels
+            .chunks(photo.width * ROWS_PER_UPLOAD)
+            .enumerate()
+        {
+            let bytes: Vec<[u8; 8]> = rows
+                .par_iter()
+                .map(|&[r, g, b]| {
+                    let [r, g, b] = [r, g, b].map(|v| f16::from_f32(v).to_le_bytes());
+                    let a = f16::ONE.to_le_bytes();
+                    [r[0], r[1], g[0], g[1], b[0], b[1], a[0], a[1]]
+                })
+                .collect();
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: (i * ROWS_PER_UPLOAD) as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes.as_flattened(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 8),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    height: (rows.len() / photo.width) as u32,
+                    ..size
+                },
+            );
+            self.queue.submit([]);
+        }
+
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("settings"),
+            size: (PARAMS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.build_mipmaps(&texture, levels, &params);
+
+        let view = texture.create_view(&Default::default());
+        let (transpose, flip_x, flip_y) = photo.orientation.to_flips();
+        let size = vec2(width as f32, height as f32);
+        Ok(GpuPhoto {
+            pipeline: self.develop.clone(),
+            bind_group: self.bind_group(&view, &params),
+            params,
+            flips: [transpose, flip_x, flip_y],
+            size: if transpose { size.yx() } else { size },
+        })
+    }
+
+    /// Smaller copies of the photo, so it stays smooth when scaled down.
+    fn build_mipmaps(&self, texture: &wgpu::Texture, levels: u32, params: &wgpu::Buffer) {
+        let level_view = |level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for level in 1..levels {
+            let source = self.bind_group(&level_view(level - 1), params);
+            let target = level_view(level);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.downsample);
+            pass.set_bind_group(0, &source, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+}
+
+/// A photo in GPU memory.
+#[derive(Clone)]
+pub struct GpuPhoto {
+    pipeline: wgpu::RenderPipeline,
+    bind_group: wgpu::BindGroup,
+    params: wgpu::Buffer,
+    flips: [bool; 3],
+    size: Vec2,
+}
+
+impl GpuPhoto {
+    /// Size in pixels, after rotation.
+    pub fn size(&self) -> Vec2 {
+        self.size
+    }
+
+    /// Draws the part `uv` (from 0 to 1) of the photo into `rect`.
+    pub fn paint(&self, rect: Rect, uv: Rect, values: &Values) -> PaintCallback {
+        let mut params = [0.0; PARAMS];
+        params[..TOOLS.len()].copy_from_slice(&shader_values(values));
+        params[MAX_TOOLS..][..3].copy_from_slice(&self.flips.map(f32::from));
+        params[MAX_TOOLS + 4..].copy_from_slice(&[uv.min.x, uv.min.y, uv.width(), uv.height()]);
+        let photo = self.clone();
+        Callback::new_paint_callback(rect, PaintPhoto { photo, params })
+    }
+}
+
+struct PaintPhoto {
+    photo: GpuPhoto,
+    params: [f32; PARAMS],
+}
+
+impl CallbackTrait for PaintPhoto {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen: &ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        _resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let bytes = self.params.map(f32::to_ne_bytes);
+        queue.write_buffer(&self.photo.params, 0, bytes.as_flattened());
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        _resources: &CallbackResources,
+    ) {
+        pass.set_pipeline(&self.photo.pipeline);
+        pass.set_bind_group(0, &self.photo.bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}

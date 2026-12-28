@@ -1,0 +1,30 @@
+[package]
+name = "raw-power"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[dependencies]
+eframe = { version = "0.33.3", features = ["wgpu"] }
+dirs = "6"
+half = "2.6"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+pollster = "0.4"
+rawler = "=0.7.2" # Its API may change between minor versions.
+rayon = "1.10"
+rfd = "0.15"
+serde_json = "1"
+
+[dev-dependencies]
+egui_kittest = { version = "0.33.3", features = ["eframe", "wgpu", "snapshot"] }
+
+[profile.release]
+lto = "thin"
+
+# Decoding photos is far too slow without optimisation, even while developing.
+[profile.dev.package.rawler]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3

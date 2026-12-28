@@ -1,0 +1,835 @@
+//! Drives the real UI with simulated mouse and keyboard input.
+
+use std::{
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use eframe::egui::{
+    Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2, accesskit::Role, pos2,
+    vec2,
+};
+use egui_kittest::{Harness, kittest::Queryable};
+use rawler::Orientation;
+
+use crate::{
+    App,
+    gpu::Renderer,
+    raw::{self, Photo},
+    theme,
+    tools::{Tab, Values},
+};
+
+const SIZE: Vec2 = vec2(1280.0, 800.0);
+
+fn app(exposure: f64) -> Harness<'static, App> {
+    let mut harness = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(120)
+        .build_eframe(|cc| {
+            theme::apply(&cc.egui_ctx);
+            App::new(&cc.egui_ctx, None, None)
+        });
+    harness.state_mut().values[0] = exposure;
+    harness.run();
+    harness
+}
+
+/// Track of the slider with this name.
+fn track(h: &Harness<'_, App>, name: &str) -> Rect {
+    h.get_by_role_and_label(Role::Slider, name).rect()
+}
+
+fn center(h: &Harness<'_, App>, name: &str) -> Pos2 {
+    track(h, name).center()
+}
+
+/// A quarter of the range above the centre.
+fn right(h: &Harness<'_, App>, name: &str) -> Pos2 {
+    let track = track(h, name);
+    track.center() + vec2((track.width() - 16.0) / 4.0, 0.0)
+}
+
+/// The number field, reset icon and label are in the 24 px row above the track.
+fn field(h: &Harness<'_, App>, name: &str) -> Pos2 {
+    track(h, name).right_top() + vec2(-32.0, -12.0)
+}
+
+fn reset(h: &Harness<'_, App>, name: &str) -> Pos2 {
+    track(h, name).right_top() + vec2(-80.0, -12.0)
+}
+
+fn label(h: &Harness<'_, App>, name: &str) -> Pos2 {
+    track(h, name).left_top() + vec2(18.0, -12.0)
+}
+
+fn button(h: &mut Harness<'_, App>, pos: Pos2, pressed: bool, modifiers: Modifiers) {
+    h.event(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers,
+    });
+    h.step();
+}
+
+fn click(h: &mut Harness<'_, App>, pos: Pos2) {
+    h.hover_at(pos);
+    h.step();
+    button(h, pos, true, Modifiers::NONE);
+    button(h, pos, false, Modifiers::NONE);
+}
+
+fn drag(h: &mut Harness<'_, App>, from: Pos2, to: Pos2, modifiers: Modifiers) {
+    h.input_mut().modifiers = modifiers;
+    h.hover_at(from);
+    h.step();
+    button(h, from, true, modifiers);
+    h.hover_at(to);
+    h.step();
+    h.step();
+    button(h, to, false, modifiers);
+    h.input_mut().modifiers = Modifiers::NONE;
+    // Not `run`, which waits forever for a loading spinner.
+    h.run_steps(20);
+}
+
+fn type_value(h: &mut Harness<'_, App>, text: &str, end: Key) {
+    let field = field(h, "Exposure");
+    click(h, field);
+    h.run();
+    h.event(Event::Text(text.to_owned()));
+    h.step();
+    h.key_press(end);
+    h.run();
+}
+
+#[test]
+fn drag_moves_value_and_clamps() {
+    let mut h = app(0.0);
+    let (center, right) = (center(&h, "Exposure"), right(&h, "Exposure"));
+    drag(&mut h, center, right, Modifiers::NONE);
+    assert!((h.state().values[0] - 2.5).abs() < 0.05);
+    drag(&mut h, right, pos2(SIZE.x - 1.0, right.y), Modifiers::NONE);
+    assert_eq!(h.state().values[0], 5.0);
+}
+
+#[test]
+fn shift_drag_is_ten_times_finer() {
+    let mut h = app(0.0);
+    let (center, right) = (center(&h, "Exposure"), right(&h, "Exposure"));
+    drag(&mut h, center, right, Modifiers::SHIFT);
+    assert!((h.state().values[0] - 0.25).abs() < 0.02);
+}
+
+#[test]
+fn clicking_track_jumps_and_double_click_resets() {
+    let mut h = app(0.0);
+    let right = right(&h, "Exposure");
+    click(&mut h, right);
+    assert!(h.state().values[0] > 2.0);
+    click(&mut h, right);
+    assert_eq!(h.state().values[0], 0.0);
+}
+
+#[test]
+fn double_clicking_label_and_reset_icon_reset() {
+    let mut h = app(2.0);
+    let label = label(&h, "Exposure");
+    click(&mut h, label);
+    assert_eq!(h.state().values[0], 2.0);
+    click(&mut h, label);
+    assert_eq!(h.state().values[0], 0.0);
+
+    let mut h = app(2.0);
+    let reset = reset(&h, "Exposure");
+    click(&mut h, reset);
+    assert_eq!(h.state().values[0], 0.0);
+}
+
+#[test]
+fn typing_replaces_value() {
+    let mut h = app(1.0);
+    type_value(&mut h, "-1.25", Key::Enter);
+    assert_eq!(h.state().values[0], -1.25);
+    type_value(&mut h, "2,5", Key::Tab);
+    assert_eq!(h.state().values[0], 2.5);
+    type_value(&mut h, "99", Key::Enter);
+    assert_eq!(h.state().values[0], 5.0);
+}
+
+#[test]
+fn escape_and_invalid_input_keep_value() {
+    let mut h = app(1.0);
+    type_value(&mut h, "3", Key::Escape);
+    assert_eq!(h.state().values[0], 1.0);
+    type_value(&mut h, "abc", Key::Enter);
+    assert_eq!(h.state().values[0], 1.0);
+}
+
+#[test]
+fn arrow_keys_nudge_track_and_field() {
+    let mut h = app(0.0);
+    let (center_point, field) = (center(&h, "Exposure"), field(&h, "Exposure"));
+    click(&mut h, center_point);
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().values[0], 0.1);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+    h.run();
+    assert_eq!(h.state().values[0], 0.09);
+
+    click(&mut h, field);
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert_eq!(h.state().values[0], 0.19);
+
+    // On whole-number sliders the fine step is 1.
+    let contrast = center(&h, "Contrast");
+    click(&mut h, contrast);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().values[2], 1.0);
+}
+
+#[test]
+fn each_slider_changes_only_its_own_value() {
+    let light = [
+        "Exposure",
+        "Brightness",
+        "Contrast",
+        "Highlights",
+        "Shadows",
+    ];
+    let color = ["Temperature", "Tint", "Vibrance", "Saturation"];
+    for (i, name) in light.into_iter().chain(color).enumerate() {
+        let mut h = app(0.0);
+        if i >= light.len() {
+            h.get_by_label("Color").click();
+            h.run();
+        }
+        let (center, right) = (center(&h, name), right(&h, name));
+        drag(&mut h, center, right, Modifiers::NONE);
+        for (j, value) in h.state().values.into_iter().enumerate() {
+            assert_eq!(value > 0.0, i == j, "{name}: {:?}", h.state().values);
+        }
+    }
+}
+
+#[test]
+fn tabs_and_search_filter_the_tools() {
+    let mut h = app(0.0);
+    assert!(
+        h.query_by_role_and_label(Role::Slider, "Vibrance")
+            .is_none()
+    );
+    h.get_by_label("Color").click();
+    h.run();
+    assert_eq!(h.state().tools.tab, Tab::Color);
+    assert!(
+        h.query_by_role_and_label(Role::Slider, "Vibrance")
+            .is_some()
+    );
+    assert!(
+        h.query_by_role_and_label(Role::Slider, "Exposure")
+            .is_none()
+    );
+
+    // The search covers all tabs, and also finds related words.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    h.run();
+    for letter in ["b", "r", "i", "g", "h", "t"] {
+        h.event(Event::Text(letter.to_owned()));
+        h.step();
+    }
+    h.run();
+    assert_eq!(h.state().tools.search, "bright");
+    for name in ["Exposure", "Brightness", "Highlights"] {
+        assert!(h.query_by_role_and_label(Role::Slider, name).is_some());
+    }
+    assert!(
+        h.query_by_role_and_label(Role::Slider, "Vibrance")
+            .is_none()
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().tools.search, "");
+    assert!(
+        h.query_by_role_and_label(Role::Slider, "Vibrance")
+            .is_some()
+    );
+}
+
+#[test]
+fn splitters_resize_the_side_panels() {
+    let mut h = app(0.0);
+    let button = |h: &Harness<'_, App>| h.get_by_label("Open folder…").rect().width();
+    let (left, right) = (button(&h), track(&h, "Exposure").width());
+    drag(
+        &mut h,
+        pos2(310.0, 500.0),
+        pos2(410.0, 500.0),
+        Modifiers::NONE,
+    );
+    assert!(
+        (button(&h) - left - 100.0).abs() < 3.0,
+        "{left} {}",
+        button(&h)
+    );
+    let splitter = SIZE.x - 330.0;
+    drag(
+        &mut h,
+        pos2(splitter, 500.0),
+        pos2(splitter - 100.0, 500.0),
+        Modifiers::NONE,
+    );
+    let wider = track(&h, "Exposure").width();
+    assert!((wider - right - 100.0).abs() < 3.0, "{right} {wider}");
+}
+
+/// A temporary folder that is deleted afterwards.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("raw-power-{name}-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wait_until(h: &mut Harness<'_, App>, done: impl Fn(&App) -> bool) {
+    let start = Instant::now();
+    while !done(h.state()) {
+        assert!(start.elapsed() < Duration::from_secs(60), "timeout");
+        h.step();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.step();
+}
+
+/// A minimal TIFF-based RAW file with only an embedded JPEG preview.
+fn fake_raw(color: [u8; 3], orientation: u16) -> Vec<u8> {
+    let mut jpeg = Vec::new();
+    image::RgbImage::from_pixel(1200, 800, image::Rgb(color))
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new(&mut jpeg))
+        .unwrap();
+    let entries = [
+        (0x0112_u16, 3_u16, u32::from(orientation)),
+        (0x0201, 4, 8 + 2 + 3 * 12 + 4),
+        (0x0202, 4, jpeg.len() as u32),
+    ];
+    let mut file = b"II*\0\x08\0\0\0\x03\0".to_vec();
+    for (tag, kind, value) in entries {
+        file.extend(tag.to_le_bytes());
+        file.extend(kind.to_le_bytes());
+        file.extend(1_u32.to_le_bytes());
+        file.extend(value.to_le_bytes());
+    }
+    file.extend([0; 4]);
+    file.extend(jpeg);
+    file
+}
+
+#[test]
+fn embedded_previews_become_upright_thumbnails() {
+    let folder = Folder::new("preview");
+    let file = folder.0.join("a.arw");
+    fs::write(&file, fake_raw([200, 40, 40], 1)).unwrap();
+    let image = crate::preview::thumbnail(&file).unwrap();
+    assert_eq!(image.dimensions(), (320, 213));
+    assert!(image.get_pixel(100, 100).0[0].abs_diff(200) < 5);
+    fs::write(&file, fake_raw([200, 40, 40], 8)).unwrap();
+    let image = crate::preview::thumbnail(&file).unwrap();
+    assert_eq!(image.dimensions(), (213, 320));
+    fs::write(&file, "nonsense").unwrap();
+    assert!(crate::preview::thumbnail(&file).is_none());
+}
+
+#[test]
+fn folder_is_listed_and_only_nearby_thumbnails_are_loaded() {
+    let folder = Folder::new("folder");
+    let raw = fake_raw([40, 200, 40], 1);
+    for i in 0..500 {
+        fs::write(folder.0.join(format!("photo{i:03}.ARW")), &raw).unwrap();
+    }
+    fs::write(folder.0.join("notes.txt"), "").unwrap();
+    fs::write(folder.0.join("._photo000.ARW"), "").unwrap();
+
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.clone());
+    wait_until(&mut h, |app| {
+        !app.library.is_scanning() && app.library.loaded_count() >= 24
+    });
+    assert_eq!(h.state().library.photo_count(), 500);
+    assert!(h.state().library.loaded_count() < 100);
+    assert!(h.query_by_label("photo000.ARW").is_some());
+    assert!(h.query_by_label("photo499.ARW").is_none());
+
+    // Each photo has its own edits.
+    assert!(
+        h.state()
+            .current
+            .as_ref()
+            .unwrap()
+            .ends_with("photo000.ARW")
+    );
+    h.state_mut().values[0] = 1.0;
+    h.get_by_label("photo001.ARW").click();
+    h.run_steps(3);
+    assert!(
+        h.state()
+            .current
+            .as_ref()
+            .unwrap()
+            .ends_with("photo001.ARW")
+    );
+    assert_eq!(h.state().values, Values::default());
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(3);
+    assert_eq!(h.state().values[0], 1.0);
+
+    // Moving down scrolls the grid, and drops thumbnails left behind.
+    for _ in 0..260 {
+        h.key_press(Key::ArrowDown);
+        h.step();
+    }
+    h.run_steps(60);
+    wait_until(&mut h, |app| app.library.loaded_count() >= 24);
+    assert!(h.query_by_label("photo000.ARW").is_none());
+    assert!(h.query_by_label("photo498.ARW").is_some());
+    assert!(h.state().library.loaded_count() < 200);
+}
+
+#[test]
+fn edits_are_saved_next_to_the_photo_and_restored() {
+    let folder = Folder::new("sidecar");
+    for name in ["a.ARW", "b.ARW"] {
+        fs::write(folder.0.join(name), fake_raw([40, 40, 200], 1)).unwrap();
+    }
+    let file = folder.0.join("a.ARW.rawpower.json");
+    let open = |h: &mut Harness<'_, App>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().open(&ctx, folder.0.clone());
+        wait_until(h, |app| app.current.is_some());
+    };
+
+    let mut h = app(0.0);
+    open(&mut h);
+    let (from, to) = (center(&h, "Contrast"), right(&h, "Contrast"));
+    drag(&mut h, from, to, Modifiers::NONE);
+    let contrast = h.state().values[2];
+    assert!(contrast > 40.0);
+    // Saved by itself after a short time.
+    wait_until(&mut h, |_| file.exists());
+
+    // Saved at once when switching photos, and when closing.
+    h.state_mut().values[0] = 1.5;
+    h.get_by_label("b.ARW").click();
+    h.run_steps(3);
+    assert_eq!(h.state().values, Values::default());
+    h.state_mut().values[7] = -20.0;
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+
+    let mut h = app(0.0);
+    open(&mut h);
+    assert_eq!(h.state().values[0], 1.5);
+    assert_eq!(h.state().values[2], contrast);
+    h.get_by_label("b.ARW").click();
+    h.run_steps(3);
+    assert_eq!(h.state().values[7], -20.0);
+
+    // Without edits there is no file.
+    h.get_by_label("Reset all").click();
+    wait_until(&mut h, |_| !folder.0.join("b.ARW.rawpower.json").exists());
+    assert!(file.exists() && h.state().warning.is_none());
+}
+
+#[test]
+fn failing_to_save_shows_a_warning() {
+    let folder = Folder::new("unsaved");
+    fs::write(folder.0.join("a.ARW"), fake_raw([40, 40, 200], 1)).unwrap();
+    // A folder in place of the sidecar file cannot be replaced.
+    fs::create_dir_all(folder.0.join("a.ARW.rawpower.json/x")).unwrap();
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.clone());
+    wait_until(&mut h, |app| app.current.is_some());
+    h.state_mut().warning = None;
+    h.state_mut().values[0] = 1.0;
+    wait_until(&mut h, |app| app.warning.is_some());
+    assert_eq!(h.state().values[0], 1.0);
+}
+
+/// A photo with a differently coloured quarter in each corner:
+/// red, green / blue, 18 % grey.
+fn test_photo(orientation: Orientation) -> Photo {
+    let (width, height) = (600, 400);
+    let pixels = (0..width * height)
+        .map(|i| match (i % width < width / 2, i / width < height / 2) {
+            (true, true) => [0.5, 0.0, 0.0],
+            (false, true) => [0.0, 0.5, 0.0],
+            (true, false) => [0.0, 0.0, 0.5],
+            (false, false) => [0.18; 3],
+        })
+        .collect();
+    Photo {
+        width,
+        height,
+        pixels,
+        orientation,
+    }
+}
+
+fn gpu_harness(cache: Option<PathBuf>) -> Harness<'static, App> {
+    Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(120)
+        .wgpu()
+        .build_eframe(|cc| {
+            theme::apply(&cc.egui_ctx);
+            App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), cache)
+        })
+}
+
+/// Opens a folder with one file, and replaces the photo in it.
+fn gpu_app(photo: &Photo) -> Harness<'static, App> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = Folder::new(&format!("gpu{id}"));
+    let file = folder.0.join("test.arw");
+    fs::write(&file, fake_raw([90, 90, 90], 1)).unwrap();
+
+    let mut renderer = None;
+    let mut h = Harness::builder()
+        .with_size(SIZE)
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(120)
+        .wgpu()
+        .build_eframe(|cc| {
+            theme::apply(&cc.egui_ctx);
+            renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
+            App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), None)
+        });
+    let photo = renderer.unwrap().upload(photo).unwrap();
+    let ctx = h.ctx.clone();
+    let loader = h.state_mut().loader.as_mut().unwrap();
+    loader.insert(file, Ok(photo));
+    h.state_mut().open(&ctx, folder.0.clone());
+    wait_until(&mut h, |app| app.library.loaded_count() == 1);
+    h.run();
+    h
+}
+
+/// The main view, below the toolbar.
+fn canvas(h: &Harness<'_, App>) -> Rect {
+    let top = h.get_by_label("Compare").rect().bottom() + 9.0;
+    let right = track(h, "Exposure").right() + 14.0 + 12.0 + 1.0 - 330.0;
+    Rect::from_min_max(pos2(312.0, top), pos2(right - 2.0, SIZE.y))
+}
+
+/// Colour at a position given as a fraction of the main view.
+fn pixel(h: &mut Harness<'_, App>, x: f32, y: f32) -> [u8; 3] {
+    let image = h.render().unwrap();
+    let at = canvas(h).lerp_inside(vec2(x, y));
+    let at = image.get_pixel(at.x as u32, at.y as u32).0;
+    [at[0], at[1], at[2]]
+}
+
+/// Needs a GPU, like the tests below: `cargo test -- --ignored`
+#[test]
+#[ignore]
+fn neutral_photo_is_shown_unchanged_and_upright() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let [r, g, b] = pixel(&mut h, 0.6, 0.6);
+    // 18 % linear grey is 118 in sRGB.
+    assert!(
+        [r, g, b].iter().all(|c| c.abs_diff(118) <= 1),
+        "{r} {g} {b}"
+    );
+    assert!(pixel(&mut h, 0.4, 0.4)[0] > 150);
+    assert!(pixel(&mut h, 0.6, 0.4)[1] > 150);
+    assert!(pixel(&mut h, 0.4, 0.6)[2] > 150);
+}
+
+#[test]
+#[ignore]
+fn portrait_photos_are_rotated() {
+    // Turned counter-clockwise: the green top right corner becomes top left.
+    let mut h = gpu_app(&test_photo(Orientation::Rotate270));
+    assert!(pixel(&mut h, 0.4, 0.4)[1] > 150);
+    assert!(pixel(&mut h, 0.4, 0.6)[0] > 150);
+    // Turned clockwise: the blue bottom left corner becomes top left.
+    let mut h = gpu_app(&test_photo(Orientation::Rotate90));
+    assert!(pixel(&mut h, 0.4, 0.4)[2] > 150);
+    assert!(pixel(&mut h, 0.6, 0.4)[0] > 150);
+}
+
+/// Grey ramp from black to white; returns the shown brightness along it.
+fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
+    let photo = Photo {
+        width: 1024,
+        height: 64,
+        pixels: (0..1024 * 64)
+            .map(|i| [((i % 1024) as f32 / 1023.0).powf(2.2); 3])
+            .collect(),
+        orientation: Orientation::Normal,
+    };
+    let mut h = gpu_app(&photo);
+    edit(h.state_mut());
+    h.run();
+    let image = h.render().unwrap();
+    let canvas = canvas(&h).shrink(20.0);
+    let y = canvas.center().y as u32;
+    (canvas.left() as u32..canvas.right() as u32)
+        .map(|x| image.get_pixel(x, y).0[0])
+        .collect()
+}
+
+#[test]
+#[ignore]
+fn sliders_affect_the_right_tones() {
+    let base = ramp(|_| {});
+    let (dark, middle, bright) = (100, 300, 500);
+
+    let exposed = ramp(|a| a.values[0] = 1.0);
+    assert!(exposed[dark] > base[dark] && exposed[middle] > base[middle]);
+
+    let contrast = ramp(|a| a.values[2] = 60.0);
+    assert!(contrast[dark] < base[dark] && contrast[bright] > base[bright]);
+
+    let brightness = ramp(|a| a.values[1] = 60.0);
+    assert!(brightness[middle] > base[middle] + 20);
+    assert!(brightness.last().unwrap().abs_diff(*base.last().unwrap()) <= 2);
+
+    let highlights = ramp(|a| a.values[3] = -80.0);
+    assert_eq!(highlights[dark], base[dark]);
+    assert!(highlights[bright] < base[bright]);
+
+    let shadows = ramp(|a| a.values[4] = 80.0);
+    assert!(shadows[dark] > base[dark]);
+    assert_eq!(shadows[bright], base[bright]);
+}
+
+#[test]
+#[ignore]
+fn extreme_settings_never_invert_tones() {
+    for (contrast, highlights, shadows) in [
+        (0.0, -100.0, 100.0),
+        (0.0, 100.0, -100.0),
+        (-100.0, -100.0, 100.0),
+        (100.0, 100.0, -100.0),
+    ] {
+        let tones = ramp(|a| {
+            a.values[2] = contrast;
+            a.values[3] = highlights;
+            a.values[4] = shadows;
+        });
+        assert!(
+            tones.is_sorted(),
+            "{contrast} {highlights} {shadows}: {tones:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn color_tools_change_colors_but_not_brightness_of_grey() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    // Red has no green or blue; removing the saturation adds them.
+    h.state_mut().values[8] = -100.0;
+    h.run();
+    let [r, g, b] = pixel(&mut h, 0.4, 0.4);
+    assert!(r.abs_diff(g) <= 1 && r.abs_diff(b) <= 1, "{r} {g} {b}");
+    let [r, g, b] = pixel(&mut h, 0.6, 0.6);
+    assert!([r, g, b].iter().all(|c| c.abs_diff(118) <= 1));
+
+    h.state_mut().values = Values::default();
+    h.state_mut().values[5] = 50.0;
+    h.run();
+    let [r, _, b] = pixel(&mut h, 0.6, 0.6);
+    assert!(r > 118 && b < 118, "warmer: {r} {b}");
+}
+
+#[test]
+#[ignore]
+fn compare_shows_the_original() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    h.state_mut().values[0] = 1.0;
+    h.run();
+    assert!(pixel(&mut h, 0.6, 0.6)[0] > 150);
+    // Works by key even though the slider has the focus.
+    let center = center(&h, "Contrast");
+    click(&mut h, center);
+    h.key_press(Key::B);
+    h.run();
+    assert!(pixel(&mut h, 0.6, 0.6)[0].abs_diff(118) <= 1);
+    h.get_by_label("Compare").click();
+    h.run();
+    assert!(pixel(&mut h, 0.6, 0.6)[0] > 150);
+    h.get_by_label("Reset all").click();
+    h.run();
+    assert_eq!(h.state().values, Values::default());
+}
+
+#[test]
+#[ignore]
+fn wheel_zooms_and_dragging_pans() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let area = canvas(&h);
+    // Zoom into the red corner: it then covers the middle too.
+    let corner = area.lerp_inside(vec2(0.25, 0.35));
+    h.hover_at(corner);
+    h.step();
+    for _ in 0..10 {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, 1.0),
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run();
+    assert!(!h.state().view.is_fit());
+    let [r, g, _] = pixel(&mut h, 0.6, 0.6);
+    assert!(r > 150 && g < 50);
+    // Drag to the left until the green corner is there.
+    for _ in 0..8 {
+        let (from, to) = (
+            area.lerp_inside(vec2(0.9, 0.5)),
+            area.lerp_inside(vec2(0.1, 0.5)),
+        );
+        drag(&mut h, from, to, Modifiers::NONE);
+    }
+    let [r, g, _] = pixel(&mut h, 0.6, 0.6);
+    assert!(g > 150 && r < 50, "{r} {g}");
+    h.get_by_label("Fit").click();
+    h.run();
+    assert!(h.state().view.is_fit());
+}
+
+/// `RAW_FILE=photo.arw cargo test real_raw -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn real_raw_file_loads() {
+    let Some(path) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let start = Instant::now();
+    let photo = raw::load(path.as_ref()).unwrap();
+    println!(
+        "{}x{} {:?}, loaded in {:?}",
+        photo.width,
+        photo.height,
+        photo.orientation,
+        start.elapsed()
+    );
+    let start = Instant::now();
+    let image = crate::preview::thumbnail(path.as_ref()).unwrap();
+    println!(
+        "thumbnail {:?} in {:?}",
+        image.dimensions(),
+        start.elapsed()
+    );
+}
+
+/// `RAW_FOLDER=photos cargo test --release folder_speed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn folder_speed() {
+    let Some(folder) = std::env::var_os("RAW_FOLDER") else {
+        println!("RAW_FOLDER not set, skipped");
+        return;
+    };
+    let cache = Folder::new("speed-cache");
+    for run in ["empty cache", "filled cache"] {
+        let mut h = gpu_harness(Some(cache.0.clone()));
+        // Measure the thumbnails only, not the main photo.
+        h.state_mut().loader = None;
+        h.run();
+        let ctx = h.ctx.clone();
+        let start = Instant::now();
+        h.state_mut().open(&ctx, folder.clone().into());
+        wait_until(&mut h, |app| !app.library.is_scanning());
+        println!("{run}: {} photos", h.state().library.photo_count());
+        println!("  listed after {:?}", start.elapsed());
+        wait_until(&mut h, |app| app.library.loaded_count() >= 30);
+        println!("  30 thumbnails after {:?}", start.elapsed());
+
+        // Scroll quickly while thumbnails are being made.
+        h.hover_at(pos2(150.0, 400.0));
+        let mut frames = Vec::new();
+        for _ in 0..300 {
+            h.event(Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, -120.0),
+                modifiers: Modifiers::NONE,
+            });
+            let frame = Instant::now();
+            h.step();
+            frames.push(frame.elapsed());
+            std::thread::sleep(Duration::from_millis(8).saturating_sub(frame.elapsed()));
+        }
+        frames.sort();
+        println!(
+            "  scrolling: frame median {:?}, 99% {:?}, max {:?}",
+            frames[150], frames[297], frames[299]
+        );
+        println!("  on the GPU: {}", h.state().library.loaded_count());
+        let total = h.state().library.photo_count();
+        let count = || fs::read_dir(&cache.0).unwrap().count();
+        while count() < total && start.elapsed() < Duration::from_secs(50) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        println!(
+            "  {} of {total} cached after {:?}",
+            count(),
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn broken_and_missing_files_give_an_error() {
+    assert!(raw::load("Cargo.toml".as_ref()).is_err());
+    assert!(raw::load("does-not-exist.arw".as_ref()).is_err());
+}
+
+/// Writes target/app.png, with generated photos.
+#[test]
+#[ignore]
+fn screenshot() {
+    let folder = Folder::new("Holiday");
+    for i in 0..60_u32 {
+        let color = [
+            (i * 47 % 200) as u8,
+            (i * 91 % 200) as u8,
+            (i * 29 % 200) as u8,
+        ];
+        let orientation = if i % 5 == 1 { 8 } else { 1 };
+        let file = folder.0.join(format!("DSC{i:05}.ARW"));
+        fs::write(file, fake_raw(color, orientation)).unwrap();
+    }
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let path = h.state().current.clone().unwrap();
+    let loader = h.state_mut().loader.as_mut().unwrap();
+    let photo = loader.get(&path).unwrap().clone();
+    loader.insert(folder.0.join("DSC00000.ARW"), photo);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.clone());
+    wait_until(&mut h, |app| app.library.loaded_count() >= 24);
+    h.state_mut().values = [0.4, 0.0, 25.0, -60.0, 30.0, 0.0, 0.0, 20.0, 0.0];
+    h.run_steps(30);
+    h.render().unwrap().save("target/app.png").unwrap();
+}

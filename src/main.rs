@@ -1,0 +1,469 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod gpu;
+mod library;
+mod loader;
+mod preview;
+mod raw;
+mod sidecar;
+mod slider;
+#[cfg(test)]
+mod tests;
+mod theme;
+mod thumbnails;
+mod tools;
+mod viewer;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
+
+use eframe::egui::{
+    self, Align, Align2, Button, CentralPanel, Color32, FontId, Frame, Key, KeyboardShortcut,
+    Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner, TextEdit, TopBottomPanel,
+    Ui, ViewportCommand, pos2, vec2,
+};
+use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use gpu::{GpuPhoto, Renderer};
+use library::Library;
+use loader::Loader;
+use sidecar::Saver;
+use tools::{TOOLS, ToolsPanel, Values};
+use viewer::View;
+
+const TITLE: &str = "Raw Power";
+const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
+const ACTUAL_SIZE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
+const ZOOM_IN: [KeyboardShortcut; 2] = [
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus),
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals),
+];
+const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
+const COMPARE: Key = Key::B;
+/// Edits are saved when nothing has changed for this many seconds.
+const SAVE_DELAY: f64 = 0.5;
+
+struct App {
+    library: Library,
+    /// `None` without a GPU, which only happens in tests.
+    loader: Option<Loader>,
+    tools: ToolsPanel,
+    view: View,
+    /// Shows the photo without edits.
+    compare: bool,
+    /// The photo in the main view.
+    current: Option<PathBuf>,
+    /// Edits of the current photo.
+    values: Values,
+    /// Edits of all photos shown so far, as last passed to `saver`.
+    edits: HashMap<PathBuf, Values>,
+    saver: Saver,
+    /// The values on the previous frame, and when they last changed.
+    last_values: Values,
+    last_change: f64,
+    /// Why edits could not be loaded or saved.
+    warning: Option<String>,
+    /// Set while the folder dialog is open.
+    dialog: Option<mpsc::Receiver<Option<PathBuf>>>,
+}
+
+impl App {
+    fn new(
+        ctx: &egui::Context,
+        render_state: Option<&RenderState>,
+        cache: Option<PathBuf>,
+    ) -> Self {
+        // Ctrl with +, - and 0 zooms the photo instead of the user interface.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        Self {
+            library: Library::new(ctx, cache),
+            loader: render_state.map(|state| Loader::new(ctx, Renderer::new(state))),
+            tools: ToolsPanel::default(),
+            view: View::default(),
+            compare: false,
+            current: None,
+            values: Values::default(),
+            edits: HashMap::new(),
+            saver: Saver::new(ctx),
+            last_values: Values::default(),
+            last_change: 0.0,
+            warning: None,
+            dialog: None,
+        }
+    }
+
+    /// Opens a folder, or the folder of a photo.
+    fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        match path.parent() {
+            Some(folder) if path.is_file() => {
+                self.library.open(ctx, folder.to_owned(), Some(path));
+            }
+            _ => self.library.open(ctx, path, None),
+        }
+    }
+
+    fn open_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Open folder")
+            .set_parent(frame);
+        if let Some(folder) = self.library.folder() {
+            dialog = dialog.set_directory(folder);
+        }
+        let dialog = dialog.pick_folder();
+        let (sender, receiver) = mpsc::channel();
+        self.dialog = Some(receiver);
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let folder = pollster::block_on(dialog).map(|folder| folder.path().to_owned());
+            // Fails only when the app is closing.
+            let _ = sender.send(folder);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Returns true if the user wants to open a folder.
+    fn show(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(result) = self.dialog.as_ref().map(mpsc::Receiver::try_recv) {
+            match result {
+                Ok(folder) => {
+                    self.dialog = None;
+                    if let Some(folder) = folder {
+                        self.open(ctx, folder);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => self.dialog = None,
+            }
+        }
+
+        let mut open = self.shortcuts(ctx);
+        let can_open = self.dialog.is_none();
+        let panel = Frame::new()
+            .fill(theme::BACKGROUND)
+            .inner_margin(Margin::same(12));
+        // Always leaves some room for the photo.
+        let max_width = ctx.content_rect().width() * 0.4;
+
+        SidePanel::left("library")
+            .resizable(true)
+            .default_width(310.0)
+            .width_range(170.0..=max_width.max(170.0))
+            .frame(panel)
+            .show(ctx, |ui| {
+                open |= self.library.ui(ui, can_open, &ctx.format_shortcut(&OPEN));
+            });
+        self.update_current(ctx);
+        SidePanel::right("tools")
+            .resizable(true)
+            .default_width(330.0)
+            .width_range(270.0..=max_width.max(270.0))
+            .frame(panel)
+            .show(ctx, |ui| self.tools.ui(ui, &mut self.values));
+        CentralPanel::default()
+            .frame(Frame::new().fill(theme::CANVAS))
+            .show(ctx, |ui| {
+                let bar = Frame::new()
+                    .fill(theme::BACKGROUND)
+                    .inner_margin(Margin::symmetric(12, 8));
+                TopBottomPanel::top("toolbar")
+                    .frame(bar)
+                    .show_inside(ui, |ui| self.toolbar(ui));
+                let area = ui.available_rect_before_wrap();
+                self.canvas(ui);
+                if let Some(warning) = &self.warning {
+                    let bottom = area.with_min_y(area.bottom() - 70.0);
+                    show_message(ui, bottom, warning, theme::ACCENT, true);
+                }
+            });
+        self.autosave(ctx);
+        open && can_open
+    }
+
+    /// Returns true if the user wants to open a folder.
+    fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
+        let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
+        if pressed(&FIT) {
+            self.view.fit();
+        }
+        if pressed(&ACTUAL_SIZE) {
+            self.view.set_zoom(1.0);
+        }
+        if ZOOM_IN.iter().any(pressed) {
+            self.view.zoom_in();
+        }
+        if pressed(&ZOOM_OUT) {
+            self.view.zoom_out();
+        }
+
+        let focused = ctx.memory(|m| m.focused());
+        let typing = focused.is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
+        if !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, COMPARE)) {
+            self.compare = !self.compare;
+        }
+        // A focused slider uses the arrow keys itself.
+        if focused.is_none() {
+            for (key, photos, rows) in [
+                (Key::ArrowLeft, -1, 0),
+                (Key::ArrowRight, 1, 0),
+                (Key::ArrowUp, 0, -1),
+                (Key::ArrowDown, 0, 1),
+            ] {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                    self.library.move_selection(photos, rows);
+                }
+            }
+        }
+        pressed(&OPEN)
+    }
+
+    /// Switches to the photo selected in the library.
+    fn update_current(&mut self, ctx: &egui::Context) {
+        let selected = self.library.selected_path();
+        if selected == self.current.as_deref() {
+            return;
+        }
+        let selected = selected.map(Path::to_owned);
+        let title = match &selected {
+            Some(path) => format!("{} – {TITLE}", file_name(path)),
+            None => TITLE.to_owned(),
+        };
+        ctx.send_viewport_cmd(ViewportCommand::Title(title));
+
+        self.save();
+        self.warning = None;
+        self.values = Values::default();
+        if let Some(path) = &selected {
+            if let Some(values) = self.edits.get(path) {
+                self.values = *values;
+            } else {
+                match sidecar::load(path) {
+                    Ok(values) => self.values = values,
+                    Err(error) => self.warning = Some(error),
+                }
+                self.edits.insert(path.clone(), self.values);
+            }
+        }
+        self.last_values = self.values;
+        self.current = selected;
+        self.view.fit();
+        self.compare = false;
+    }
+
+    /// Saves the edits of the current photo, if there are new ones.
+    fn save(&mut self) {
+        if let Some(path) = &self.current
+            && self.edits.get(path) != Some(&self.values)
+        {
+            self.edits.insert(path.clone(), self.values);
+            self.saver.save(path.clone(), self.values);
+        }
+    }
+
+    /// Saves shortly after the last change, not on every step of a drag.
+    fn autosave(&mut self, ctx: &egui::Context) {
+        while let Some((path, result)) = self.saver.result() {
+            if self.current.as_ref() == Some(&path) {
+                self.warning = result.err();
+            } else if let Err(error) = result {
+                self.warning = Some(format!("{}: {error}", file_name(&path)));
+            }
+        }
+        let now = ctx.input(|i| i.time);
+        if self.values != self.last_values {
+            self.last_values = self.values;
+            self.last_change = now;
+        }
+        let unsaved = self
+            .current
+            .as_ref()
+            .is_some_and(|path| self.edits.get(path) != Some(&self.values));
+        if unsaved {
+            let remaining = self.last_change + SAVE_DELAY - now;
+            if remaining <= 0.0 {
+                self.save();
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+            }
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
+        let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
+        let (fit, actual) = (shortcut(&FIT), shortcut(&ACTUAL_SIZE));
+        let (zoom_in, zoom_out) = (shortcut(&ZOOM_IN[0]), shortcut(&ZOOM_OUT));
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(self.current.is_some(), |ui| {
+                let button = Button::new("Fit").selected(self.view.is_fit());
+                if ui.add(button).on_hover_text(fit).clicked() {
+                    self.view.fit();
+                }
+                if ui.button("100%").on_hover_text(actual).clicked() {
+                    self.view.set_zoom(1.0);
+                }
+                if ui.button("−").on_hover_text(zoom_out).clicked() {
+                    self.view.zoom_out();
+                }
+                let zoom = format!("{:.0}%", self.view.zoom() * 100.0);
+                ui.add_sized(
+                    [42.0, 20.0],
+                    egui::Label::new(RichText::new(zoom).color(theme::TEXT_DIM)),
+                );
+                if ui.button("+").on_hover_text(zoom_in).clicked() {
+                    self.view.zoom_in();
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let edited = self.values != Values::default();
+                    if ui
+                        .add_enabled(edited, Button::new("Reset all"))
+                        .on_hover_text("Remove all edits of this photo")
+                        .clicked()
+                    {
+                        self.values = [0.0; TOOLS.len()];
+                    }
+                    let compare = Button::new("Compare").selected(self.compare);
+                    if ui
+                        .add(compare)
+                        .on_hover_text(format!("Show the original ({})", COMPARE.name()))
+                        .clicked()
+                    {
+                        self.compare = !self.compare;
+                    }
+                });
+            });
+        });
+    }
+
+    fn canvas(&mut self, ui: &mut Ui) {
+        let area = ui.available_rect_before_wrap();
+        // Leaves the edges to the splitters, which could not be grabbed otherwise.
+        let grab = ui.style().interaction.resize_grab_radius_side;
+        let inner = area.shrink2(vec2(grab, 0.0));
+        let response = ui.interact(inner, ui.id().with("canvas"), Sense::click_and_drag());
+        let Some(current) = &self.current else {
+            let message = "Open a folder to start";
+            show_message(ui, area, message, theme::TEXT_DIM, false);
+            return;
+        };
+        match self.loader.as_mut().and_then(|loader| loader.get(current)) {
+            Some(Ok(photo)) => {
+                let photo: &GpuPhoto = photo;
+                let rect = self.view.update(ui, &response, area, photo.size());
+                let (visible, uv) = viewer::visible_part(rect, area);
+                if visible.is_positive() {
+                    let original = Values::default();
+                    let values = if self.compare {
+                        &original
+                    } else {
+                        &self.values
+                    };
+                    ui.painter().add(photo.paint(visible, uv, values));
+                }
+                if self.compare {
+                    let badge = area.with_max_y(area.top() + 56.0);
+                    show_message(ui, badge, "Original", theme::TEXT, true);
+                }
+            }
+            Some(Err(error)) => {
+                let message = format!("Could not open {}\n{error}", file_name(current));
+                show_message(ui, area, &message, theme::ACCENT, false);
+            }
+            None => {
+                // The thumbnail stands in until the photo is ready.
+                if let Some(thumbnail) = self.library.selected_thumbnail() {
+                    let rect = View::default().update(ui, &response, area, thumbnail.size_vec2());
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    ui.painter()
+                        .image(thumbnail.id(), rect, uv, Color32::from_gray(200));
+                }
+                let center = area.center();
+                ui.painter().circle_filled(center, 24.0, theme::PANEL);
+                let spinner = Spinner::new().color(theme::ACCENT);
+                spinner.paint_at(ui, Rect::from_center_size(center, vec2(24.0, 24.0)));
+            }
+        }
+    }
+}
+
+fn show_message(ui: &Ui, area: Rect, message: &str, color: Color32, card: bool) {
+    let font = FontId::proportional(14.0);
+    let width = (area.width() - 80.0).max(100.0);
+    let painter = ui.painter().with_clip_rect(area);
+    let galley = painter.layout(message.to_owned(), font, color, width);
+    let rect = Align2::CENTER_CENTER.anchor_size(area.center(), galley.size());
+    if card {
+        painter.rect_filled(rect.expand2(vec2(12.0, 6.0)), 8.0, theme::PANEL);
+    }
+    painter.galley(rect.min, galley, color);
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.show(ctx) {
+            self.open_dialog(ctx, frame);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Dropping `saver` afterwards waits until everything is written.
+        self.save();
+    }
+}
+
+fn wgpu_options() -> WgpuConfiguration {
+    let default = WgpuSetupCreateNew::default();
+    let descriptor = default.device_descriptor.clone();
+    WgpuConfiguration {
+        // Queue a single frame, so the thumb closely follows the pointer.
+        desired_maximum_frame_latency: Some(1),
+        wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+            // Allow photos as large as the graphics card supports.
+            device_descriptor: Arc::new(move |adapter| {
+                let mut descriptor = descriptor(adapter);
+                descriptor.required_limits.max_texture_dimension_2d =
+                    adapter.limits().max_texture_dimension_2d;
+                descriptor
+            }),
+            ..default
+        }),
+        ..Default::default()
+    }
+}
+
+/// Usage: raw-power [folder or photo]
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([900.0, 500.0]),
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: wgpu_options(),
+        ..Default::default()
+    };
+    eframe::run_native(
+        TITLE,
+        options,
+        Box::new(|cc| {
+            theme::apply(&cc.egui_ctx);
+            let cache = dirs::cache_dir().map(|dir| dir.join("raw-power/thumbnails"));
+            let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), cache);
+            if let Some(path) = std::env::args_os().nth(1) {
+                app.open(&cc.egui_ctx, path.into());
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
