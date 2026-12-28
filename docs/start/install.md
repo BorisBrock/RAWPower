@@ -14,19 +14,22 @@ Install [Git](https://git-scm.com) and [Rust](https://rustup.rs). With rustup,
 the right version of Rust is installed automatically. Without it, you need 1.92 or
 newer.
 
+You also need [CMake](https://cmake.org) and a C++ compiler, for the library that
+writes JPEG XL files.
+
 On Linux, you also need the development files of OpenSSL. The lens database is
 optional, but without it most lenses [cannot be corrected](../guide/lens.md).
 
 === "Debian and Ubuntu"
 
     ```sh
-    sudo apt install libssl-dev liblensfun-data-v1
+    sudo apt install cmake g++ libssl-dev liblensfun-data-v1
     ```
 
 === "Fedora"
 
     ```sh
-    sudo dnf install openssl-devel lensfun
+    sudo dnf install cmake gcc-c++ openssl-devel lensfun
     ```
 
 ## 2. Build and start

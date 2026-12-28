@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 
 use crate::{
-    COPY, PASTE, file_name, jpeg,
+    COPY, EXPORT, PASTE, file_name, jpeg,
     sidecar::{self, MAX_STARS, Mark},
     theme,
     thumbnails::{Thumbnail, Thumbnails},
@@ -73,6 +73,7 @@ enum Clicked {
     Select,
     Mark(Mark),
     Edits(EditsRequest),
+    Export,
 }
 
 /// What to do with the edits of the selected photo.
@@ -80,6 +81,7 @@ enum Clicked {
 pub enum EditsRequest {
     Copy,
     Paste,
+    Reset,
 }
 
 pub struct Library {
@@ -103,6 +105,8 @@ pub struct Library {
     settings_requested: bool,
     /// Set when the user chose this in the menu of a photo.
     edits_request: Option<EditsRequest>,
+    /// Set when the user wants to export the selected photo.
+    export_requested: bool,
     /// Whether there are copied edits.
     pub can_paste: bool,
     /// Changed ratings that were not passed on for saving yet.
@@ -135,6 +139,7 @@ impl Library {
             trash_requested: false,
             settings_requested: false,
             edits_request: None,
+            export_requested: false,
             can_paste: false,
             unsaved: Vec::new(),
             cells: Vec::new(),
@@ -375,6 +380,22 @@ impl Library {
         self.edits_request.take()
     }
 
+    /// Whether the user just chose to export the selected photo.
+    pub fn take_export_request(&mut self) -> bool {
+        std::mem::take(&mut self.export_requested)
+    }
+
+    /// All photos that pass the filter.
+    pub fn shown_paths(&self) -> Vec<PathBuf> {
+        let shown = self.shown.iter();
+        shown.map(|index| self.photos[*index].clone()).collect()
+    }
+
+    /// How many photos `shown_paths` has, and whether these are all.
+    pub fn shown_count(&self) -> (usize, bool) {
+        (self.shown.len(), self.shown.len() == self.photos.len())
+    }
+
     /// All rejected photos, including hidden ones.
     pub fn rejected_paths(&self) -> Vec<PathBuf> {
         let photos = self.photos.iter().zip(&self.marks);
@@ -596,6 +617,7 @@ impl Library {
                         Clicked::Select => {}
                         Clicked::Mark(mark) => self.mark(index, mark),
                         Clicked::Edits(request) => self.edits_request = Some(request),
+                        Clicked::Export => self.export_requested = true,
                     }
                     // So that the arrow keys move through the photos.
                     ui.memory_mut(|m| {
@@ -742,6 +764,17 @@ impl Library {
                     action = Some(Clicked::Edits(request));
                 }
             }
+            if ui.button("Reset all edits").clicked() {
+                action = Some(Clicked::Edits(EditsRequest::Reset));
+            }
+            ui.separator();
+            let shortcut = ui.ctx().format_shortcut(&EXPORT);
+            if ui
+                .add(Button::new("Export…").shortcut_text(shortcut))
+                .clicked()
+            {
+                action = Some(Clicked::Export);
+            }
         });
         action
     }
@@ -754,11 +787,6 @@ impl Library {
     #[cfg(test)]
     pub fn photo_count(&self) -> usize {
         self.photos.len()
-    }
-
-    #[cfg(test)]
-    pub fn shown_count(&self) -> usize {
-        self.shown.len()
     }
 
     /// Number of thumbnails on the GPU.

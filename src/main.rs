@@ -2,6 +2,9 @@
 
 mod crop;
 mod denoise;
+mod encode;
+mod export;
+mod export_dialog;
 mod gpu;
 mod histogram;
 mod icon;
@@ -15,6 +18,7 @@ mod navigator;
 mod preview;
 mod profile;
 mod raw;
+mod resize;
 mod settings;
 mod sidecar;
 mod slider;
@@ -42,6 +46,8 @@ use eframe::egui::{
     TextEdit, TopBottomPanel, Ui, ViewportCommand, pos2, text_selection::LabelSelectionState, vec2,
 };
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use export::{Exporter, Job};
+use export_dialog::{Answer, ExportDialog, Scope};
 use gpu::{GpuPhoto, Renderer};
 use histogram::Histogram;
 use info::InfoLoader;
@@ -55,6 +61,7 @@ use viewer::View;
 
 const TITLE: &str = "Raw Power";
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
 const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 const FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
 const ACTUAL_SIZE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
@@ -84,6 +91,13 @@ const RATINGS: [Key; 6] = [
 /// Edits are saved when nothing has changed for this many seconds.
 const SAVE_DELAY: f64 = 0.5;
 
+/// What the user wants to choose a folder for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Open,
+    Export,
+}
+
 /// Something Ctrl+Z takes back.
 enum Undo {
     /// The library knows which one.
@@ -105,6 +119,10 @@ struct App {
     /// Set while asking whether to download the model for it.
     confirm_download: bool,
     settings: SettingsDialog,
+    exporter: Exporter,
+    export_dialog: ExportDialog,
+    /// Set while asking whether to stop the export by closing the app.
+    confirm_close: bool,
     info: InfoLoader,
     tools: ToolsPanel,
     view: View,
@@ -136,8 +154,8 @@ struct App {
     confirm_trash: Option<Vec<PathBuf>>,
     /// Why edits could not be loaded or saved.
     warning: Option<String>,
-    /// Set while the folder dialog is open.
-    dialog: Option<mpsc::Receiver<Option<PathBuf>>>,
+    /// Set while the folder dialog of the system is open.
+    dialog: Option<(Pick, mpsc::Receiver<Option<PathBuf>>)>,
     /// The folder opened last, maybe before the app was started.
     last_folder: Option<PathBuf>,
     /// Where `last_folder` is kept.
@@ -157,6 +175,9 @@ impl App {
             library: Library::new(ctx, cache),
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
             histogram: renderer.clone().map(Histogram::new),
+            exporter: Exporter::new(ctx, renderer.clone()),
+            export_dialog: ExportDialog::new(None),
+            confirm_close: false,
             renderer,
             denoiser: None,
             confirm_download: false,
@@ -234,16 +255,20 @@ impl App {
         self.library.open(ctx, folder, photo);
     }
 
-    fn open_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+    fn open_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame, pick: Pick) {
+        let (title, folder) = match pick {
+            Pick::Open => ("Open folder", self.start_folder()),
+            Pick::Export => ("Export to", self.export_dialog.start_folder()),
+        };
         let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title("Open folder")
+            .set_title(title)
             .set_parent(frame);
-        if let Some(folder) = self.start_folder() {
+        if let Some(folder) = folder {
             dialog = dialog.set_directory(folder);
         }
         let dialog = dialog.pick_folder();
         let (sender, receiver) = mpsc::channel();
-        self.dialog = Some(receiver);
+        self.dialog = Some((pick, receiver));
         let ctx = ctx.clone();
         thread::spawn(move || {
             let folder = pollster::block_on(dialog).map(|folder| folder.path().to_owned());
@@ -253,14 +278,17 @@ impl App {
         });
     }
 
-    /// Returns true if the user wants to open a folder.
-    fn show(&mut self, ctx: &egui::Context) -> bool {
-        if let Some(result) = self.dialog.as_ref().map(mpsc::Receiver::try_recv) {
-            match result {
+    /// Returns whether the user wants to choose a folder.
+    fn show(&mut self, ctx: &egui::Context) -> Option<Pick> {
+        if let Some((pick, receiver)) = &self.dialog {
+            let pick = *pick;
+            match receiver.try_recv() {
                 Ok(folder) => {
                     self.dialog = None;
-                    if let Some(folder) = folder {
-                        self.open(ctx, folder);
+                    match (folder, pick) {
+                        (Some(folder), Pick::Open) => self.open(ctx, folder),
+                        (Some(folder), Pick::Export) => self.export_dialog.set_folder(folder),
+                        (None, _) => {}
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -282,6 +310,7 @@ impl App {
             .width_range(170.0..=max_width.max(170.0))
             .frame(panel)
             .show(ctx, |ui| {
+                export_dialog::status(ui, &self.exporter);
                 let shortcuts = [&OPEN, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
                 let shortcuts = shortcuts.each_ref().map(String::as_str);
                 open |= self.library.ui(ui, can_open, shortcuts);
@@ -302,8 +331,14 @@ impl App {
         match self.library.take_edits_request() {
             Some(EditsRequest::Copy) => self.copy_edits(ctx),
             Some(EditsRequest::Paste) => self.paste_edits(),
+            Some(EditsRequest::Reset) => self.reset_edits(),
             None => {}
         }
+        if self.library.take_export_request() {
+            self.open_export();
+        }
+        let choose_folder = self.show_export_dialog(ctx) && can_open;
+        self.show_close_dialog(ctx);
         // While a folder is being read, the last photos are kept.
         if let Some(loader) = &mut self.loader
             && self.current.is_some()
@@ -353,7 +388,97 @@ impl App {
         }
         self.autosave(ctx);
         self.was_typing = is_typing(ctx);
-        open && can_open
+        if choose_folder {
+            return Some(Pick::Export);
+        }
+        (open && can_open).then_some(Pick::Open)
+    }
+
+    fn open_export(&mut self) {
+        if self.current.is_some() {
+            self.finish_crop(Some(Action::Done));
+            self.export_dialog.open();
+        }
+    }
+
+    /// Returns true if the user wants to choose a folder.
+    fn show_export_dialog(&mut self, ctx: &egui::Context) -> bool {
+        let Some(current) = self.current.clone() else {
+            return false;
+        };
+        let size = self.photo_size().map(|size| {
+            let crop = self.crop.unwrap_or(Crop::WHOLE);
+            crop.to_pixels(size).1
+        });
+        let answer = self
+            .export_dialog
+            .show(ctx, self.library.shown_count(), size);
+        match answer {
+            Some(Answer::ChooseFolder) => return true,
+            Some(Answer::Export(scope)) => self.export(current, scope),
+            None => {}
+        }
+        false
+    }
+
+    fn export(&mut self, current: PathBuf, scope: Scope) {
+        if let Err(error) = self.export_dialog.save() {
+            self.warning = Some(format!("Could not remember the export settings: {error}"));
+        }
+        // The export uses `edits`, or the files next to the photos.
+        self.save();
+        let photos = match scope {
+            Scope::Current => vec![current],
+            Scope::Shown => self.library.shown_paths(),
+        };
+        let with_edits = |photo: PathBuf| {
+            let edits = self.edits.get(&photo).copied();
+            (photo, edits)
+        };
+        self.exporter.add(Job {
+            photos: photos.into_iter().map(with_edits).collect(),
+            options: self.export_dialog.options.clone(),
+            denoiser: self.denoiser.as_ref().map(Denoiser::for_export),
+        });
+    }
+
+    /// Asks before closing the app would stop an export.
+    fn show_close_dialog(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.exporter.is_running()
+            && !self.confirm_close
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        if !self.confirm_close {
+            return;
+        }
+        let (mut confirmed, mut cancelled) = (false, false);
+        let modal = egui::Modal::new("close".into()).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new("Stop the export?").size(16.0));
+            ui.add_space(4.0);
+            let text = "Not all photos are exported yet. If you close the app now, the rest \
+                will be missing.";
+            ui.label(RichText::new(text).color(theme::text_dim()));
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                confirmed = ui.button("Stop and close").clicked();
+                cancelled = ui.button("Go on").clicked();
+            });
+        });
+        if confirmed {
+            self.exporter.cancel();
+            // `confirm_close` stays set, so it is not asked again.
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else if cancelled || modal.should_close() {
+            self.confirm_close = false;
+        } else if !self.exporter.is_running() {
+            // Finished while asking, so there is nothing to stop.
+            self.confirm_close = false;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
     }
 
     fn tools(&mut self, ui: &mut Ui) {
@@ -539,6 +664,12 @@ impl App {
         }
     }
 
+    fn reset_edits(&mut self) {
+        self.values = Values::default();
+        self.crop = None;
+        self.view.fit();
+    }
+
     /// Takes back the last change, and returns to its photo.
     fn undo(&mut self, ctx: &egui::Context) {
         self.record_changes();
@@ -625,12 +756,21 @@ impl App {
 
     /// Returns true if the user wants to open a folder.
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
-        if self.confirm_trash.is_some() || self.confirm_download || self.settings.is_open() {
+        if self.confirm_trash.is_some()
+            || self.confirm_download
+            || self.confirm_close
+            || self.settings.is_open()
+            || self.export_dialog.is_open()
+        {
             return false;
         }
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
         if pressed(&SETTINGS) {
             self.settings.open(ctx);
+            return false;
+        }
+        if pressed(&EXPORT) {
+            self.open_export();
             return false;
         }
         if pressed(&FIT) {
@@ -874,16 +1014,27 @@ impl App {
             let loaded = self.photo_size().is_some();
             ui.add_enabled_ui(self.current.is_some(), |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let room = ui.available_width();
-                    let edited = !cropping && self.current_edits() != Edits::default();
-                    if ui
-                        .add_enabled(edited, Button::new("Reset all"))
-                        .on_hover_text("Remove all edits of this photo")
+                    // Without it, the menu of the photo remains.
+                    let can_reset = ui.available_width() >= 290.0;
+                    let export = ui.add_enabled(!cropping, Button::new("Export…"));
+                    if export
+                        .on_hover_text(format!(
+                            "Save this photo or all of them as new files ({})",
+                            ui.ctx().format_shortcut(&EXPORT)
+                        ))
                         .clicked()
                     {
-                        self.values = Values::default();
-                        self.crop = None;
-                        self.view.fit();
+                        self.open_export();
+                    }
+                    let room = ui.available_width();
+                    let edited = !cropping && self.current_edits() != Edits::default();
+                    if can_reset
+                        && ui
+                            .add_enabled(edited, Button::new("Reset all"))
+                            .on_hover_text("Remove all edits of this photo")
+                            .clicked()
+                    {
+                        self.reset_edits();
                     }
                     // In narrow windows, the shortcuts and the menu remain.
                     if room >= 390.0 {
@@ -1086,8 +1237,8 @@ fn file_name(path: &Path) -> String {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.show(ctx) {
-            self.open_dialog(ctx, frame);
+        if let Some(pick) = self.show(ctx) {
+            self.open_dialog(ctx, frame, pick);
         }
     }
 
@@ -1148,6 +1299,8 @@ fn main() -> eframe::Result {
             }
             if let Some(folder) = dirs::config_dir() {
                 app.tools = ToolsPanel::load(folder.join("raw-power/tools.json"));
+                let options = folder.join("raw-power/export.json");
+                app.export_dialog = ExportDialog::new(Some(options));
                 app.load_last_folder(folder.join("raw-power/last-folder.txt"));
             }
             if let Some(path) = std::env::args_os().nth(1) {

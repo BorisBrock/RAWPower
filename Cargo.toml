@@ -14,7 +14,10 @@ flate2 = "1.1"
 half = "2.6"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 ort = { version = "=2.0.0-rc.15", features = ["webgpu"] } # Its API still changes.
+png = "0.18"
 pollster = "0.4"
+ravif = { version = "0.13", default-features = false, features = ["threading"] } # "asm" needs nasm.
+raw-power-jxl = { path = "jxl" }
 rawler = "=0.7.2" # Its API may change between minor versions.
 rayon = "1.10"
 rfd = "0.15"
@@ -26,6 +29,7 @@ ureq = { version = "3.3", default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.33.3", features = ["eframe", "wgpu", "snapshot"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
 
 # A matter of taste. CI treats all other warnings as errors.
 [lints.clippy]
@@ -35,10 +39,16 @@ needless_range_loop = "allow"
 [profile.release]
 lto = "thin"
 
-# Decoding photos is far too slow without optimisation, even while developing.
+# Decoding and writing photos is far too slow without optimisation, even while developing.
 [profile.dev.package.rawler]
 opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.rav1e]
+opt-level = 3
+[profile.dev.package.raw-power-jxl]
+opt-level = 3
+[profile.dev.package.png]
 opt-level = 3

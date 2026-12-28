@@ -22,6 +22,9 @@ changes the photo itself.
 6.  **Go on.** Press ++arrow-right++ for the next photo. There is no save button, as
     everything is saved automatically.
 
+7.  **Export.** Press ++ctrl+e++ to save the result as a new file, for example as a
+    JPEG that you can share.
+
 !!! tip "Went too far?"
 
     Double-click a slider to reset it, or press ++ctrl+z++ to undo the last step.
@@ -30,5 +33,6 @@ changes the photo itself.
 ## Where next?
 
 - [The window](window.md) shows where everything is.
+- [Export](../guide/export.md) explains the formats and sizes.
 - [Rate and sort](../guide/rate.md) helps after a day with 500 photos.
 - [Keyboard and mouse](../reference/shortcuts.md) lists all shortcuts.

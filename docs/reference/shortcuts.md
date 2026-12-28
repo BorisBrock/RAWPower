@@ -7,6 +7,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Action | Keys |
 |---|---|
 | Open a folder | ++ctrl+o++ |
+| Export | ++ctrl+e++ |
 | Open the settings | ++ctrl+comma++ |
 | Search the tools, or the settings while they are open | ++ctrl+f++ |
 | Undo | ++ctrl+z++ |
@@ -22,7 +23,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Reject, or take it back | ++x++ |
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |
-| Rate, reject, copy or paste | Right-click in the list |
+| Rate, reject, copy, paste, reset or export | Right-click in the list |
 
 ## View
 

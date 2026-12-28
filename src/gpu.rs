@@ -1,7 +1,7 @@
 //! Shows a photo and applies the slider settings on the GPU.
 
 use eframe::{
-    egui::{PaintCallback, PaintCallbackInfo, Rect, Vec2, vec2},
+    egui::{PaintCallback, PaintCallbackInfo, Rect, Vec2, pos2, vec2},
     egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor},
     wgpu,
 };
@@ -10,10 +10,13 @@ use image::RgbaImage;
 use rawler::imgop::matrix::pseudo_inverse;
 use rayon::prelude::*;
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-    mpsc,
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -21,6 +24,7 @@ use crate::{
     lens::{IDENTITY, KNOTS, Lens},
     profile::ToneCurve,
     raw::Photo,
+    resize::Picture,
     theme,
     tools::{SETTINGS, Values, shader_values},
 };
@@ -37,12 +41,18 @@ const PLACE: usize = 20;
 const LENS: usize = 24 + 4 * KNOTS;
 /// All of that and the settings.
 const PARAMS: usize = MAX_SETTINGS + PLACE + LENS;
-/// Size of the small copy that is read back for the histogram. A row must have
-/// a multiple of 256 bytes.
+/// Size of the small copy that is read back for the histogram. Its rows need no
+/// filling up, see `row_bytes`.
 const READBACK: [u32; 2] = [256, 192];
 const READBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Rows uploaded at once, to keep the temporary buffers small.
 const ROWS_PER_UPLOAD: usize = 512;
+/// The same for the way back.
+const ROWS_PER_DOWNLOAD: u32 = 512;
+/// Exact enough for files with 16 bits.
+const EXPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+/// A working graphics card is much faster.
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Creates GPU photos; can be used from any thread.
 #[derive(Clone)]
@@ -53,6 +63,7 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     develop: wgpu::RenderPipeline,
     develop_small: wgpu::RenderPipeline,
+    develop_exact: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
     downsample_preview: wgpu::RenderPipeline,
 }
@@ -124,6 +135,7 @@ impl Renderer {
             // format without one wherever it can.
             develop: pipeline("fs_develop", state.target_format),
             develop_small: pipeline("fs_develop", READBACK_FORMAT),
+            develop_exact: pipeline("fs_develop", EXPORT_FORMAT),
             downsample: pipeline("fs_downsample", FORMAT),
             downsample_preview: pipeline("fs_downsample", PREVIEW_FORMAT),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -253,30 +265,99 @@ impl Renderer {
         corners: [Vec2; 3],
         values: &Values,
     ) -> (Readback, mpsc::Receiver<bool>) {
-        let [width, height] = READBACK;
+        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
+        let params = photo.params(corners, whole, values);
+        self.draw(
+            photo,
+            &self.develop_small,
+            READBACK_FORMAT,
+            READBACK,
+            params,
+        )
+    }
+
+    /// Develops a photo of this size in pixels, and waits for the result.
+    /// `to_photo` finds the place in the photo for one in the result, both from 0
+    /// to 1. Not for the thread of the user interface.
+    pub fn export(
+        &self,
+        photo: &GpuPhoto,
+        [width, height]: [u32; 2],
+        to_photo: impl Fn(Vec2) -> Vec2,
+        values: &Values,
+    ) -> Result<Picture, String> {
+        let mut pixels = Vec::with_capacity(width as usize * height as usize);
+        for first in (0..height).step_by(ROWS_PER_DOWNLOAD as usize) {
+            let rows = ROWS_PER_DOWNLOAD.min(height - first);
+            let part = |y: u32| y as f32 / height as f32;
+            let (top, bottom) = (part(first), part(first + rows));
+            let corners = [vec2(0.0, top), vec2(1.0, top), vec2(0.0, bottom)].map(&to_photo);
+            let in_frame = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
+            let params = photo.params(corners, in_frame, values);
+            let (pipeline, size) = (&self.develop_exact, [width, rows]);
+            let (readback, done) = self.draw(photo, pipeline, EXPORT_FORMAT, size, params);
+            let start = Instant::now();
+            // Waiting inside of wgpu could block the user interface.
+            let done = loop {
+                self.poll();
+                match done.recv_timeout(Duration::from_millis(1)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) if start.elapsed() < TIMEOUT => {}
+                    result => break result,
+                }
+            };
+            if done != Ok(true) {
+                return Err("The graphics card could not develop the photo".to_owned());
+            }
+            let bytes = readback.0.get_mapped_range(..);
+            for row in bytes.chunks_exact(row_bytes(width, EXPORT_FORMAT) as usize) {
+                pixels.extend(row.chunks_exact(16).take(width as usize).map(|pixel| {
+                    [0, 4, 8].map(|i| {
+                        let value = [pixel[i], pixel[i + 1], pixel[i + 2], pixel[i + 3]];
+                        f32::from_ne_bytes(value)
+                    })
+                }));
+            }
+        }
+        Ok(Picture {
+            width: width as usize,
+            height: height as usize,
+            pixels,
+        })
+    }
+
+    /// Draws to a new texture, and copies that to a buffer. Its rows are filled up
+    /// to `row_bytes`.
+    fn draw(
+        &self,
+        photo: &GpuPhoto,
+        pipeline: &wgpu::RenderPipeline,
+        format: wgpu::TextureFormat,
+        [width, height]: [u32; 2],
+        params: [f32; PARAMS],
+    ) -> (Readback, mpsc::Receiver<bool>) {
         let size = wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         };
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("histogram"),
+            label: Some("result"),
             size,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: READBACK_FORMAT,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let bytes = photo.params(corners, whole, values).map(f32::to_ne_bytes);
+        let bytes = params.map(f32::to_ne_bytes);
         // Not the one of the photo, which is about to be painted as well.
-        let params = self.params_buffer("histogram settings");
+        let params = self.params_buffer("result settings");
         self.queue.write_buffer(&params, 0, bytes.as_flattened());
+        let bytes_per_row = row_bytes(width, format);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("histogram pixels"),
-            size: u64::from(width * height * 4),
+            label: Some("result pixels"),
+            size: u64::from(bytes_per_row) * u64::from(height),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -294,7 +375,7 @@ impl Renderer {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.develop_small);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
@@ -304,7 +385,7 @@ impl Renderer {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(width * 4),
+                    bytes_per_row: Some(bytes_per_row),
                     rows_per_image: None,
                 },
             },
@@ -320,7 +401,7 @@ impl Renderer {
         (Readback(buffer), receiver)
     }
 
-    /// Lets `read_back` make progress, without waiting for it.
+    /// Lets `read_back` and `export` make progress, without waiting for it.
     pub fn poll(&self) {
         // Errors only concern waiting.
         let _ = self.device.poll(wgpu::PollType::Poll);
@@ -447,6 +528,12 @@ impl Renderer {
         }
         self.queue.submit([encoder.finish()]);
     }
+}
+
+/// What a row takes up in a buffer; copying needs a multiple of 256 bytes.
+fn row_bytes(width: u32, format: wgpu::TextureFormat) -> u32 {
+    let pixel = if format == EXPORT_FORMAT { 16 } else { 4 };
+    (width * pixel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
 /// Pixels on their way back from the GPU.

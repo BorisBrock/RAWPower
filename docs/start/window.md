@@ -17,7 +17,7 @@
 2.  **Filter.** Shows only photos with [certain ratings](../guide/rate.md#filter).
     The number next to it counts the photos.
 3.  **Photos.** Right-click one to rate it, or to copy its edits.
-4.  **Toolbar.** Zoom, crop, compare, copy edits, and reset.
+4.  **Toolbar.** Zoom, crop, compare, copy edits, reset, and [export](../guide/export.md).
 5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse.
 6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
 7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are.

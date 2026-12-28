@@ -71,6 +71,22 @@ It takes very long
 :   If the graphics card cannot be used, the processor does the work. Updating the
     driver of your graphics card may help.
 
+## The export does not work
+
+"Download the model for noise reduction first"
+:   You have used noise reduction on this photo, but the network is missing on this
+    computer. Open the photo and click "Download…" in the tab "Detail".
+
+"Could not write the file"
+:   The folder may be read-only, or the disk may be full. Choose another folder.
+
+"The file with the saved edits is damaged"
+:   See [above](#my-edits-are-gone). Such photos are not exported, as their edits would
+    be missing.
+
+An app cannot open the file
+:   Many apps do not know JPEG XL and AVIF yet. Use JPEG instead.
+
 ## Keys do nothing
 
 While the cursor is in a text field, such as the search, letters and numbers go

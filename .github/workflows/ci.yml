@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths: &paths
       - src/**
+      - jxl/**
       - assets/**
       - build.rs
       - Cargo.toml

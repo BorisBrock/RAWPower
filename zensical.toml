@@ -27,6 +27,7 @@ nav = [
     { "Crop and straighten" = "guide/crop.md" },
     { "Lens correction" = "guide/lens.md" },
     { "Copy and undo edits" = "guide/copy-and-undo.md" },
+    { "Export" = "guide/export.md" },
   ] },
   { "Reference" = [
     { "Keyboard and mouse" = "reference/shortcuts.md" },

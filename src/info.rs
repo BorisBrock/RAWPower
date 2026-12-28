@@ -12,7 +12,7 @@ use std::{
 use eframe::egui::Context;
 use rawler::{
     Orientation,
-    decoders::RawDecodeParams,
+    decoders::{RawDecodeParams, RawMetadata},
     exif::{Exif, ExifGPS},
     formats::tiff::{Entry, IFD, Rational, Value},
     rawimage::RawImage,
@@ -147,25 +147,56 @@ fn add_jpeg(info: &mut Info, path: &Path) {
     let Some((exif, (width, height))) = jpeg::header(path) else {
         return;
     };
-    let directories = [ExifTag::ExifOffset.into(), ExifTag::GPSInfo.into()];
-    let root = IFD::new_root_with_correction(&mut Cursor::new(exif), 0, 0, 0, 10, &directories);
-    let root = root.ok();
-    let exif = root.as_ref().and_then(|root| Exif::new(root).ok());
-    let orientation = exif.as_ref().and_then(|exif| exif.orientation);
+    let metadata = jpeg_metadata(exif);
+    let orientation = metadata.as_ref().and_then(|m| m.exif.orientation);
     add_size(info, (width as usize, height as usize), orientation);
     info.file.push(("Bit depth", "8 bit".to_owned()));
-    if let (Some(root), Some(exif)) = (&root, &exif) {
-        let make = ascii(root.get_entry(TiffCommonTag::Make));
-        let model = ascii(root.get_entry(TiffCommonTag::Model));
-        let details = root.get_sub_ifd(ExifTag::ExifOffset);
-        let lens = details.and_then(|ifd| ascii(ifd.get_entry(ExifTag::LensModel)));
-        let lens = text(lens);
-        let (make, model) = (make.unwrap_or_default(), model.unwrap_or_default());
-        info.camera = camera(make, model, lens, exif);
-        if let Some(gps) = &exif.gps {
+    if let Some(metadata) = &metadata {
+        let lens = text(metadata.exif.lens_model.as_deref());
+        info.camera = camera(&metadata.make, &metadata.model, lens, &metadata.exif);
+        if let Some(gps) = &metadata.exif.gps {
             add_location(info, gps);
         }
     }
+}
+
+fn jpeg_metadata(exif: Vec<u8>) -> Option<RawMetadata> {
+    let directories = [ExifTag::ExifOffset.into(), ExifTag::GPSInfo.into()];
+    let root = IFD::new_root_with_correction(&mut Cursor::new(exif), 0, 0, 0, 10, &directories);
+    let root = root.ok()?;
+    let mut exif = Exif::new(&root).ok()?;
+    let details = root.get_sub_ifd(ExifTag::ExifOffset);
+    let detail = |tag| ascii(details?.get_entry(tag)).map(str::to_owned);
+    exif.lens_make = detail(ExifTag::LensMake);
+    exif.lens_model = detail(ExifTag::LensModel);
+    let name = |tag| ascii(root.get_entry(tag)).unwrap_or_default().to_owned();
+    Some(RawMetadata {
+        exif,
+        make: name(TiffCommonTag::Make),
+        model: name(TiffCommonTag::Model),
+        lens: None,
+        unique_image_id: None,
+        rating: None,
+    })
+}
+
+/// What the camera has saved, in the form for writing it to another file.
+pub fn metadata(path: &Path) -> Option<RawMetadata> {
+    // Some unusual files make rawler panic; that must not end the thread.
+    let read = || {
+        if jpeg::is_jpeg(path) {
+            return jpeg_metadata(jpeg::header(path)?.0);
+        }
+        let source = RawSource::new(path).ok()?;
+        let decoder = rawler::get_decoder(&source).ok()?;
+        let params = RawDecodeParams::default();
+        let mut metadata = decoder.raw_metadata(&source, &params).ok()?;
+        if let (None, Some(lens)) = (&metadata.exif.lens_model, &metadata.lens) {
+            metadata.exif.lens_model = Some(lens.lens_name.clone());
+        }
+        Some(metadata)
+    };
+    catch_unwind(AssertUnwindSafe(read)).ok().flatten()
 }
 
 fn ascii(entry: Option<&Entry>) -> Option<&str> {

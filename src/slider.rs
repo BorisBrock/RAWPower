@@ -53,6 +53,12 @@ impl<'a> SettingSlider<'a> {
         }
     }
 
+    /// What resetting it returns to; otherwise 0, or the closest value to that.
+    pub fn default(mut self, default: f64) -> Self {
+        self.default = default;
+        self
+    }
+
     /// Unit shown next to the label.
     pub fn unit(mut self, unit: &'a str) -> Self {
         self.unit = unit;

@@ -20,12 +20,14 @@ A GPU-accelerated RAW photo editor, written in Rust with
   changing the original.
 - ✨ **Powerful AI-based denoising:** [one button](https://borisbrock.github.io/RAWPower/guide/detail/#remove-noise)
   removes noise and keeps the details, on your own computer.
+- 📤 **Flexible export:** JPEG, JPEG XL, AVIF, TIFF and PNG, for one photo or all of
+  them, in the background.
 - 👌 **Easy to use:** an intuitive, tidy interface, with a search that also understands
   problems, such as "too dark".
 
 ![Raw Power with a folder of photos, the main view and the editing tools](docs/screenshot.png)
 
-The project is at an early stage: there is no export yet.
+The project is at an early stage: some tools do not work yet.
 
 ## Get started
 
@@ -37,7 +39,8 @@ cd RAWPower
 cargo run --release
 ```
 
-On Linux, you also need the development files of OpenSSL. The help explains
+You also need CMake and a C++ compiler, and on Linux the development files of
+OpenSSL. The help explains
 [how to install everything](https://borisbrock.github.io/RAWPower/start/install/).
 So far, the app has only been tested on Linux.
 
@@ -58,5 +61,6 @@ To work on the app or the help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 [MIT](LICENSE). The lens correction is partly based on
 [LightCraft](licenses/LightCraft-MIT.txt), which is also licensed under the MIT
 license. The rawler library is licensed under the LGPL 2.1, which has
-additional conditions if you distribute compiled versions. The neural network for
+additional conditions if you distribute compiled versions. JPEG XL files are written
+by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The neural network for
 noise reduction is not part of Raw Power; it is licensed under the GPL 3.0.

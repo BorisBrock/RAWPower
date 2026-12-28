@@ -18,6 +18,9 @@ use crate::{
     App,
     crop::Crop,
     denoise::Image,
+    encode::Format,
+    export::{Existing, Metadata, Options, Sharpening},
+    export_dialog::ExportDialog,
     gpu::Renderer,
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
     profile::DEFAULT_CURVE,
@@ -978,13 +981,13 @@ fn keys_rate_reject_advance_and_undo() {
     // Rejected photos disappear, and undo brings them back.
     press(&mut h, Key::X);
     assert_eq!(current(&h), "c.ARW");
-    assert_eq!(h.state().library.shown_count(), 3);
+    assert_eq!(h.state().library.shown_count().0, 3);
     assert!(h.query_by_label("3 of 4").is_some());
     assert!(h.query_by_label("b.ARW").is_none());
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
     assert_eq!(current(&h), "b.ARW");
-    assert_eq!(h.state().library.shown_count(), 4);
+    assert_eq!(h.state().library.shown_count().0, 4);
 
     // A key that is held down counts once.
     for pressed in [true, true, true, false] {
@@ -998,7 +1001,7 @@ fn keys_rate_reject_advance_and_undo() {
         });
         h.step();
     }
-    assert_eq!(h.state().library.shown_count(), 3);
+    assert_eq!(h.state().library.shown_count().0, 3);
 
     // The last photo has no next one.
     h.get_by_label("d.ARW").click();
@@ -1017,7 +1020,7 @@ fn keys_rate_reject_advance_and_undo() {
 
     let mut h = app(0.0);
     open_photos(&mut h, &folder);
-    assert_eq!(h.state().library.shown_count(), 2);
+    assert_eq!(h.state().library.shown_count().0, 2);
     // Asking for a rejected photo shows it.
     let ctx = h.ctx.clone();
     h.state_mut().open(&ctx, folder.0.join("b.ARW"));
@@ -1088,7 +1091,9 @@ fn edits_are_copied_to_other_photos() {
     assert_eq!(h.state().values[3], 20.0);
     assert_eq!(h.state().values[0], 0.0);
 
-    // The toolbar.
+    // The toolbar, which shortens the names in narrow windows.
+    h.set_size(vec2(1440.0, SIZE.y));
+    h.run_steps(3);
     h.get_by_label("Copy edits").click();
     h.run_steps(3);
     press(&mut h, Key::ArrowLeft);
@@ -1144,7 +1149,8 @@ fn toolbar_buttons_never_overlap() {
         let right = crop.map(|node| node.rect().left()).fold(f32::MAX, f32::min);
         assert!(left < right, "{left} and {right} at a width of {width}");
         let copy = h.query_by_label("Copy edits").is_some();
-        assert_eq!(copy, width >= 1280, "at a width of {width}");
+        assert_eq!(copy, width >= 1360, "at a width of {width}");
+        assert!(h.query_by_label("Export…").is_some());
     }
 }
 
@@ -1164,13 +1170,13 @@ fn filter_and_context_menu() {
     };
     choose(&mut h, "Filter");
     choose(&mut h, "★★★");
-    assert_eq!(h.state().library.shown_count(), 2);
+    assert_eq!(h.state().library.shown_count().0, 2);
     assert_eq!(current(&h), "c.ARW");
     choose(&mut h, "Or more stars");
-    assert_eq!(h.state().library.shown_count(), 1);
+    assert_eq!(h.state().library.shown_count().0, 1);
     assert_eq!(current(&h), "b.ARW");
     choose(&mut h, "★★");
-    assert_eq!(h.state().library.shown_count(), 0);
+    assert_eq!(h.state().library.shown_count().0, 0);
     assert_eq!(current(&h), "");
     choose(&mut h, "Unrated");
     assert_eq!(current(&h), "d.ARW");
@@ -1183,16 +1189,23 @@ fn filter_and_context_menu() {
     press(&mut h, Key::Num2);
     assert_eq!(current(&h), "a.ARW");
 
+    h.state_mut().values[0] = 1.0;
+    h.get_by_label("a.ARW").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Reset all edits").click();
+    h.run_steps(3);
+    assert_eq!(h.state().values, Values::default());
+
     h.get_by_label("c.ARW").click_secondary();
     h.run_steps(3);
     assert_eq!(current(&h), "c.ARW");
     h.get_by_label_contains("Reject").click();
     h.run_steps(3);
-    assert_eq!(h.state().library.shown_count(), 3);
+    assert_eq!(h.state().library.shown_count().0, 3);
     assert_eq!(current(&h), "d.ARW");
     choose(&mut h, "Filter");
     choose(&mut h, "Show rejected (1)");
-    assert_eq!(h.state().library.shown_count(), 4);
+    assert_eq!(h.state().library.shown_count().0, 4);
 }
 
 #[test]
@@ -2718,5 +2731,368 @@ fn lens_matches_the_camera() {
             brightness(0.6, 0.8),
             brightness(0.85, 1.0),
         );
+    }
+}
+
+#[test]
+fn export_options_are_kept_unless_cancelled() {
+    let folder = rating_folder("export");
+    let file = folder.0.join("config/export.json");
+    let start = || {
+        let mut h = app(0.0);
+        h.state_mut().export_dialog = ExportDialog::new(Some(file.clone()));
+        h
+    };
+    let mut h = start();
+    // There is nothing to export yet.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run();
+    assert!(!h.state().export_dialog.is_open());
+
+    open_photos(&mut h, &folder);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(5);
+    assert!(h.state().export_dialog.is_open());
+    // Keys must not reach the photo behind the dialog.
+    press(&mut h, Key::B);
+    assert!(!h.state().compare);
+    for name in ["Format: TIFF", "8 bit", "Long edge", "Sharpening: High"] {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().export_dialog.is_open());
+    assert_eq!(h.state().export_dialog.options, Options::default());
+    assert!(!file.exists());
+
+    h.get_by_label("Export…").click();
+    h.run_steps(5);
+    for name in [
+        "Format: TIFF",
+        "8 bit",
+        "Long edge",
+        "Sharpening: High",
+        "Existing files: Skip",
+        "Camera data: Without location",
+    ] {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().export_dialog.is_open());
+    let expected = Options {
+        format: Format::Tiff,
+        deep: false,
+        limit_size: true,
+        sharpening: Sharpening::High,
+        existing: Existing::Skip,
+        metadata: Metadata::NoLocation,
+        ..Default::default()
+    };
+    assert_eq!(h.state().export_dialog.options, expected);
+    drop(h);
+    assert_eq!(start().state().export_dialog.options, expected);
+}
+
+#[test]
+fn all_shown_photos_can_be_exported_and_problems_are_listed() {
+    let folder = rating_folder("export-all");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    let count = h.state().library.photo_count();
+    h.state_mut().library.toggle_rejected();
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(5);
+    h.get_by_label("Export 1 photo");
+    let shown = count - 1;
+    h.get_by_label(&format!("All shown by the filter ({shown})"))
+        .click();
+    h.run_steps(3);
+    h.get_by_label(&format!("Export {shown} photos")).click();
+    h.run_steps(3);
+    // The tests run without a graphics card.
+    wait_until(&mut h, |app| !app.exporter.is_running());
+    h.run_steps(3);
+    let status = h.state().exporter.status();
+    assert_eq!((status.total, status.failed.len()), (shown, shown));
+    h.get_by_label("0 photos exported");
+    assert!(h.query_all_by_label_contains("cannot be used").count() > 0);
+    assert!(!folder.0.join("Exported").exists());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("0 photos exported").is_none());
+}
+
+#[test]
+fn photos_with_damaged_edits_are_not_exported_without_them() {
+    let folder = rating_folder("export-damaged");
+    let photo = folder.0.join("a.ARW");
+    fs::write(folder.0.join("a.ARW.rawpower.json"), "{ half").unwrap();
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    assert_eq!(h.state().current.as_ref(), Some(&photo));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    wait_until(&mut h, |app| !app.exporter.is_running());
+    let status = h.state().exporter.status();
+    assert!(status.failed[0].1.contains("damaged"), "{status:?}");
+}
+
+fn wait_for_export(h: &mut Harness<'_, App>) -> crate::export::Status {
+    wait_until(h, |app| !app.exporter.is_running());
+    let status = h.state().exporter.status();
+    assert_eq!(status.failed, []);
+    status
+}
+
+/// Exports the current photo, and returns the new file.
+fn export(h: &mut Harness<'_, App>, options: Options, name: &str) -> image::DynamicImage {
+    h.state_mut().export_dialog.options = options;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let folder = wait_for_export(h).folder.unwrap();
+    image::open(folder.join(name)).unwrap()
+}
+
+#[test]
+#[ignore]
+fn exported_files_have_the_edits_the_crop_and_the_right_size() {
+    let folder = Folder::new("exported");
+    let original = image::RgbImage::from_fn(600, 400, |x, y| {
+        // Single pixels, to notice if anything is moved or blurred.
+        let v = if (x / 3 + y / 3) % 2 == 0 { 90 } else { 170 };
+        image::Rgb([v, (x / 3) as u8, (y / 2) as u8])
+    });
+    // Rotated by the camera, so it is 400 wide.
+    write_jpeg(&folder.0.join("a.jpg"), &original, adobe_rgb_exif(6));
+    write_jpeg(&folder.0.join("b.jpg"), &original, Vec::new());
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    let exact = Options {
+        format: Format::Png,
+        deep: false,
+        sharpening: Sharpening::Off,
+        ..Default::default()
+    };
+    let upright = export(&mut h, exact.clone(), "a.png");
+    assert_eq!((upright.width(), upright.height()), (400, 600));
+
+    // The second one is in sRGB. Without edits, nothing changes.
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(current(&h), "b.jpg");
+    let decoded = image::open(folder.0.join("b.jpg")).unwrap().into_rgb8();
+    let same = export(&mut h, exact.clone(), "b.png").into_rgb8();
+    let difference = |a: &image::RgbImage, b: &image::RgbImage| {
+        assert_eq!(a.dimensions(), b.dimensions());
+        let pairs = a.as_raw().iter().zip(b.as_raw());
+        pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    };
+    let changed = difference(&decoded, &same);
+    assert!(changed <= 1, "{changed}");
+
+    // A crop that is not at whole pixels must not blur the photo.
+    h.state_mut().crop = Some(Crop {
+        rect: Rect::from_min_max(pos2(0.1004, 0.2004), pos2(0.6004, 0.7004)),
+        ..Crop::WHOLE
+    });
+    let cropped = export(&mut h, exact.clone(), "b-2.png").into_rgb8();
+    let part = image::imageops::crop_imm(&decoded, 60, 80, 300, 200).to_image();
+    let changed = difference(&part, &cropped);
+    assert!(changed <= 1, "{changed}");
+
+    h.state_mut().values[0] = 1.0;
+    let small = Options {
+        limit_size: true,
+        long_edge: 150,
+        existing: Existing::Overwrite,
+        ..exact.clone()
+    };
+    let edited = export(&mut h, small, "b.png").into_rgb8();
+    assert_eq!(edited.dimensions(), (150, 100));
+    let average = |image: &image::RgbImage| {
+        let sum: u64 = image.pixels().map(|p| u64::from(p.0[0])).sum();
+        sum / u64::from(image.width() * image.height())
+    };
+    assert!(average(&edited) > average(&part) + 25);
+
+    let skip = Options {
+        existing: Existing::Skip,
+        ..exact
+    };
+    let before = fs::metadata(folder.0.join("Exported/b.png")).unwrap();
+    export(&mut h, skip, "b.png");
+    assert_eq!(h.state().exporter.status().skipped, 1);
+    let after = fs::metadata(folder.0.join("Exported/b.png")).unwrap();
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    // Neither temporary files nor changed originals.
+    assert_eq!(fs::read_dir(folder.0.join("Exported")).unwrap().count(), 3);
+    assert_eq!(
+        image::open(folder.0.join("b.jpg")).unwrap().into_rgb8(),
+        decoded
+    );
+}
+
+#[test]
+#[ignore]
+fn an_export_can_be_cancelled_and_started_again() {
+    let folder = Folder::new("cancel");
+    let image = image::RgbImage::from_pixel(1500, 1000, image::Rgb([90, 120, 60]));
+    for i in 0..40 {
+        write_jpeg(&folder.0.join(format!("{i:02}.jpg")), &image, Vec::new());
+    }
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    let start_all = |h: &mut Harness<'_, App>| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+        h.run_steps(3);
+        h.get_by_label("All photos (40)").click();
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+    };
+    start_all(&mut h);
+    wait_until(&mut h, |app| app.exporter.status().exported >= 1);
+    h.get_by_label("Cancel export").click();
+    h.run_steps(2);
+    let status = wait_for_export(&mut h);
+    assert!(status.is_cancelled && status.exported < 40, "{status:?}");
+    let files = || fs::read_dir(folder.0.join("Exported")).unwrap().count();
+    assert_eq!(files(), status.exported);
+
+    // Closing the app waits for the current photo only.
+    start_all(&mut h);
+    wait_until(&mut h, |app| app.exporter.status().exported >= 1);
+    drop(h);
+    let names = fs::read_dir(folder.0.join("Exported")).unwrap().flatten();
+    for file in names {
+        image::open(file.path()).unwrap();
+    }
+    assert!(files() < 80);
+}
+
+/// Exports a real photo in all formats, and tells the time. With the network, it
+/// also removes the noise.
+/// `RAW_FILE=photo.arw MODEL=okeinla.onnx cargo test --release
+/// exporting_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn exporting_a_real_photo() {
+    let Some(raw) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let folder = Folder::new("export-real");
+    fs::copy(raw, folder.0.join("a.ARW")).unwrap();
+    let mut h = gpu_harness(None);
+    let model = std::env::var_os("MODEL");
+    if let Some(model) = &model {
+        let ctx = h.ctx.clone();
+        let cache = folder.0.join("cache");
+        h.state_mut()
+            .enable_denoise(&ctx, model.into(), Some(cache));
+    }
+    open_photos(&mut h, &folder);
+    let run = |h: &mut Harness<'_, App>, format: Format, limit_size: bool| {
+        h.state_mut().export_dialog.options = Options {
+            format,
+            limit_size,
+            deep: false,
+            ..Default::default()
+        };
+        h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+        h.run_steps(3);
+        let start = Instant::now();
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        wait_for_export(h);
+        let name = format.name();
+        println!("{name}, smaller: {limit_size}: {:.2?}", start.elapsed());
+    };
+    for format in Format::ALL {
+        run(&mut h, format, false);
+        run(&mut h, format, true);
+    }
+    if model.is_some() {
+        h.state_mut().values[DENOISE] = 100.0;
+        run(&mut h, Format::Png, true);
+        let open = |name: &str| {
+            let image = image::open(folder.0.join("Exported").join(name)).unwrap();
+            image.into_rgb8()
+        };
+        let (noisy, clean) = (open("a-2.png"), open("a-3.png"));
+        // How much neighbours differ.
+        let roughness = |image: &image::RgbImage| {
+            let rows = image.as_raw().chunks_exact(3 * image.width() as usize);
+            rows.flat_map(|row| row.iter().zip(&row[3..]))
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum::<u64>()
+        };
+        let (noisy, clean) = (roughness(&noisy), roughness(&clean));
+        println!("roughness: {noisy}, denoised {clean}");
+        assert!(clean < noisy);
+    }
+}
+
+/// Writes pictures of the export to target.
+#[test]
+#[ignore]
+fn export_screenshot() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let save = |h: &mut Harness<'_, App>, name: &str| {
+        h.run_steps(10);
+        let image = h.render().unwrap();
+        image.save(format!("target/export-{name}.png")).unwrap();
+    };
+    save(&mut h, "toolbar");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    save(&mut h, "dialog");
+    for name in ["Format: TIFF", "Long edge"] {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    }
+    save(&mut h, "tiff");
+    h.set_size(vec2(900.0, 500.0));
+    save(&mut h, "small-window");
+    h.set_size(SIZE);
+    h.run_steps(3);
+    // The file is not a real photo, so this shows an error.
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    wait_until(&mut h, |app| !app.exporter.is_running());
+    save(&mut h, "failed");
+}
+
+/// Exports a drawn landscape to target/export-sample.jpg and .png.
+#[test]
+#[ignore]
+fn export_sample() {
+    let folder = Folder::new("export-sample");
+    let pixels = landscape(2400, 1600, 3.0);
+    let image = image::RgbImage::from_fn(2400, 1600, |x, y| {
+        let pixel = pixels[(y * 2400 + x) as usize];
+        image::Rgb(pixel.map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8))
+    });
+    write_jpeg(&folder.0.join("a.jpg"), &image, Vec::new());
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    for format in [Format::Jpeg, Format::Png] {
+        let options = Options {
+            format,
+            limit_size: true,
+            long_edge: 900,
+            sharpening: Sharpening::Standard,
+            ..Default::default()
+        };
+        let name = format!("a.{}", format.extension());
+        export(&mut h, options, &name);
+        let target = format!("target/export-sample.{}", format.extension());
+        fs::copy(folder.0.join("Exported").join(name), target).unwrap();
     }
 }

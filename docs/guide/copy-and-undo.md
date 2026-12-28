@@ -29,6 +29,6 @@ Press it again to go back further.
 |---|---|
 | One slider | Double-click it |
 | One tool | Click the round arrow next to its name |
-| The whole photo | Click "Reset all" above the photo |
+| The whole photo | Click "Reset all" above the photo, or right-click it in the list |
 
 "Reset all" also removes the crop, but keeps the rating.

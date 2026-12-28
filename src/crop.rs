@@ -52,6 +52,27 @@ impl Crop {
         self.rect.size() * photo
     }
 
+    /// The size in whole pixels, and the crop that covers exactly these. Without
+    /// a rotation, they are pixels of the photo, which so stay sharp.
+    pub fn to_pixels(self, photo: Vec2) -> (Self, [u32; 2]) {
+        let size = self.size(photo);
+        let rect = if self.angle == 0.0 {
+            let size = size.round().max(Vec2::splat(1.0)).min(photo);
+            let min = (self.rect.min.to_vec2() * photo).round();
+            Rect::from_min_size(min.clamp(Vec2::ZERO, photo - size).to_pos2(), size)
+        } else {
+            // Rounded down, as the frame may touch the edges of the photo.
+            let size = (size + Vec2::splat(0.01)).floor().max(Vec2::splat(1.0));
+            Rect::from_center_size((self.rect.center().to_vec2() * photo).to_pos2(), size)
+        };
+        let position = |p: Pos2| (p.to_vec2() / photo).to_pos2();
+        let crop = Self {
+            rect: Rect::from_min_max(position(rect.min), position(rect.max)),
+            ..self
+        };
+        (crop, [rect.width() as u32, rect.height() as u32])
+    }
+
     /// Finds the place in the photo for a place in the crop, both from 0 to 1.
     pub fn to_photo(self, position: Vec2, photo: Vec2) -> Vec2 {
         let in_crop = self.rect.min.to_vec2() + position * self.rect.size();

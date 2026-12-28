@@ -93,7 +93,16 @@ struct State {
     progress: f32,
     slow: bool,
     failed: Option<(PathBuf, String)>,
+    /// A photo for the export, which comes after the one on the screen.
+    export: Option<Export>,
     closed: bool,
+}
+
+struct Export {
+    photo: PathBuf,
+    /// Gets values from 0 to 1, and returns false to stop.
+    progress: Box<dyn Fn(f32) -> bool + Send>,
+    result: mpsc::Sender<Result<Image, String>>,
 }
 
 struct Shared {
@@ -153,6 +162,7 @@ impl Denoiser {
                 progress: 0.0,
                 slow: false,
                 failed: None,
+                export: None,
                 closed: false,
             }),
             wake: Condvar::new(),
@@ -209,6 +219,10 @@ impl Denoiser {
                 slow: state.slow,
             },
         }
+    }
+
+    pub fn for_export(&self) -> ExportDenoiser {
+        ExportDenoiser(self.shared.clone())
     }
 
     /// Tries a photo again that has failed.
@@ -271,6 +285,42 @@ impl Drop for Denoiser {
     }
 }
 
+/// Lets the export use the same thread and network.
+#[derive(Clone)]
+pub struct ExportDenoiser(Arc<Shared>);
+
+impl ExportDenoiser {
+    /// Waits for a photo without noise. `progress` gets values from 0 to 1, and
+    /// returns false to stop.
+    pub fn denoise(
+        &self,
+        photo: &Path,
+        progress: impl Fn(f32) -> bool + Send + 'static,
+    ) -> Result<Image, String> {
+        let (result, receiver) = mpsc::channel();
+        let mut state = self.0.lock();
+        if state.closed {
+            return Err(CANCELLED.to_owned());
+        }
+        if !matches!(state.model, Model::Ready) {
+            return Err("Download the model for noise reduction first, in the tab “Detail”".into());
+        }
+        state.export = Some(Export {
+            photo: photo.to_owned(),
+            progress: Box::new(progress),
+            result,
+        });
+        drop(state);
+        self.0.wake.notify_all();
+        // Fails only when the app is closing.
+        receiver
+            .recv()
+            .unwrap_or_else(|_| Err(CANCELLED.to_owned()))
+    }
+}
+
+const CANCELLED: &str = "Cancelled";
+
 /// `progress` gets values from 0 to 1, and returns false to stop.
 fn download(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result<(), String> {
     let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
@@ -329,23 +379,61 @@ fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer) {
     // Kept for all photos: whether the graphics card works does not change.
     let mut runtime = Runtime::default();
     loop {
-        let photo = {
+        let job = {
             let mut state = shared.lock();
             loop {
                 if state.closed {
+                    // The export must not wait any longer.
+                    state.export = None;
                     return;
                 }
-                if matches!(state.model, Model::Ready)
-                    && let Some(photo) = &state.wanted
-                {
-                    break photo.clone();
+                if matches!(state.model, Model::Ready) {
+                    if let Some(photo) = &state.wanted {
+                        break Ok(photo.clone());
+                    }
+                    if let Some(export) = state.export.take() {
+                        break Err(export);
+                    }
                 }
                 state = shared.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
         };
         // Some unusual files make rawler panic; that must not end this thread.
-        let result = catch_unwind(AssertUnwindSafe(|| process(shared, &mut runtime, &photo)))
-            .unwrap_or_else(|_| Err("This photo could not be denoised".to_owned()));
+        let mut process = |photo: &Path, progress: &dyn Fn(f32, bool) -> bool| {
+            catch_unwind(AssertUnwindSafe(|| {
+                process(shared, &mut runtime, photo, progress)
+            }))
+            .unwrap_or_else(|_| Err("This photo could not be denoised".to_owned()))
+        };
+        let photo = match job {
+            Ok(photo) => photo,
+            Err(export) => {
+                let result = process(&export.photo, &|progress, _| {
+                    !shared.lock().closed && (export.progress)(progress)
+                });
+                runtime.session = None;
+                let result = result.map(|(image, file)| {
+                    if let Some(file) = file {
+                        store(&file, &image);
+                        // An export can have many photos.
+                        if let Some(cache) = &shared.cache {
+                            prune(cache, "bin", MAX_CACHE_BYTES);
+                        }
+                    }
+                    image
+                });
+                // Nobody listens any more while the app is closing.
+                let _ = export.result.send(result);
+                continue;
+            }
+        };
+        let result = process(&photo, &|progress, slow| {
+            let wanted = shared.is_wanted(&photo);
+            if wanted {
+                shared.set_progress(progress, slow);
+            }
+            wanted
+        });
         // Frees the memory of the graphics card.
         runtime.session = None;
         let (pixels, file) = match result {
@@ -387,10 +475,13 @@ pub struct Image {
 }
 
 /// Also returns the file to store the result in, unless it is from there.
+/// `progress` gets values from 0 to 1, and whether the graphics card cannot be
+/// used. It returns false to stop.
 fn process(
     shared: &Shared,
     runtime: &mut Runtime,
     photo: &Path,
+    progress: &dyn Fn(f32, bool) -> bool,
 ) -> Result<(Image, Option<PathBuf>), String> {
     let (width, height) = raw::size(photo).ok_or("This photo could not be read")?;
     let file = shared.cache.as_ref().and_then(|cache| {
@@ -404,11 +495,10 @@ fn process(
         return Ok((image, None));
     }
     let pixels = raw::denoised(photo, |mosaic| {
-        denoise(mosaic, |tile, progress| {
-            if !shared.is_wanted(photo) {
-                return Err("Cancelled".to_owned());
+        denoise(mosaic, |tile, done| {
+            if !progress(done, runtime.slow) {
+                return Err(CANCELLED.to_owned());
             }
-            shared.set_progress(progress, runtime.slow);
             runtime.run(&shared.model, tile)
         })
     })?;

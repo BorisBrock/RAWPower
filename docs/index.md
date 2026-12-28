@@ -55,6 +55,14 @@ Your originals are never changed.
 
     [Crop and straighten](guide/crop.md)
 
+-   :lucide-image-down:{ .lg .middle } __Export the result__
+
+    ---
+
+    Save one photo or all of them, as JPEG, TIFF and more.
+
+    [Export](guide/export.md)
+
 -   :lucide-hard-drive:{ .lg .middle } __Know where your edits are__
 
     ---
@@ -73,8 +81,6 @@ Your originals are never changed.
 
 </div>
 
-!!! warning "There is no export yet"
+!!! note "Raw Power is at an early stage"
 
-    Raw Power is at an early stage. You can rate and edit photos, but not save
-    the result as a new image yet. Tools marked with "Soon" do not work yet
-    either.
+    Tools marked with "Soon" do not work yet.

@@ -1,0 +1,13 @@
+[package]
+name = "raw-power-jxl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Writes JPEG XL files with libjxl"
+license = "MIT"
+publish = false
+
+[build-dependencies]
+# Only the source of libjxl. The usual wrappers are not compatible with the MIT
+# license.
+jpegxl-src = "0.13"

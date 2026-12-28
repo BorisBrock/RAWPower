@@ -42,6 +42,7 @@ DSC00412.ARW.rawpower.json
     |---|---|
     | Settings | `~/.config/raw-power/settings.json` |
     | Arrangement of the tools | `~/.config/raw-power/tools.json` |
+    | Settings for the export | `~/.config/raw-power/export.json` |
     | Last folder | `~/.config/raw-power/last-folder.txt` |
     | Network for noise reduction | `~/.local/share/raw-power/models` |
     | Thumbnails | `~/.cache/raw-power/thumbnails` |
@@ -53,6 +54,7 @@ DSC00412.ARW.rawpower.json
     |---|---|
     | Settings | `%APPDATA%\raw-power\settings.json` |
     | Arrangement of the tools | `%APPDATA%\raw-power\tools.json` |
+    | Settings for the export | `%APPDATA%\raw-power\export.json` |
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
     | Network for noise reduction | `%APPDATA%\raw-power\models` |
     | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
@@ -64,6 +66,7 @@ DSC00412.ARW.rawpower.json
     |---|---|
     | Settings | `~/Library/Application Support/raw-power/settings.json` |
     | Arrangement of the tools | `~/Library/Application Support/raw-power/tools.json` |
+    | Settings for the export | `~/Library/Application Support/raw-power/export.json` |
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
     | Network for noise reduction | `~/Library/Application Support/raw-power/models` |
     | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
