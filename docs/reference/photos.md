@@ -17,7 +17,8 @@ If your camera causes problems, please
 
 ## JPEG
 
-JPEGs can be edited with the same tools, with some limits:
+JPEGs can be edited with the same tools. Without edits, they look as the camera made
+them. There are some limits:
 
 - They have less room for strong edits, and overexposed areas cannot be recovered.
 - Noise reduction and lens correction are not available.

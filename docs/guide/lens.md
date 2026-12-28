@@ -29,6 +29,9 @@ The text next to each correction tells you its source:
 The data from the camera is used for the distortion of photos from the Sony A7 III
 and A7R IVA. For everything else, you need the lens database.
 
+If "Shading Comp." was on in a Sony camera, it has already corrected the dark corners
+in the RAW photo.
+
 ## Install the lens database
 
 It is not part of Raw Power.
