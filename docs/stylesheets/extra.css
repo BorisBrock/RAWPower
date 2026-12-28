@@ -27,6 +27,11 @@ body[data-md-color-scheme="slate"][data-md-color-primary] {
   text-align: center;
 }
 
+.md-typeset .rp-hero .rp-icon {
+  display: block;
+  margin: 0 auto 1rem;
+}
+
 .md-typeset .rp-hero h1 {
   color: inherit;
   font-size: clamp(2rem, 7vw, 3.2rem);

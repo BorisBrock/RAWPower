@@ -46,6 +46,21 @@ To open a folder or a photo directly, add its path:
 cargo run --release -- path/to/photos
 ```
 
+## Add it to the menu on Linux
+
+This adds Raw Power to the menu of your desktop. With Wayland, it is also needed
+for the icon of the window. Run it in the folder `RAWPower`:
+
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+install -Dm644 assets/icon-512.png "$data/icons/hicolor/512x512/apps/raw-power.png"
+install -Dm644 assets/raw-power.desktop "$data/applications/raw-power.desktop"
+sed -i "s|^Exec=raw-power|Exec=\"$PWD/target/release/raw-power\"|" "$data/applications/raw-power.desktop"
+```
+
+If you [move the app](#move-the-app), change the path after `Exec=` in
+`raw-power.desktop` as well.
+
 ## Move the app
 
 The finished app is in `target/release`. If you copy it somewhere else, copy the

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Raw Power
+GenericName=RAW Photo Editor
+Comment=A fast, GPU-accelerated RAW photo editor
+Exec=raw-power %f
+Icon=raw-power
+Terminal=false
+Categories=Graphics;Photography;
+StartupWMClass=raw-power
