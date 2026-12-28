@@ -32,6 +32,8 @@ The project is at an early stage: there is no export yet.
   keyboard or a right-click in the list. The crop is not copied.
 - **Navigator:** shows the whole photo and which part of it is visible. Drag the
   frame to move the main view, or click a place to go there.
+- **Lens correction:** distortion, dark corners and color fringes are corrected
+  automatically, and each can be turned off.
 - **Histogram and info:** camera, lens, exposure, file and location of a photo.
 - **Crop:** a frame with free or fixed aspect ratios, and straightening by
   slider, by turning the photo, or by drawing a line along the horizon.
@@ -84,6 +86,24 @@ supports many cameras from Sony, Canon, Nikon, Panasonic, Olympus, Pentax, Leica
 and others. Raw Power itself has only been tested with files from a Sony A7 III.
 Fujifilm cameras with an X-Trans sensor are not supported yet.
 
+## Lens correction
+
+The data comes from the photo itself or from the lens database of
+[lensfun](https://lensfun.github.io):
+
+- **Distortion:** Sony cameras save it with each photo. This is used for the A7 III
+  and A7R IVA, where the result has been compared with JPEGs of the camera. For others, it
+  comes from the database.
+- **Color fringes:** always from the database.
+- **Dark corners:** from the database, except for Sony photos taken with "Shading
+  Comp.", as the camera has already corrected the RAW data then.
+
+The database is not part of Raw Power. On Linux, install the package `lensfun`
+(or `liblensfun-data-v1` on Debian and Ubuntu). On other systems, copy the XML
+files from its [`data/db`](https://github.com/lensfun/lensfun/tree/master/data/db)
+to `raw-power/lensfun` in the folder for settings of your system. JPEGs are not
+corrected, as cameras have usually done that already.
+
 ## JPEG files
 
 JPEGs can be edited with the same tools. Unedited, they look as the camera made
@@ -106,5 +126,7 @@ cargo test -- --ignored     # the tests that need a GPU
 
 ## License
 
-[MIT](LICENSE). The rawler library is licensed under the LGPL 2.1, which has
+[MIT](LICENSE). The lens correction is partly based on
+[LightCraft](licenses/LightCraft-MIT.txt), which is also licensed under the MIT
+license. The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions.

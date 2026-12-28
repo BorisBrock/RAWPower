@@ -5,6 +5,8 @@ mod gpu;
 mod histogram;
 mod info;
 mod jpeg;
+mod lens;
+mod lensfun;
 mod library;
 mod loader;
 mod navigator;

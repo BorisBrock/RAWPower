@@ -20,6 +20,7 @@ use crate::{
     crop::Crop,
     histogram::{self, Bins},
     info::{Info, Row},
+    lens::Source,
     navigator::{self, Picture},
     slider::SettingSlider,
     theme,
@@ -75,6 +76,8 @@ pub struct Setting {
     decimals: usize,
     /// Converts the slider value to the shader value.
     scale: f64,
+    /// A checkbox instead of a slider, which is on at 0 and off at 1.
+    pub is_switch: bool,
 }
 
 impl Setting {
@@ -89,6 +92,17 @@ impl Setting {
             step: 1.0,
             decimals: 0,
             scale: 0.01,
+            is_switch: false,
+        }
+    }
+
+    /// Something that is on until the user turns it off.
+    const fn switch(key: &'static str, name: &'static str, keywords: &'static str) -> Self {
+        Self {
+            limit: 1.0,
+            scale: 1.0,
+            is_switch: true,
+            ..Self::percent(key, name, keywords)
         }
     }
 
@@ -98,6 +112,13 @@ impl Setting {
     }
 
     fn show(&self, ui: &mut Ui, value: &mut f64) {
+        if self.is_switch {
+            let mut on = *value <= 0.5;
+            if ui.checkbox(&mut on, self.name).changed() {
+                *value = if on { 0.0 } else { 1.0 };
+            }
+            return;
+        }
         // Keeps the slider's state when others are filtered out.
         ui.push_id(self.key, |ui| {
             ui.add(
@@ -122,9 +143,12 @@ const SATURATION: usize = 8;
 const WHITES: usize = 9;
 const BLACKS: usize = 10;
 const VIGNETTE: usize = 11;
+const DISTORTION_OFF: usize = 12;
+const CORNERS_OFF: usize = 13;
+const FRINGES_OFF: usize = 14;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 12] = [
+pub const SETTINGS: [Setting; 15] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -134,6 +158,7 @@ pub const SETTINGS: [Setting; 12] = [
         step: 0.1,
         decimals: 2,
         scale: 1.0,
+        is_switch: false,
     },
     Setting::percent("brightness", "Brightness", "midtones gamma too dark"),
     Setting::percent("contrast", "Contrast", "flat dull"),
@@ -150,6 +175,13 @@ pub const SETTINGS: [Setting; 12] = [
     Setting::percent("whites", "Whites", "white point bright"),
     Setting::percent("blacks", "Blacks", "black point dark"),
     Setting::percent("vignette", "Corners", ""),
+    Setting::switch("distortion_off", "Distortion", "barrel pincushion bent"),
+    Setting::switch("corners_off", "Dark corners", "vignetting vignette"),
+    Setting::switch(
+        "fringes_off",
+        "Color fringes",
+        "colour purple green edges ca",
+    ),
 ];
 
 /// One value per setting; all zero is the unedited photo.
@@ -164,6 +196,7 @@ enum Content {
     /// Indices in `SETTINGS`.
     Settings(&'static [usize]),
     WhiteBalance(&'static [usize]),
+    Lens(&'static [usize]),
     Crop,
     Camera,
     File,
@@ -204,7 +237,9 @@ impl Tool {
 
     fn settings(&self) -> &'static [usize] {
         match self.content {
-            Content::Settings(settings) | Content::WhiteBalance(settings) => settings,
+            Content::Settings(settings)
+            | Content::WhiteBalance(settings)
+            | Content::Lens(settings) => settings,
             _ => &[],
         }
     }
@@ -338,13 +373,9 @@ const TOOLS: [Tool; 16] = [
     Tool::new(
         "Lens correction",
         Tab::Shape,
-        false,
-        "optics chromatic aberration",
-        Content::Planned(&[
-            ("Distortion", true),
-            ("Dark corners", false),
-            ("Color fringes", false),
-        ]),
+        true,
+        "optics chromatic aberration profile lensfun",
+        Content::Lens(&[DISTORTION_OFF, CORNERS_OFF, FRINGES_OFF]),
     ),
     Tool::new(
         "Perspective",
@@ -655,6 +686,7 @@ impl ToolsPanel {
                     soon(ui);
                 });
             }
+            (Content::Lens(_), Shown::All) => lens_content(ui, photo),
             (Content::Crop, Shown::All) => return crop_content(ui, photo),
             (Content::Camera, Shown::All) => {
                 rows(
@@ -882,6 +914,47 @@ fn soon_at(ui: &Ui, center: Pos2) {
     let font = FontId::proportional(10.5);
     ui.painter()
         .text(center, Align2::CENTER_CENTER, "Soon", font, theme::TEXT_DIM);
+}
+
+fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {
+    let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
+    let lens = match &photo.picture {
+        Picture::Photo(photo) => photo.lens(),
+        Picture::Thumbnail(_) => Err("Loading…"),
+        Picture::Nothing => Err("No photo"),
+    };
+    let lens = match lens {
+        Ok(lens) => lens,
+        Err(reason) => {
+            ui.label(dim(reason));
+            return;
+        }
+    };
+    if let Some(name) = &lens.name {
+        ui.add(Label::new(dim(name)).truncate());
+    }
+    let distortion = lens.distortion.map(|_| lens.distortion_source);
+    let database = |found: bool| found.then_some(Source::Database);
+    for (setting, source) in [
+        (DISTORTION_OFF, distortion),
+        (CORNERS_OFF, database(lens.corners.is_some())),
+        (FRINGES_OFF, database(lens.fringes.is_some())),
+    ] {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(source.is_some(), |ui| {
+                SETTINGS[setting].show(ui, &mut photo.values[setting]);
+            });
+            let source = match source {
+                Some(Source::Camera) => "from the camera",
+                Some(Source::Database) => "from the lens database",
+                None if setting == CORNERS_OFF && lens.has_bright_corners => {
+                    "already done by the camera"
+                }
+                None => "no data",
+            };
+            ui.label(dim(source).size(11.0));
+        });
+    }
 }
 
 fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {

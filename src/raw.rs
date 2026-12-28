@@ -8,7 +8,11 @@ use std::{
 use rawler::{
     Orientation,
     decoders::RawDecodeParams,
-    imgop::develop::{Intermediate, ProcessingStep, RawDevelop},
+    imgop::{
+        develop::{Intermediate, ProcessingStep, RawDevelop},
+        matrix::{multiply, normalize},
+        xyz::{Illuminant, SRGB_TO_XYZ_D65},
+    },
     rawimage::{RawImage, RawImageData, RawPhotometricInterpretation},
     rawsource::RawSource,
 };
@@ -16,6 +20,7 @@ use rayon::prelude::*;
 
 use crate::{
     jpeg,
+    lens::{self, IDENTITY, Lens},
     profile::{DEFAULT_CURVE, ToneCurve, tone_curve},
 };
 
@@ -29,6 +34,8 @@ pub struct Photo {
     pub curve: ToneCurve,
     /// The camera has already applied the curve.
     pub has_curve: bool,
+    /// How to correct the lens, or why that is not possible.
+    pub lens: Result<Lens, &'static str>,
 }
 
 pub fn load(path: &Path) -> Result<Photo, String> {
@@ -77,6 +84,7 @@ fn decode(path: &Path) -> Result<Photo, String> {
         tone_curve(&metadata.make, &metadata.model)
     });
     let orientation = metadata
+        .as_ref()
         .and_then(|metadata| metadata.exif.orientation)
         .map_or(Orientation::Normal, Orientation::from_u16);
 
@@ -99,6 +107,13 @@ fn decode(path: &Path) -> Result<Photo, String> {
             return Err("There is no colour profile for this camera.".to_owned());
         }
     };
+    let lens = match &metadata {
+        // Others may have been corrected already.
+        Some(metadata) if matches!(raw.photometric, RawPhotometricInterpretation::Cfa(_)) => {
+            lens::find(&source, metadata, (width, height), srgb_to_camera(&raw))
+        }
+        _ => Err("There is no lens data in this photo"),
+    };
     Ok(Photo {
         width,
         height,
@@ -106,7 +121,19 @@ fn decode(path: &Path) -> Result<Photo, String> {
         orientation,
         curve,
         has_curve: false,
+        lens,
     })
+}
+
+/// The inverse of what rawler does after the white balance.
+fn srgb_to_camera(raw: &RawImage) -> [[f32; 3]; 3] {
+    match raw.color_matrix.get(&Illuminant::D65).map(Vec::as_slice) {
+        Some(&[a, b, c, d, e, f, g, h, i]) => normalize(multiply(
+            &[[a, b, c], [d, e, f], [g, h, i]],
+            &SRGB_TO_XYZ_D65,
+        )),
+        _ => IDENTITY,
+    }
 }
 
 /// Makes overexposed areas white.

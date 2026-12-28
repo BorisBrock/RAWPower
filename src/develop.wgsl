@@ -13,7 +13,16 @@ struct Params {
     background: vec4f,
     // The viewport's top left corner and size, relative to the cropped photo.
     frame: vec4f,
+    // Between linear sRGB and the colours of the sensor. The rows are stored as
+    // columns, so the colour has to come first when multiplying.
+    to_camera: mat3x3f,
+    from_camera: mat3x3f,
+    // For distances from the middle to the corner: the distortion, the places of
+    // red and blue, and the brightness. See lens.rs.
+    lens: array<vec4f, LENS_KNOTS>,
 }
+
+const LENS_KNOTS = 61u;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -27,6 +36,10 @@ const SATURATION = 8u;
 const WHITES = 9u;
 const BLACKS = 10u;
 const VIGNETTE = 11u;
+// 1 turns off a correction of the lens.
+const DISTORTION_OFF = 12u;
+const CORNERS_OFF = 13u;
+const FRINGES_OFF = 14u;
 
 @group(0) @binding(0) var photo: texture_2d<f32>;
 @group(0) @binding(1) var photo_sampler: sampler;
@@ -52,6 +65,40 @@ fn fs_downsample(in: VertexOutput) -> @location(0) vec4f {
 
 fn value(setting: u32) -> f32 {
     return params.values[setting / 4u][setting % 4u];
+}
+
+// What `params.lens` has for a distance from the middle, which is 1 in the
+// corners, except for corrections that are turned off.
+fn lens(distance: f32) -> vec4f {
+    let at = clamp(distance, 0.0, 1.0) * f32(LENS_KNOTS - 1u);
+    let i = min(u32(at), LENS_KNOTS - 2u);
+    let correction = mix(params.lens[i], params.lens[i + 1u], at - f32(i));
+    let off = vec4f(
+        value(DISTORTION_OFF),
+        value(FRINGES_OFF),
+        value(FRINGES_OFF),
+        value(CORNERS_OFF),
+    );
+    return select(correction, vec4f(1.0), off > vec4f(0.5));
+}
+
+// Colour of the photo with a corrected lens.
+fn corrected(uv: vec2f) -> vec3f {
+    let size = vec2f(textureDimensions(photo));
+    let distance = length((uv - 0.5) * size) / (0.5 * length(size));
+    let distortion = lens(distance).x;
+    let correction = lens(distance * distortion);
+    let place = (uv - 0.5) * distortion;
+    let red = textureSample(photo, photo_sampler, 0.5 + place * correction.y).rgb;
+    let green = textureSample(photo, photo_sampler, 0.5 + place).rgb;
+    let blue = textureSample(photo, photo_sampler, 0.5 + place * correction.z).rgb;
+    // The lens has shifted the colours of the sensor, not those of the screen.
+    let camera = vec3f(
+        dot(red, params.to_camera[0]),
+        dot(green, params.to_camera[1]),
+        dot(blue, params.to_camera[2]),
+    );
+    return max(camera * params.from_camera, vec3f(0.0)) * correction.w;
 }
 
 fn luminance(color: vec3f) -> f32 {
@@ -93,7 +140,7 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let coverage = clamp(min(inside.x, inside.y), 0.0, 1.0);
     var uv = select(position, position.yx, params.flips.x > 0.5);
     uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
-    var color = textureSample(photo, photo_sampler, uv).rgb;
+    var color = corrected(uv);
     if params.flips.w > 0.5 {
         color = inverse_tone_curve(color);
     }

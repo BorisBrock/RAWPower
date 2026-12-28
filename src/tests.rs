@@ -18,6 +18,7 @@ use crate::{
     App,
     crop::Crop,
     gpu::Renderer,
+    lens::{IDENTITY, KNOTS, Lens, Source, knots},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
     theme,
@@ -200,6 +201,9 @@ fn arrow_keys_nudge_track_and_field() {
 #[test]
 fn each_slider_changes_only_its_own_value() {
     for (i, setting) in SETTINGS.iter().enumerate() {
+        if setting.is_switch {
+            continue;
+        }
         let name = setting.name;
         let mut h = app(0.0);
         // High enough to reach all sliders without scrolling.
@@ -1168,6 +1172,7 @@ fn test_photo(orientation: Orientation) -> Photo {
         orientation,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        lens: Err(""),
     }
 }
 
@@ -1366,6 +1371,7 @@ fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        lens: Err(""),
     };
     let mut h = gpu_app(&photo);
     edit(h.state_mut());
@@ -2048,6 +2054,12 @@ fn screenshot() {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        lens: Ok(Lens {
+            distortion: Some([1.0; KNOTS]),
+            has_bright_corners: true,
+            fringes: Some([[1.0; 2]; KNOTS]),
+            ..test_lens()
+        }),
     });
     let path = h.state().current.clone().unwrap();
     let loader = h.state_mut().loader.as_mut().unwrap();
@@ -2092,4 +2104,277 @@ fn screenshot() {
     drag(&mut h, from, from + vec2(20.0, 0.0), Modifiers::NONE);
     h.run_steps(30);
     h.render().unwrap().save("target/crop.png").unwrap();
+}
+
+/// Shifts nothing, until parts of it are changed.
+fn test_lens() -> Lens {
+    Lens {
+        name: Some("Test 50mm".to_owned()),
+        distortion: None,
+        distortion_source: Source::Camera,
+        fringes: None,
+        corners: None,
+        has_bright_corners: false,
+        to_camera: IDENTITY,
+    }
+}
+
+#[test]
+#[ignore]
+fn lens_corrections_are_applied_and_can_be_turned_off() {
+    // White inside of a circle, with a radius of half the diagonal.
+    let (width, height) = (600, 400);
+    let radius = vec2(300.0, 200.0).length();
+    let circle = |edge: f32| -> Vec<[f32; 3]> {
+        let inside = |i: usize| {
+            let at = vec2((i % width) as f32 - 299.5, (i / width) as f32 - 199.5);
+            [f32::from(u8::from(at.length() < edge * radius)); 3]
+        };
+        (0..width * height).map(inside).collect()
+    };
+    let shown = |photo: &Photo, off: Option<usize>, x: f32| {
+        let mut h = gpu_app(photo);
+        if let Some(off) = off {
+            h.state_mut().values[off] = 1.0;
+        }
+        h.run();
+        // `x` is the distance from the middle to the right, 1 is the edge.
+        let x = 0.5 + x / 2.0 * photo_width(&h);
+        pixel(&mut h, x, 0.5)
+    };
+    // The edge is at 0.6 of 300 pixels.
+    let edge = 0.6 * 300.0 / radius;
+    let photo = |lens: Lens| Photo {
+        pixels: circle(edge),
+        lens: Ok(lens),
+        ..test_photo(Orientation::Normal)
+    };
+
+    // Shows at 0.55 what is at 0.66, and at 0.45 what is at 0.54.
+    let distortion = photo(Lens {
+        distortion: Some([1.2; KNOTS]),
+        ..test_lens()
+    });
+    assert!(shown(&distortion, None, 0.55)[1] < 5);
+    assert!(shown(&distortion, None, 0.45)[1] > 250);
+    assert!(shown(&distortion, Some(12), 0.55)[1] > 250);
+
+    // Red is farther outside than it should be, and blue not far enough.
+    let fringes = photo(Lens {
+        fringes: Some([[1.1, 0.9]; KNOTS]),
+        ..test_lens()
+    });
+    let [red, green, blue] = shown(&fringes, None, 0.57);
+    assert!(red < 5 && green > 250 && blue > 250);
+    let [red, green, blue] = shown(&fringes, None, 0.63);
+    assert!(red < 5 && green < 5 && blue > 250);
+    let off = shown(&fringes, Some(14), 0.57);
+    assert!(off.iter().all(|c| *c > 250));
+
+    let grey = Photo {
+        pixels: vec![[0.09; 3]; width * height],
+        lens: Ok(Lens {
+            corners: Some(knots(|distance| if distance > 0.5 { 2.0 } else { 1.0 })),
+            // Must not matter for grey.
+            to_camera: [[0.7, 0.2, 0.1], [0.1, 0.8, 0.1], [0.0, 0.3, 0.7]],
+            ..test_lens()
+        }),
+        ..test_photo(Orientation::Normal)
+    };
+    let bright = shown(&grey, None, 0.8);
+    assert!(bright.iter().all(|c| c.abs_diff(shown_grey()) <= 1));
+    let middle = shown(&grey, None, 0.1);
+    assert!(middle[0] < bright[0] - 20);
+    assert_eq!(shown(&grey, Some(13), 0.8), middle);
+}
+
+/// Width of the photo, as part of the main view.
+fn photo_width(h: &Harness<'_, App>) -> f32 {
+    let canvas = canvas(h).size();
+    let size = vec2(600.0, 400.0);
+    let zoom = h.state().view.zoom() / h.ctx.pixels_per_point();
+    (size.x * zoom / canvas.x).min(1.0)
+}
+
+#[test]
+#[ignore]
+fn lens_tool_tells_what_it_does() {
+    let photo = Photo {
+        lens: Ok(Lens {
+            distortion: Some([1.0; KNOTS]),
+            has_bright_corners: true,
+            ..test_lens()
+        }),
+        ..test_photo(Orientation::Normal)
+    };
+    let mut h = gpu_app(&photo);
+    h.state_mut().tools.tab = Tab::Shape;
+    h.run();
+    h.get_by_label("Test 50mm");
+    h.get_by_label("from the camera");
+    h.get_by_label("already done by the camera");
+    h.get_by_label("no data");
+    h.get_by_role_and_label(Role::CheckBox, "Distortion")
+        .click();
+    h.run();
+    assert_eq!(h.state().values[12], 1.0);
+    h.get_by_label("Reset all of Lens correction").click();
+    h.run();
+    assert_eq!(h.state().values, Values::default());
+    // Others explain why there is nothing.
+    let photo = Photo {
+        lens: Err("Unknown lens"),
+        ..photo
+    };
+    let mut h = gpu_app(&photo);
+    h.state_mut().tools.tab = Tab::Shape;
+    h.run();
+    h.get_by_label("Unknown lens");
+}
+
+/// Compares the corrected photo with the preview, which the camera has
+/// corrected itself. Prints how far details are from their place there, in
+/// thousandths of the way from the middle to a corner, and how the brightness
+/// of the corners differs in stops, first without and then with the correction:
+/// `RAW_FILE=photo.arw cargo test --release lens_matches -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn lens_matches_the_camera() {
+    let Some(path) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let photo = raw::load(path.as_ref()).unwrap();
+    let lens = photo.lens.as_ref().unwrap();
+    let preview = crate::preview::large(path.as_ref()).unwrap().image;
+    let (width, height) = (preview.width() as usize, preview.height() as usize);
+    let (transpose, flip_x, flip_y) = photo.orientation.to_flips();
+    let half = vec2(photo.width as f32, photo.height as f32) / 2.0;
+    let distance = |x: usize, y: usize| {
+        let at = vec2(x as f32 / width as f32, y as f32 / height as f32) * 2.0 - Vec2::splat(1.0);
+        let at = if transpose { at.yx() } else { at };
+        (at * half).length() / half.length()
+    };
+    let table = |table: &[f32], distance: f32| {
+        let at = distance.clamp(0.0, 1.0) * (table.len() - 1) as f32;
+        let i = (at as usize).min(table.len() - 2);
+        table[i] + (table[i + 1] - table[i]) * (at - i as f32)
+    };
+
+    // Brightness in stops, in the size of the preview.
+    let grey = |[r, g, b]: [f32; 3]| (0.2126 * r + 0.7152 * g + 0.0722 * b).max(1e-3);
+    let camera: Vec<f32> = preview
+        .pixels()
+        .map(|p| grey([0, 1, 2].map(|i| (f32::from(p.0[i]) / 255.0).powf(2.2))))
+        .collect();
+    let develop = |correct: bool| -> Vec<f32> {
+        let step = half.max_elem() * 2.0 / width.max(height) as f32;
+        let pixel = |i: usize| {
+            let (x, y) = (i % width, i / width);
+            let mut at = vec2(
+                (x as f32 + 0.5) / width as f32,
+                (y as f32 + 0.5) / height as f32,
+            );
+            if transpose {
+                at = at.yx();
+            }
+            at.x = if flip_x { 1.0 - at.x } else { at.x };
+            at.y = if flip_y { 1.0 - at.y } else { at.y };
+            let mut from_middle = (at * 2.0 - Vec2::splat(1.0)) * half;
+            let mut gain = 1.0;
+            if correct {
+                if let Some(distortion) = &lens.distortion {
+                    from_middle *= table(distortion, from_middle.length() / half.length());
+                }
+                if let Some(corners) = &lens.corners {
+                    gain = table(corners, from_middle.length() / half.length());
+                }
+            }
+            let mut sum = 0.0;
+            for i in 0..16 {
+                let offset = vec2((i % 4) as f32 - 1.5, (i / 4) as f32 - 1.5) * step / 4.0;
+                let at = half + from_middle + offset;
+                let x = (at.x.max(0.0) as usize).min(photo.width - 1);
+                let y = (at.y.max(0.0) as usize).min(photo.height - 1);
+                sum += grey(photo.pixels[y * photo.width + x]);
+            }
+            photo.curve.apply(sum / 16.0 * gain).clamp(1e-3, 1.0)
+        };
+        (0..width * height).into_par_iter().map(pixel).collect()
+    };
+
+    let half_diagonal = vec2(width as f32, height as f32).length() / 2.0;
+    for (name, developed) in [("without", develop(false)), ("with", develop(true))] {
+        const RADIUS: usize = 20;
+        const REACH: isize = 24;
+        let margin = RADIUS + REACH as usize;
+        let columns = (margin..width - margin).step_by(80);
+        let places =
+            columns.flat_map(|x| (margin..height - margin).step_by(80).map(move |y| (x, y)));
+        let places: Vec<_> = places.collect();
+        let patch = |image: &[f32], x: usize, y: usize| -> Vec<f32> {
+            let rows = y - RADIUS..=y + RADIUS;
+            let row = |y| &image[y * width + x - RADIUS..=y * width + x + RADIUS];
+            let mut values: Vec<f32> = rows.flat_map(row).map(|v| v.powf(1.0 / 2.2)).collect();
+            let mean = values.iter().sum::<f32>() / values.len() as f32;
+            values.iter_mut().for_each(|v| *v -= mean);
+            values
+        };
+        let length = |a: &[f32]| a.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let error = |&(x, y): &(usize, usize)| {
+            let wanted = patch(&camera, x, y);
+            // Nothing to see here.
+            if length(&wanted) < 0.03 * RADIUS as f32 * 2.0 {
+                return None;
+            }
+            let mut best = (0.9, Vec2::ZERO);
+            for dy in -REACH..=REACH {
+                for dx in -REACH..=REACH {
+                    let (x, y) = (x.wrapping_add_signed(dx), y.wrapping_add_signed(dy));
+                    let found = patch(&developed, x, y);
+                    let product = wanted.iter().zip(&found).map(|(a, b)| a * b).sum::<f32>();
+                    let same = product / (length(&wanted) * length(&found)).max(1e-9);
+                    if same > best.0 {
+                        best = (same, vec2(dx as f32, dy as f32));
+                    }
+                }
+            }
+            (best.0 > 0.9).then_some((distance(x, y), best.1.length()))
+        };
+        let errors: Vec<(f32, f32)> = places.par_iter().filter_map(error).collect();
+        let quantile = |from: f32, to: f32, quantile: f32| {
+            let errors = errors.iter().filter(|e| (from..to).contains(&e.0));
+            let mut errors: Vec<f32> = errors.map(|e| e.1).collect();
+            errors.sort_by(f32::total_cmp);
+            let at = (errors.len().max(1) - 1) as f32 * quantile;
+            errors
+                .get(at as usize)
+                .map_or(f32::NAN, |e| e / half_diagonal * 1000.0)
+        };
+        let brightness = |from: f32, to: f32| {
+            let differences = (0..width * height).filter_map(|i| {
+                let (a, b) = (camera[i], developed[i]);
+                let usable = (from..to).contains(&distance(i % width, i / width))
+                    && (0.03..0.7).contains(&a)
+                    && (0.01..0.8).contains(&b);
+                usable.then(|| (b / a).log2())
+            });
+            let mut differences: Vec<f32> = differences.collect();
+            differences.sort_by(f32::total_cmp);
+            differences
+                .get(differences.len() / 2)
+                .copied()
+                .unwrap_or(f32::NAN)
+        };
+        println!(
+            "{name:8} {} details: median {:.1}, 90 % {:.1}, outside median {:.1}; brightness {:+.2} {:+.2} {:+.2}",
+            errors.len(),
+            quantile(0.0, 2.0, 0.5),
+            quantile(0.0, 2.0, 0.9),
+            quantile(0.7, 2.0, 0.5),
+            brightness(0.0, 0.4),
+            brightness(0.6, 0.8),
+            brightness(0.85, 1.0),
+        );
+    }
 }

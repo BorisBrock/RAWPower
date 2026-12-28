@@ -7,14 +7,17 @@ use eframe::{
 };
 use half::f16;
 use image::RgbaImage;
+use rawler::imgop::matrix::pseudo_inverse;
 use rayon::prelude::*;
 
 use std::sync::{
+    Arc,
     atomic::{AtomicU64, Ordering},
     mpsc,
 };
 
 use crate::{
+    lens::{IDENTITY, KNOTS, Lens},
     profile::ToneCurve,
     raw::Photo,
     theme,
@@ -27,8 +30,12 @@ const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 16;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
-/// The settings, orientation, visible part, background and frame.
-const PARAMS: usize = MAX_SETTINGS + 20;
+/// Orientation, visible part, background and frame.
+const PLACE: usize = 20;
+/// Two matrices, whose rows are filled up to four values, and the table.
+const LENS: usize = 24 + 4 * KNOTS;
+/// All of that and the settings.
+const PARAMS: usize = MAX_SETTINGS + PLACE + LENS;
 /// Size of the small copy that is read back for the histogram. A row must have
 /// a multiple of 256 bytes.
 const READBACK: [u32; 2] = [256, 192];
@@ -180,7 +187,8 @@ impl Renderer {
         }
         let size = vec2(width as f32, height as f32);
         let curve = (photo.curve, photo.has_curve);
-        Ok(self.finish(&texture, photo.orientation.to_flips(), size, curve))
+        let flips = photo.orientation.to_flips();
+        Ok(self.finish(&texture, flips, size, curve, photo.lens.clone()))
     }
 
     /// Prepares an upright preview, which is shown as if it had the `size` of
@@ -189,7 +197,9 @@ impl Renderer {
         let texture = self.texture(image.width(), image.height(), PREVIEW_FORMAT);
         self.write_rows(&texture, 0, image.as_raw());
         let size = vec2(size[0] as f32, size[1] as f32);
-        self.finish(&texture, (false, false, false), size, (curve, true))
+        let flips = (false, false, false);
+        // The camera has usually corrected it.
+        self.finish(&texture, flips, size, (curve, true), Err("Loading…"))
     }
 
     /// Draws a small copy of the edited photo and sends it back from the GPU.
@@ -334,6 +344,7 @@ impl Renderer {
         flips: (bool, bool, bool),
         size: Vec2,
         (curve, has_curve): (ToneCurve, bool),
+        lens: Result<Lens, &'static str>,
     ) -> GpuPhoto {
         let params = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("settings"),
@@ -364,6 +375,8 @@ impl Renderer {
             flips: [transpose, flip_x, flip_y],
             curve,
             has_curve,
+            lens_params: Arc::new(lens_params(lens.as_ref().ok())),
+            lens: lens.map(Arc::new),
             size: if transpose { size.yx() } else { size },
         }
     }
@@ -435,13 +448,40 @@ pub struct GpuPhoto {
     curve: ToneCurve,
     /// The camera has already applied the curve.
     has_curve: bool,
+    lens: Result<Arc<Lens>, &'static str>,
+    lens_params: Arc<[f32; LENS]>,
     size: Vec2,
+}
+
+/// In the form the shader needs.
+fn lens_params(lens: Option<&Lens>) -> [f32; LENS] {
+    let to_camera = lens.map_or(IDENTITY, |lens| lens.to_camera);
+    let mut params = [0.0; LENS];
+    let (matrices, table) = params.split_at_mut(24);
+    let rows = to_camera.into_iter().chain(pseudo_inverse(to_camera));
+    for (target, row) in matrices.chunks_exact_mut(4).zip(rows) {
+        target[..3].copy_from_slice(&row);
+    }
+    for (i, target) in table.chunks_exact_mut(4).enumerate() {
+        let distortion = lens.and_then(|lens| Some(lens.distortion?[i]));
+        let [red, blue] = lens
+            .and_then(|lens| Some(lens.fringes?[i]))
+            .unwrap_or([1.0; 2]);
+        let corners = lens.and_then(|lens| Some(lens.corners?[i]));
+        target.copy_from_slice(&[distortion.unwrap_or(1.0), red, blue, corners.unwrap_or(1.0)]);
+    }
+    params
 }
 
 impl GpuPhoto {
     /// Size in pixels, after rotation.
     pub fn size(&self) -> Vec2 {
         self.size
+    }
+
+    /// How the lens is corrected, or why that is not possible.
+    pub fn lens(&self) -> Result<&Lens, &'static str> {
+        self.lens.as_deref().map_err(|reason| *reason)
     }
 
     /// Different for each loaded photo.
@@ -509,7 +549,8 @@ impl GpuPhoto {
         let background = theme::CANVAS.to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
         let (min, size) = (in_frame.min, in_frame.size());
-        rest[16..].copy_from_slice(&[min.x, min.y, size.x, size.y]);
+        rest[16..PLACE].copy_from_slice(&[min.x, min.y, size.x, size.y]);
+        rest[PLACE..].copy_from_slice(&*self.lens_params);
         params
     }
 }
