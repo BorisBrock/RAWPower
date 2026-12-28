@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     crop::{ASPECTS, Crop, MAX_ANGLE},
-    tools::{TOOLS, Values},
+    tools::{SETTINGS, Values},
 };
 
 /// Everything the user changed on a photo.
@@ -81,8 +81,8 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
     Ok(Edits {
         values: std::array::from_fn(|i| {
             edits
-                .and_then(|edits| edits.get(TOOLS[i].key())?.as_f64())
-                .map_or(0.0, |value| TOOLS[i].clamp(value))
+                .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
+                .map_or(0.0, |value| SETTINGS[i].clamp(value))
         }),
         crop: edits.and_then(|edits| parse_crop(edits.get("crop")?)),
     })
@@ -136,11 +136,11 @@ fn save(photo: &Path, new: &Edits) -> Result<(), String> {
             Some(Value::Object(edits)) => edits,
             _ => Map::new(),
         };
-        for (tool, value) in TOOLS.iter().zip(&new.values) {
+        for (setting, value) in SETTINGS.iter().zip(&new.values) {
             if *value == 0.0 {
-                edits.remove(&tool.key());
+                edits.remove(setting.key);
             } else {
-                edits.insert(tool.key(), json!(value));
+                edits.insert(setting.key.to_owned(), json!(value));
             }
         }
         match &new.crop {

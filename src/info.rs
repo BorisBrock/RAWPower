@@ -1,0 +1,297 @@
+//! Reads what the camera has saved about a photo, for the info tab.
+
+use std::{
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+};
+
+use eframe::egui::Context;
+use rawler::{
+    Orientation,
+    decoders::{RawDecodeParams, RawMetadata},
+    exif::{Exif, ExifGPS},
+    formats::tiff::Rational,
+    rawimage::RawImage,
+    rawsource::RawSource,
+};
+
+/// A name and its value.
+pub type Row = (&'static str, String);
+
+/// Unknown values are left out.
+#[derive(Default, Debug)]
+pub struct Info {
+    pub camera: Vec<Row>,
+    pub file: Vec<Row>,
+    pub location: Vec<Row>,
+    /// Latitude and longitude in degrees, in the form maps understand.
+    pub coordinates: Option<String>,
+}
+
+/// Reads on a background thread, as the files may be on a slow disk.
+pub struct InfoLoader {
+    jobs: mpsc::Sender<PathBuf>,
+    results: mpsc::Receiver<(PathBuf, Info)>,
+    path: Option<PathBuf>,
+    info: Option<Info>,
+}
+
+impl InfoLoader {
+    pub fn new(ctx: &Context) -> Self {
+        let (jobs, receiver) = mpsc::channel::<PathBuf>();
+        let (sender, results) = mpsc::channel();
+        let ctx = ctx.clone();
+        // Ends when `jobs` is dropped.
+        thread::spawn(move || {
+            while let Ok(mut path) = receiver.recv() {
+                // Skip photos the user has already left.
+                while let Ok(newer) = receiver.try_recv() {
+                    path = newer;
+                }
+                let info = read(&path);
+                if sender.send((path, info)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self {
+            jobs,
+            results,
+            path: None,
+            info: None,
+        }
+    }
+
+    pub fn request(&mut self, path: Option<&Path>) {
+        if self.path.as_deref() != path {
+            self.path = path.map(Path::to_owned);
+            self.info = None;
+            if let Some(path) = path {
+                // Fails only if the thread has crashed; then nothing is shown.
+                let _ = self.jobs.send(path.to_owned());
+            }
+        }
+        while let Ok((path, info)) = self.results.try_recv() {
+            if self.path.as_ref() == Some(&path) {
+                self.info = Some(info);
+            }
+        }
+    }
+
+    /// `None` until it is loaded.
+    pub fn get(&self) -> Option<&Info> {
+        self.info.as_ref()
+    }
+}
+
+pub fn read(path: &Path) -> Info {
+    let mut info = Info::default();
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    info.file
+        .push(("Name", name.to_string_lossy().into_owned()));
+    if let Ok(metadata) = fs::metadata(path) {
+        let size = metadata.len() as f64 / 1e6;
+        info.file.push(("Size", format!("{size:.1} MB")));
+    }
+    // Some unusual files make rawler panic; that must not end the thread.
+    let decoded = catch_unwind(AssertUnwindSafe(|| {
+        let source = RawSource::new(path).ok()?;
+        let decoder = rawler::get_decoder(&source).ok()?;
+        let params = RawDecodeParams::default();
+        let metadata = decoder.raw_metadata(&source, &params).ok();
+        // Does not decode the pixels.
+        let image = decoder.raw_image(&source, &params, true).ok();
+        Some((metadata, image))
+    }));
+    if let Ok(Some((metadata, image))) = decoded {
+        let orientation = metadata.as_ref().and_then(|m| m.exif.orientation);
+        if let Some(image) = &image {
+            add_image(&mut info, image, orientation);
+        }
+        if let Some(metadata) = &metadata {
+            info.camera = camera(metadata);
+            if let Some(gps) = &metadata.exif.gps {
+                add_location(&mut info, gps);
+            }
+        }
+    }
+    info
+}
+
+fn add_image(info: &mut Info, image: &RawImage, orientation: Option<u16>) {
+    let area = image.crop_area.or(image.active_area).map(|area| area.d);
+    let size = area.unwrap_or(image.dim());
+    let (mut width, mut height) = (size.w, size.h);
+    if orientation.is_some_and(|o| Orientation::from_u16(o).to_flips().0) {
+        (width, height) = (height, width);
+    }
+    let megapixels = (width * height) as f64 / 1e6;
+    let resolution = format!("{width} × {height} ({megapixels:.1} MP)");
+    info.file.push(("Resolution", resolution));
+    if let Some(bits) = image.whitelevel.0.iter().max().and_then(|v| bit_depth(*v)) {
+        info.file.push(("Bit depth", format!("{bits} bit")));
+    }
+}
+
+/// From the brightest value of the sensor, as files often store 12 or 14 bits
+/// in 16.
+fn bit_depth(white: u32) -> Option<u32> {
+    let bits = u32::BITS - white.leading_zeros();
+    (8..=16).contains(&bits).then_some(bits)
+}
+
+fn camera(metadata: &RawMetadata) -> Vec<Row> {
+    let exif = &metadata.exif;
+    let lens = text(exif.lens_model.as_deref())
+        .or_else(|| text(metadata.lens.as_ref().map(|lens| lens.lens_name.as_str())));
+    let positive = |value: &Option<Rational>| ratio(value.as_ref()?).filter(|v| *v > 0.0);
+    let bias = exif.exposure_bias.as_ref();
+    let bias = bias
+        .filter(|bias| bias.d != 0 && bias.n != 0)
+        .map(|bias| f64::from(bias.n) / f64::from(bias.d));
+    let date = exif
+        .date_time_original
+        .as_deref()
+        .or(exif.create_date.as_deref());
+    [
+        (
+            "Camera",
+            text(Some(&format!("{} {}", metadata.make, metadata.model))),
+        ),
+        ("Lens", lens),
+        ("Shutter", positive(&exif.exposure_time).map(shutter)),
+        (
+            "Aperture",
+            positive(&exif.fnumber).map(|v| format!("f/{}", number(v, 1))),
+        ),
+        ("ISO", iso(exif).map(|iso| iso.to_string())),
+        (
+            "Focal length",
+            positive(&exif.focal_length).map(|v| format!("{} mm", number(v, 1))),
+        ),
+        ("Compensation", bias.map(|v| format!("{v:+.1} EV"))),
+        // The date is written with colons, too.
+        ("Taken", text(date).map(|date| date.replacen(':', "-", 2))),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+    .collect()
+}
+
+fn iso(exif: &Exif) -> Option<u32> {
+    // The oldest field is too small for high values, and then holds its limit.
+    let old = exif.iso_speed_ratings.filter(|iso| *iso != u16::MAX);
+    old.map(u32::from)
+        .or(exif.recommended_exposure_index)
+        .or(exif.iso_speed)
+        .filter(|iso| *iso > 0)
+}
+
+fn add_location(info: &mut Info, gps: &ExifGPS) {
+    let degrees = |parts: &Option<[Rational; 3]>, direction: &Option<String>| {
+        let [degrees, minutes, seconds] = parts.as_ref()?.each_ref().map(ratio);
+        let value = degrees? + minutes? / 60.0 + seconds.unwrap_or(0.0) / 3600.0;
+        let direction = direction.as_deref().unwrap_or_default().trim();
+        let negative = direction.starts_with(['S', 'W', 's', 'w']);
+        Some(if negative { -value } else { value })
+    };
+    let latitude = degrees(&gps.gps_latitude, &gps.gps_latitude_ref);
+    let longitude = degrees(&gps.gps_longitude, &gps.gps_longitude_ref);
+    let (Some(latitude), Some(longitude)) = (latitude, longitude) else {
+        return;
+    };
+    // Cameras without a signal may write zeros.
+    if latitude == 0.0 && longitude == 0.0 {
+        return;
+    }
+    let show = |value: f64, positive, negative| {
+        let direction = if value < 0.0 { negative } else { positive };
+        format!("{:.5}° {direction}", value.abs())
+    };
+    info.location.push(("Latitude", show(latitude, "N", "S")));
+    info.location.push(("Longitude", show(longitude, "E", "W")));
+    if let Some(altitude) = gps.gps_altitude.as_ref().and_then(ratio) {
+        let sign = if gps.gps_altitude_ref == Some(1) {
+            "-"
+        } else {
+            ""
+        };
+        info.location
+            .push(("Altitude", format!("{sign}{altitude:.0} m")));
+    }
+    info.coordinates = Some(format!("{latitude:.5}, {longitude:.5}"));
+}
+
+fn ratio(value: &Rational) -> Option<f64> {
+    (value.d != 0).then(|| f64::from(value.n) / f64::from(value.d))
+}
+
+fn text(value: Option<&str>) -> Option<String> {
+    let value = value?.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Without zeros at the end.
+fn number(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.').to_owned(),
+        false => text,
+    }
+}
+
+fn shutter(seconds: f64) -> String {
+    if seconds < 0.3 {
+        format!("1/{:.0} s", 1.0 / seconds)
+    } else {
+        format!("{} s", number(seconds, 1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_look_like_on_a_camera() {
+        assert_eq!(shutter(0.004), "1/250 s");
+        assert_eq!(shutter(0.5), "0.5 s");
+        assert_eq!(shutter(30.0), "30 s");
+        assert_eq!(number(2.8, 1), "2.8");
+        assert_eq!(number(100.0, 0), "100");
+        assert_eq!(bit_depth(16383), Some(14));
+        assert_eq!(bit_depth(15360), Some(14));
+        assert_eq!(bit_depth(3880), Some(12));
+        assert_eq!(bit_depth(1), None);
+        assert_eq!(text(Some(" \0")), None);
+    }
+
+    #[test]
+    fn coordinates_have_a_direction() {
+        let parts = |d, m, s| Some([d, m, s].map(|n| Rational { n, d: 1 }));
+        let mut gps = ExifGPS {
+            gps_latitude: parts(33, 30, 0),
+            gps_latitude_ref: Some("S".to_owned()),
+            gps_longitude: parts(151, 0, 36),
+            gps_longitude_ref: Some("E".to_owned()),
+            ..Default::default()
+        };
+        let mut info = Info::default();
+        add_location(&mut info, &gps);
+        assert_eq!(info.location[0].1, "33.50000° S");
+        assert_eq!(info.coordinates.unwrap(), "-33.50000, 151.01000");
+
+        // No signal.
+        for missing in [parts(0, 0, 0), None] {
+            gps.gps_latitude = missing;
+            gps.gps_longitude = missing;
+            let mut info = Info::default();
+            add_location(&mut info, &gps);
+            assert!(info.location.is_empty() && info.coordinates.is_none());
+        }
+    }
+}

@@ -2,6 +2,8 @@
 
 mod crop;
 mod gpu;
+mod histogram;
+mod info;
 mod library;
 mod loader;
 mod preview;
@@ -31,10 +33,12 @@ use eframe::egui::{
 };
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use gpu::{GpuPhoto, Renderer};
+use histogram::Histogram;
+use info::InfoLoader;
 use library::Library;
 use loader::Loader;
 use sidecar::{Done, Edits, Saver};
-use tools::{ToolsPanel, Values};
+use tools::{PanelPhoto, ToolsPanel, Values};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
@@ -64,10 +68,21 @@ const RATINGS: [Key; 6] = [
 /// Edits are saved when nothing has changed for this many seconds.
 const SAVE_DELAY: f64 = 0.5;
 
+/// Something Ctrl+Z takes back.
+enum Undo {
+    /// The library knows which one.
+    Rating,
+    /// A photo and its edits before the change.
+    Edits(PathBuf, Edits),
+}
+
 struct App {
     library: Library,
     /// `None` without a GPU, which only happens in tests.
     loader: Option<Loader>,
+    /// `None` without a GPU.
+    histogram: Option<Histogram>,
+    info: InfoLoader,
     tools: ToolsPanel,
     view: View,
     /// Shows the photo without edits.
@@ -87,6 +102,10 @@ struct App {
     /// The edits on the previous frame, and when they last changed.
     last_edits: Edits,
     last_change: f64,
+    /// The latest change last.
+    undo: Vec<Undo>,
+    /// The edits of the current photo after the last change in `undo`.
+    settled: Edits,
     /// Rejected photos, while asking whether to move them to the trash.
     confirm_trash: Option<Vec<PathBuf>>,
     /// Why edits could not be loaded or saved.
@@ -103,9 +122,12 @@ impl App {
     ) -> Self {
         // Ctrl with +, - and 0 zooms the photo instead of the user interface.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        let renderer = render_state.map(Renderer::new);
         Self {
             library: Library::new(ctx, cache),
-            loader: render_state.map(|state| Loader::new(ctx, Renderer::new(state))),
+            loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
+            histogram: renderer.map(Histogram::new),
+            info: InfoLoader::new(ctx),
             tools: ToolsPanel::default(),
             view: View::default(),
             compare: false,
@@ -118,6 +140,8 @@ impl App {
             crop_tool: None,
             was_typing: false,
             last_change: 0.0,
+            undo: Vec::new(),
+            settled: Edits::default(),
             confirm_trash: None,
             warning: None,
             dialog: None,
@@ -197,6 +221,8 @@ impl App {
         {
             loader.request(self.library.nearby_paths());
         }
+        self.info.request(self.current.as_deref());
+        self.update_histogram(ctx);
         SidePanel::right("tools")
             .resizable(true)
             .default_width(330.0)
@@ -207,7 +233,7 @@ impl App {
                     let action = tool.ui(ui);
                     self.finish_crop(action);
                 }
-                None => self.tools.ui(ui, &mut self.values),
+                None => self.tools(ui),
             });
         CentralPanel::default()
             .frame(Frame::new().fill(theme::CANVAS))
@@ -225,9 +251,100 @@ impl App {
                     show_message(ui, bottom, warning, theme::ACCENT, true);
                 }
             });
+        // A drag is a single change.
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.record_changes();
+        }
         self.autosave(ctx);
         self.was_typing = is_typing(ctx);
         open && can_open
+    }
+
+    fn tools(&mut self, ui: &mut Ui) {
+        let was_cropped = self.crop.is_some();
+        let mut photo = PanelPhoto {
+            size: self.photo_size(),
+            values: &mut self.values,
+            crop: &mut self.crop,
+            info: self.info.get(),
+            histogram: self.histogram.as_ref().and_then(Histogram::bins),
+            is_open: self.current.is_some(),
+        };
+        match self.tools.ui(ui, &mut photo) {
+            Ok(true) => self.toggle_crop(),
+            Ok(false) => {}
+            Err(error) => self.warning = Some(error),
+        }
+        if was_cropped && self.crop.is_none() {
+            self.view.fit();
+        }
+    }
+
+    fn update_histogram(&mut self, ctx: &egui::Context) {
+        let Some(histogram) = &mut self.histogram else {
+            return;
+        };
+        let original = Values::default();
+        let values = if self.compare {
+            &original
+        } else {
+            &self.values
+        };
+        let photo = self.current.as_ref().and_then(|path| {
+            let photo = self.loader.as_ref()?.get(path)?.ok()?;
+            let crop = self.crop.unwrap_or(Crop::WHOLE);
+            let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
+                .map(|corner| crop.to_photo(corner, photo.size()));
+            Some((photo, corners, values))
+        });
+        histogram.update(ctx, photo);
+    }
+
+    /// Notes what has changed since the last call, for `undo`.
+    fn record_changes(&mut self) {
+        let edits = self.current_edits();
+        if edits != self.settled {
+            if let Some(path) = &self.current {
+                self.undo.push(Undo::Edits(path.clone(), self.settled));
+            }
+            self.settled = edits;
+        }
+        let ratings = |undo: &[Undo]| undo.iter().filter(|u| matches!(u, Undo::Rating)).count();
+        let (mut known, count) = (ratings(&self.undo), self.library.undo_count());
+        // The library forgets those of photos that are gone.
+        self.undo.retain(|undo| {
+            let forgotten = matches!(undo, Undo::Rating) && known > count;
+            known -= usize::from(forgotten);
+            !forgotten
+        });
+        for _ in known..count {
+            self.undo.push(Undo::Rating);
+        }
+    }
+
+    /// Takes back the last change, and returns to its photo.
+    fn undo(&mut self, ctx: &egui::Context) {
+        self.record_changes();
+        while let Some(undo) = self.undo.pop() {
+            match undo {
+                Undo::Rating => self.library.undo(),
+                Undo::Edits(path, edits) => {
+                    if !self.library.select_path(&path) {
+                        continue;
+                    }
+                    self.update_current(ctx);
+                    if self.crop != edits.crop {
+                        self.view.fit();
+                    }
+                    Edits {
+                        values: self.values,
+                        crop: self.crop,
+                    } = edits;
+                    self.settled = edits;
+                }
+            }
+            return;
+        }
     }
 
     fn show_trash_dialog(&mut self, ctx: &egui::Context) {
@@ -349,13 +466,13 @@ impl App {
     fn rating_keys(&mut self, ctx: &egui::Context) {
         let stars = RATINGS.iter().position(|key| pressed_once(ctx, *key));
         let reject = pressed_once(ctx, REJECT);
-        let undo = ctx.input_mut(|i| i.consume_shortcut(&UNDO));
+        let undo = ctx.input_mut(|i| i.consume_shortcut(&UNDO) && !i.pointer.any_down());
         if let Some(stars) = stars {
             self.library.rate(stars as u8);
         } else if reject {
             self.library.toggle_rejected();
         } else if undo {
-            self.library.undo();
+            self.undo(ctx);
         } else {
             return;
         }
@@ -415,6 +532,7 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
 
         self.finish_crop(Some(Action::Done));
+        self.record_changes();
         self.save();
         self.warning = None;
         let mut edits = Edits::default();
@@ -434,6 +552,7 @@ impl App {
             crop: self.crop,
         } = edits;
         self.last_edits = edits;
+        self.settled = edits;
         // The view stays, to compare the same place in similar photos.
         self.current = selected;
         self.compare = false;
@@ -538,7 +657,7 @@ impl App {
                     if ui
                         .add(compare)
                         .on_hover_text(format!(
-                            "Show the photo without tone and color edits ({})",
+                            "Show the photo without edits, except for the crop ({})",
                             COMPARE.name()
                         ))
                         .clicked()
@@ -586,22 +705,19 @@ impl App {
                     action = tool.interact(ui, &response, area);
                     let corners = [area.left_top(), area.right_top(), area.left_bottom()]
                         .map(|corner| tool.to_photo(corner, area));
-                    ui.painter().add(photo.paint(area, corners, values));
+                    let frame = tool.frame(area);
+                    ui.painter().add(photo.paint(area, corners, frame, values));
                     tool.paint(ui, area);
                 } else {
-                    let whole = Crop {
-                        rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        angle: 0.0,
-                        aspect: None,
-                    };
-                    let crop = self.crop.unwrap_or(whole);
+                    let crop = self.crop.unwrap_or(Crop::WHOLE);
                     let size = crop.size(photo.size());
                     let rect = self.view.update(ui, &response, area, size);
                     let (visible, uv) = viewer::visible_part(rect, area);
                     if visible.is_positive() {
                         let corners = [uv.left_top(), uv.right_top(), uv.left_bottom()]
                             .map(|corner| crop.to_photo(corner.to_vec2(), photo.size()));
-                        ui.painter().add(photo.paint(visible, corners, values));
+                        ui.painter()
+                            .add(photo.paint(visible, corners, rect, values));
                     }
                 }
                 if self.compare {
@@ -737,6 +853,9 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx);
             let cache = dirs::cache_dir().map(|dir| dir.join("raw-power/thumbnails"));
             let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), cache);
+            if let Some(folder) = dirs::config_dir() {
+                app.tools = ToolsPanel::load(folder.join("raw-power/tools.json"));
+            }
             if let Some(path) = std::env::args_os().nth(1) {
                 app.open(&cc.egui_ctx, path.into());
             }

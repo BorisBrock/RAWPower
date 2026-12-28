@@ -1,5 +1,5 @@
 struct Params {
-    // One value per tool, in the order of `TOOLS` in tools.rs.
+    // One value per setting, in the order of `SETTINGS` in tools.rs.
     values: array<vec4f, 4>,
     // Orientation: transpose, flip x, flip y; and 1 for previews by the camera.
     flips: vec4f,
@@ -9,6 +9,8 @@ struct Params {
     down: vec4f,
     // Shown outside of the photo.
     background: vec4f,
+    // The viewport's top left corner and size, relative to the cropped photo.
+    frame: vec4f,
 }
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
@@ -20,6 +22,9 @@ const TEMPERATURE = 5u;
 const TINT = 6u;
 const VIBRANCE = 7u;
 const SATURATION = 8u;
+const WHITES = 9u;
+const BLACKS = 10u;
+const VIGNETTE = 11u;
 
 @group(0) @binding(0) var photo: texture_2d<f32>;
 @group(0) @binding(1) var photo_sampler: sampler;
@@ -43,12 +48,17 @@ fn fs_downsample(in: VertexOutput) -> @location(0) vec4f {
     return textureSampleLevel(photo, photo_sampler, in.uv, 0.0);
 }
 
-fn value(tool: u32) -> f32 {
-    return params.values[tool / 4u][tool % 4u];
+fn value(setting: u32) -> f32 {
+    return params.values[setting / 4u][setting % 4u];
 }
 
 fn luminance(color: vec3f) -> f32 {
     return max(dot(color, vec3f(0.2126, 0.7152, 0.0722)), 1e-5);
+}
+
+// The brightness as it appears on the screen, from 0 to 1.
+fn tone(color: vec3f) -> f32 {
+    return pow(tone_curve(vec3f(luminance(color))).x, 1.0 / 2.2);
 }
 
 fn srgb_curve(color: vec3f) -> vec3f {
@@ -98,10 +108,17 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
 
     // Highlights and shadows: up to 1.5 stops, on their part of the tones only,
     // as they appear on the screen.
-    let tone = pow(tone_curve(vec3f(luminance(color))).x, 1.0 / 2.2);
-    let highlight_mask = smoothstep(0.4, 1.0, tone);
-    let shadow_mask = 1.0 - smoothstep(0.0, 0.6, tone);
+    let before = tone(color);
+    let highlight_mask = smoothstep(0.4, 1.0, before);
+    let shadow_mask = 1.0 - smoothstep(0.0, 0.6, before);
     color *= exp2(1.5 * (value(HIGHLIGHTS) * highlight_mask + value(SHADOWS) * shadow_mask));
+
+    // Whites and blacks: the same for the ends of the tones. Stronger effects
+    // would make some tones darker than those below them.
+    let after = tone(color);
+    let white_mask = smoothstep(0.6, 1.0, after);
+    let black_mask = 1.0 - smoothstep(0.0, 0.4, after);
+    color *= exp2(value(WHITES) * white_mask + 1.5 * value(BLACKS) * black_mask);
 
     // Brightness: bends the midtones, but leaves black and white unchanged.
     color *= pow(luminance(color), exp2(-0.7 * value(BRIGHTNESS)) - 1.0);
@@ -115,6 +132,11 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let saturation = clamp((high - low) / max(high, 1e-5), 0.0, 1.0);
     let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
     color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
+
+    // Vignette: up to 2 stops in the corners of the cropped photo.
+    let from_center = 2.0 * (params.frame.xy + in.uv * params.frame.zw) - 1.0;
+    let edge = smoothstep(0.3, 1.0, length(from_center) / sqrt(2.0));
+    color *= exp2(2.0 * value(VIGNETTE) * edge);
 
     return vec4f(mix(params.background.rgb, srgb_curve(tone_curve(color)), coverage), 1.0);
 }

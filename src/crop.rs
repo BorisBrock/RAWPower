@@ -40,6 +40,13 @@ pub struct Crop {
 }
 
 impl Crop {
+    /// Nothing is cut off.
+    pub const WHOLE: Self = Self {
+        rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        angle: 0.0,
+        aspect: None,
+    };
+
     /// Size of the cropped photo in pixels.
     pub fn size(&self, photo: Vec2) -> Vec2 {
         self.rect.size() * photo

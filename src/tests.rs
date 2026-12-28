@@ -16,10 +16,11 @@ use rayon::prelude::*;
 
 use crate::{
     App,
+    crop::Crop,
     gpu::Renderer,
     raw::{self, Photo},
     theme,
-    tools::{Tab, Values},
+    tools::{SETTINGS, Tab, ToolsPanel, Values},
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -197,18 +198,18 @@ fn arrow_keys_nudge_track_and_field() {
 
 #[test]
 fn each_slider_changes_only_its_own_value() {
-    let light = [
-        "Exposure",
-        "Brightness",
-        "Contrast",
-        "Highlights",
-        "Shadows",
-    ];
-    let color = ["Temperature", "Tint", "Vibrance", "Saturation"];
-    for (i, name) in light.into_iter().chain(color).enumerate() {
+    for (i, setting) in SETTINGS.iter().enumerate() {
+        let name = setting.name;
         let mut h = app(0.0);
-        if i >= light.len() {
-            h.get_by_label("Color").click();
+        let tab = match i {
+            5..=8 => "Color",
+            11 => "Detail",
+            _ => "Light",
+        };
+        h.get_by_label(tab).click();
+        h.run();
+        if name == "Corners" {
+            h.get_by_label("Vignette").click();
             h.run();
         }
         let (center, right) = (center(&h, name), right(&h, name));
@@ -261,6 +262,169 @@ fn tabs_and_search_filter_the_tools() {
         h.query_by_role_and_label(Role::Slider, "Vibrance")
             .is_some()
     );
+}
+
+fn has_slider(h: &Harness<'_, App>, name: &str) -> bool {
+    h.query_by_role_and_label(Role::Slider, name).is_some()
+}
+
+fn open_tab(h: &mut Harness<'_, App>, name: &str) {
+    h.get_by_label(name).click();
+    h.run();
+}
+
+#[test]
+fn search_understands_problems_and_opens_collapsed_tools() {
+    let mut h = app(0.0);
+    for (search, found, hidden) in [
+        ("too dark", "Shadows", "Contrast"),
+        ("yellow", "Temperature", "Tint"),
+        ("noisy", "Color noise", "Exposure"),
+        // Collapsed by default.
+        ("corners", "Corners", "Exposure"),
+        ("perspective", "Vertical", "Distortion"),
+    ] {
+        h.state_mut().tools.search = search.to_owned();
+        h.run();
+        assert!(has_slider(&h, found), "{search}");
+        assert!(!has_slider(&h, hidden), "{search}");
+    }
+    h.state_mut().tools.search.clear();
+    h.state_mut().tools.tab = Tab::Detail;
+    h.run();
+    assert!(!has_slider(&h, "Corners"), "still collapsed");
+}
+
+#[test]
+fn layout_of_the_tools_is_kept() {
+    let folder = Folder::new("layout");
+    let file = folder.0.join("new/tools.json");
+    let start = || {
+        let mut h = app(0.0);
+        h.state_mut().tools = ToolsPanel::load(file.clone());
+        h.run();
+        h
+    };
+    let mut h = start();
+    assert!(!file.exists(), "nothing changed yet");
+    open_tab(&mut h, "Favorites");
+    assert!(h.query_by_label_contains("to your favorites").is_some());
+    open_tab(&mut h, "Color");
+    h.get_by_label("Add to favorites: White balance").click();
+    h.run();
+    open_tab(&mut h, "Light");
+    h.get_by_label("Tone").click();
+    h.run();
+    assert!(!has_slider(&h, "Exposure"));
+    drop(h);
+
+    let mut h = start();
+    assert!(!has_slider(&h, "Exposure"));
+    open_tab(&mut h, "Favorites");
+    assert!(has_slider(&h, "Temperature") && !has_slider(&h, "Vibrance"));
+    h.get_by_label("Remove from favorites: White balance")
+        .click();
+    h.run();
+    assert!(!has_slider(&h, "Temperature"));
+    open_tab(&mut h, "Color");
+    assert!(has_slider(&h, "Temperature"));
+    drop(h);
+
+    // Damaged files are ignored.
+    fs::write(&file, "{ half").unwrap();
+    assert!(has_slider(&start(), "Exposure"));
+    fs::write(&file, r#"{"open": {"Tone": 3}, "favorites": "x"}"#).unwrap();
+    assert!(has_slider(&start(), "Exposure"));
+}
+
+#[test]
+fn resetting_a_tool_leaves_the_others() {
+    let mut h = app(1.0);
+    h.state_mut().values[9] = 20.0;
+    h.state_mut().values[5] = 30.0;
+    h.run();
+    h.get_by_label("Reset all of Tone").click();
+    h.run();
+    let mut expected = Values::default();
+    expected[5] = 30.0;
+    assert_eq!(h.state().values, expected);
+    assert!(h.query_by_label("Reset all of Tone").is_none());
+}
+
+#[test]
+fn planned_tools_change_nothing() {
+    let mut h = app(0.0);
+    open_tab(&mut h, "Detail");
+    let (from, to) = (center(&h, "Clarity"), right(&h, "Clarity"));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(h.state().values, Values::default());
+}
+
+#[test]
+fn undo_takes_back_edits_and_ratings_in_order() {
+    let folder = rating_folder("undo");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    let undo = |h: &mut Harness<'_, App>| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+    };
+
+    // A drag is one step, however many frames it takes.
+    let (from, to) = (center(&h, "Contrast"), right(&h, "Contrast"));
+    drag(&mut h, from, to, Modifiers::NONE);
+    let contrast = h.state().values[2];
+    assert!(contrast > 40.0);
+    h.get_by_label("Reset all of Tone").click();
+    h.run_steps(3);
+    press(&mut h, Key::Num3);
+    assert_eq!(current(&h), "b.ARW");
+    h.state_mut().values[0] = 1.0;
+    h.run_steps(3);
+    // Switching photos is not a change.
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(current(&h), "c.ARW");
+
+    undo(&mut h);
+    assert_eq!(current(&h), "b.ARW");
+    assert_eq!(h.state().values, Values::default());
+    undo(&mut h);
+    assert_eq!(current(&h), "a.ARW");
+    assert_eq!(h.state().values, Values::default());
+    undo(&mut h);
+    assert_eq!(h.state().values[2], contrast);
+    undo(&mut h);
+    assert_eq!(h.state().values, Values::default());
+    undo(&mut h);
+    assert_eq!(current(&h), "a.ARW");
+
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+    for name in ["a.ARW", "b.ARW"] {
+        let file = folder.0.join(name);
+        assert_eq!(
+            crate::sidecar::load(&file).unwrap().values,
+            Values::default()
+        );
+        assert_eq!(crate::sidecar::load_mark(&file).stars, 0);
+    }
+}
+
+#[test]
+fn info_shows_the_file() {
+    let folder = rating_folder("info");
+    let mut h = app(0.0);
+    open_tab(&mut h, "Info");
+    assert!(h.query_all_by_label("No photo").next().is_some());
+    open_photos(&mut h, &folder);
+    wait_until(&mut h, |app| app.info.get().is_some());
+    h.run_steps(3);
+    assert!(h.query_by_label("Name").is_some());
+    press(&mut h, Key::ArrowRight);
+    wait_until(&mut h, |app| {
+        let info = app.info.get();
+        info.is_some_and(|info| info.file[0].1 == "b.ARW")
+    });
 }
 
 #[test]
@@ -930,6 +1094,14 @@ fn sliders_affect_the_right_tones() {
     let shadows = ramp(|a| a.values[4] = 80.0);
     assert!(shadows[dark] > base[dark]);
     assert_eq!(shadows[bright], base[bright]);
+
+    let whites = ramp(|a| a.values[9] = -80.0);
+    assert_eq!(whites[dark], base[dark]);
+    assert!(whites[bright] < base[bright]);
+
+    let blacks = ramp(|a| a.values[10] = 80.0);
+    assert!(blacks[dark] > base[dark]);
+    assert_eq!(blacks[bright], base[bright]);
 }
 
 #[test]
@@ -942,6 +1114,9 @@ fn extreme_settings_never_invert_tones() {
         (100.0, 100.0, -100.0),
     ] {
         let tones = ramp(|a| {
+            // The opposite directions, where they squeeze the tones most.
+            a.values[9] = highlights;
+            a.values[10] = shadows;
             a.values[2] = contrast;
             a.values[3] = highlights;
             a.values[4] = shadows;
@@ -970,6 +1145,56 @@ fn color_tools_change_colors_but_not_brightness_of_grey() {
     h.run();
     let [r, _, b] = pixel(&mut h, 0.6, 0.6);
     assert!(r > shown_grey() && b < shown_grey(), "warmer: {r} {b}");
+}
+
+#[test]
+#[ignore]
+fn vignette_follows_the_crop() {
+    let grey = Photo {
+        pixels: vec![[0.18; 3]; 600 * 400],
+        ..test_photo(Orientation::Normal)
+    };
+    let mut h = gpu_app(&grey);
+    h.state_mut().values[11] = -100.0;
+    h.run();
+    // Close to the left edge, halfway up, and in the middle.
+    let side = pixel(&mut h, 0.05, 0.5)[0];
+    assert!(side < shown_grey() - 20);
+    assert!(pixel(&mut h, 0.5, 0.5)[0].abs_diff(shown_grey()) <= 1);
+    // The same half of the photo, cut out: its edge is as dark as the one of
+    // the whole photo, although it is in the middle of it.
+    h.state_mut().crop = Some(Crop {
+        rect: Rect::from_min_max(pos2(0.5, 0.25), pos2(1.0, 0.75)),
+        ..Crop::WHOLE
+    });
+    h.run();
+    assert!(pixel(&mut h, 0.05, 0.5)[0].abs_diff(side) <= 2);
+}
+
+#[test]
+#[ignore]
+fn histogram_follows_the_edits() {
+    let grey = Photo {
+        pixels: vec![[0.18; 3]; 600 * 400],
+        ..test_photo(Orientation::Normal)
+    };
+    let mut h = gpu_app(&grey);
+    let peak = |app: &App| {
+        let bins = app.histogram.as_ref()?.bins()?;
+        bins[0].iter().position(|count| *count > 40_000)
+    };
+    let expected = usize::from(shown_grey()) / 2;
+    wait_until(&mut h, |app| {
+        peak(app).is_some_and(|peak| peak.abs_diff(expected) <= 1)
+    });
+    h.state_mut().values[0] = 1.0;
+    wait_until(&mut h, |app| {
+        peak(app).is_some_and(|peak| peak > expected + 10)
+    });
+    h.state_mut().compare = true;
+    wait_until(&mut h, |app| {
+        peak(app).is_some_and(|peak| peak.abs_diff(expected) <= 1)
+    });
 }
 
 #[test]
@@ -1300,6 +1525,10 @@ fn real_raw_file_loads() {
         image.dimensions(),
         start.elapsed()
     );
+    let start = Instant::now();
+    let info = crate::info::read(path.as_ref());
+    println!("{info:#?} in {:?}", start.elapsed());
+    assert!(!info.camera.is_empty() && info.file.len() == 4);
 }
 
 /// `RAW_FOLDER=photos cargo test --release folder_speed -- --ignored --nocapture`
@@ -1429,9 +1658,25 @@ fn screenshot() {
     let ctx = h.ctx.clone();
     h.state_mut().open(&ctx, folder);
     wait_until(&mut h, |app| app.library.loaded_count() >= 24);
-    h.state_mut().values = [0.4, 0.0, 25.0, -30.0, 40.0, 0.0, 0.0, 20.0, 0.0];
+    h.state_mut().values[..8].copy_from_slice(&[0.4, 0.0, 25.0, -30.0, 40.0, 0.0, 0.0, 20.0]);
     h.run_steps(30);
     h.render().unwrap().save("target/app.png").unwrap();
+    for (tab, name) in [
+        (Tab::Favorites, "favorites"),
+        (Tab::Color, "color"),
+        (Tab::Detail, "detail"),
+        (Tab::Shape, "shape"),
+        (Tab::Info, "info"),
+    ] {
+        h.state_mut().tools.tab = tab;
+        h.run_steps(30);
+        let image = h.render().unwrap();
+        image.save(format!("target/{name}.png")).unwrap();
+    }
+    h.state_mut().tools.search = "color".to_owned();
+    h.run_steps(30);
+    h.render().unwrap().save("target/search.png").unwrap();
+    h.state_mut().tools.search.clear();
     h.key_press(Key::R);
     h.run_steps(5);
     let start = frame(&h);

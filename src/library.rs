@@ -314,6 +314,21 @@ impl Library {
         }
     }
 
+    /// How many times `undo` has something to take back.
+    pub fn undo_count(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Selects a photo, unless it is not in the list.
+    pub fn select_path(&mut self, path: &Path) -> bool {
+        let find = |index: &&usize| self.photos[**index] == path;
+        let Some(index) = self.shown.iter().find(find).copied() else {
+            return false;
+        };
+        self.select(index);
+        true
+    }
+
     fn set_mark(&mut self, index: usize, mark: Mark) {
         self.marks[index] = mark;
         let path = &self.photos[index];

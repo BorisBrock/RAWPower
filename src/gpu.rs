@@ -9,20 +9,29 @@ use half::f16;
 use image::RgbaImage;
 use rayon::prelude::*;
 
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
+
 use crate::{
     raw::Photo,
     theme,
-    tools::{TOOLS, Values, shader_values},
+    tools::{SETTINGS, Values, shader_values},
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// Space for tool values in the shader.
-const MAX_TOOLS: usize = 16;
-const _: () = assert!(TOOLS.len() <= MAX_TOOLS);
-/// The tool values, orientation, visible part and background.
-const PARAMS: usize = MAX_TOOLS + 16;
+/// Space for the settings in the shader.
+const MAX_SETTINGS: usize = 16;
+const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
+/// The settings, orientation, visible part, background and frame.
+const PARAMS: usize = MAX_SETTINGS + 20;
+/// Size of the small copy that is read back for the histogram. A row must have
+/// a multiple of 256 bytes.
+const READBACK: [u32; 2] = [256, 192];
+const READBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Rows uploaded at once, to keep the temporary buffers small.
 const ROWS_PER_UPLOAD: usize = 512;
 
@@ -43,6 +52,7 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     develop: wgpu::RenderPipeline,
+    develop_small: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
     downsample_preview: wgpu::RenderPipeline,
 }
@@ -114,6 +124,7 @@ impl Renderer {
             // The shader applies the sRGB curve itself, as egui picks a target
             // format without one wherever it can.
             develop: pipeline("fs_develop", state.target_format),
+            develop_small: pipeline("fs_develop", READBACK_FORMAT),
             downsample: pipeline("fs_downsample", FORMAT),
             downsample_preview: pipeline("fs_downsample", PREVIEW_FORMAT),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -188,6 +199,91 @@ impl Renderer {
         self.finish(&texture, (false, false, false), size, true)
     }
 
+    /// Draws a small copy of the edited photo and sends it back from the GPU.
+    /// The receiver gets whether that worked, after calls to `poll`.
+    pub fn read_back(
+        &self,
+        photo: &GpuPhoto,
+        corners: [Vec2; 3],
+        values: &Values,
+    ) -> (Readback, mpsc::Receiver<bool>) {
+        let [width, height] = READBACK;
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("histogram"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: READBACK_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
+        let bytes = photo.params(corners, whole, values).map(f32::to_ne_bytes);
+        // Not the one of the photo, which is about to be painted as well.
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("histogram settings"),
+            size: (PARAMS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&params, 0, bytes.as_flattened());
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("histogram pixels"),
+            size: u64::from(width * height * 4),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = self.bind_group(&photo.view, &params);
+        let view = target.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Default::default(),
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.develop_small);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        self.queue.submit([encoder.finish()]);
+
+        let (sender, receiver) = mpsc::channel();
+        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+            // Nobody listens any more if the photo was closed.
+            let _ = sender.send(result.is_ok());
+        });
+        (Readback(buffer), receiver)
+    }
+
+    /// Lets `read_back` make progress, without waiting for it.
+    pub fn poll(&self) {
+        // Errors only concern waiting.
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
     fn texture(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
         let size = wgpu::Extent3d {
             width,
@@ -258,7 +354,9 @@ impl Renderer {
         GpuPhoto {
             pipeline: self.develop.clone(),
             bind_group: self.bind_group(&view, &params),
+            view,
             params,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             flips: [transpose, flip_x, flip_y],
             is_preview,
             size: if transpose { size.yx() } else { size },
@@ -300,12 +398,26 @@ impl Renderer {
     }
 }
 
+/// Pixels on their way back from the GPU.
+pub struct Readback(wgpu::Buffer);
+
+impl Readback {
+    /// Red, green, blue and alpha; only once they have arrived.
+    pub fn pixels(&self) -> Vec<u8> {
+        self.0.get_mapped_range(..).to_vec()
+    }
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
 /// A photo in GPU memory.
 #[derive(Clone)]
 pub struct GpuPhoto {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
+    view: wgpu::TextureView,
     params: wgpu::Buffer,
+    id: u64,
     flips: [bool; 3],
     /// The camera has already applied a tone curve.
     is_preview: bool,
@@ -318,21 +430,45 @@ impl GpuPhoto {
         self.size
     }
 
+    /// Different for each loaded photo.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Draws a part of the photo into `rect`. `corners` are the places in the
     /// photo, from 0 to 1, of its top left, top right and bottom left corner.
-    pub fn paint(&self, rect: Rect, corners: [Vec2; 3], values: &Values) -> PaintCallback {
+    /// `frame` is where the whole cropped photo is on the screen.
+    pub fn paint(
+        &self,
+        rect: Rect,
+        corners: [Vec2; 3],
+        frame: Rect,
+        values: &Values,
+    ) -> PaintCallback {
+        let in_frame = Rect::from_min_size(
+            ((rect.min - frame.min) / frame.size()).to_pos2(),
+            rect.size() / frame.size(),
+        );
+        let params = self.params(corners, in_frame, values);
+        let photo = self.clone();
+        Callback::new_paint_callback(rect, PaintPhoto { photo, params })
+    }
+
+    /// `in_frame` is the painted part of the cropped photo, which is 0 to 1.
+    fn params(&self, corners: [Vec2; 3], in_frame: Rect, values: &Values) -> [f32; PARAMS] {
         let [corner, right, down] = corners;
         let (right, down) = (right - corner, down - corner);
         let mut params = [0.0; PARAMS];
-        params[..TOOLS.len()].copy_from_slice(&shader_values(values));
-        params[MAX_TOOLS..][..3].copy_from_slice(&self.flips.map(f32::from));
-        params[MAX_TOOLS + 3] = f32::from(self.is_preview);
-        params[MAX_TOOLS + 4..][..6]
-            .copy_from_slice(&[corner.x, corner.y, right.x, right.y, down.x, down.y]);
+        params[..SETTINGS.len()].copy_from_slice(&shader_values(values));
+        let rest = &mut params[MAX_SETTINGS..];
+        rest[..3].copy_from_slice(&self.flips.map(f32::from));
+        rest[3] = f32::from(self.is_preview);
+        rest[4..10].copy_from_slice(&[corner.x, corner.y, right.x, right.y, down.x, down.y]);
         let background = theme::CANVAS.to_array().map(|c| f32::from(c) / 255.0);
-        params[MAX_TOOLS + 12..].copy_from_slice(&background);
-        let photo = self.clone();
-        Callback::new_paint_callback(rect, PaintPhoto { photo, params })
+        rest[12..16].copy_from_slice(&background);
+        let (min, size) = (in_frame.min, in_frame.size());
+        rest[16..].copy_from_slice(&[min.x, min.y, size.x, size.y]);
+        params
     }
 }
 
