@@ -34,6 +34,8 @@ use crate::{
 };
 
 const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+/// For the button that adjusts the photo automatically.
+pub const AUTO: Key = Key::A;
 const HEADER_HEIGHT: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -281,17 +283,17 @@ const CURVE_COLORS: [(&str, Color32); 4] = [
 /// Hue, saturation and lightness.
 const SLIDERS_PER_COLOR: usize = 3;
 
-const EXPOSURE: usize = 0;
-const BRIGHTNESS: usize = 1;
-const CONTRAST: usize = 2;
-const HIGHLIGHTS: usize = 3;
-const SHADOWS: usize = 4;
+pub const EXPOSURE: usize = 0;
+pub const BRIGHTNESS: usize = 1;
+pub const CONTRAST: usize = 2;
+pub const HIGHLIGHTS: usize = 3;
+pub const SHADOWS: usize = 4;
 const TEMPERATURE: usize = 5;
 const TINT: usize = 6;
-const VIBRANCE: usize = 7;
-const SATURATION: usize = 8;
-const WHITES: usize = 9;
-const BLACKS: usize = 10;
+pub const VIBRANCE: usize = 7;
+pub const SATURATION: usize = 8;
+pub const WHITES: usize = 9;
+pub const BLACKS: usize = 10;
 const VIGNETTE: usize = 11;
 const DISTORTION_OFF: usize = 12;
 const CORNERS_OFF: usize = 13;
@@ -534,6 +536,8 @@ impl Hidden {
 enum Content {
     /// Indices in `SETTINGS`.
     Settings(&'static [usize]),
+    /// With a button that sets them.
+    Tone(&'static [usize]),
     WhiteBalance(&'static [usize]),
     Lens(&'static [usize]),
     Denoise(&'static [usize]),
@@ -580,6 +584,7 @@ impl Tool {
     fn settings(&self) -> &'static [usize] {
         match self.content {
             Content::Settings(settings)
+            | Content::Tone(settings)
             | Content::WhiteBalance(settings)
             | Content::Lens(settings)
             | Content::Denoise(settings)
@@ -670,8 +675,8 @@ const TOOLS: [Tool; 17] = [
         "Tone",
         Tab::Light,
         true,
-        "",
-        Content::Settings(&[
+        "auto automatic adjust enhance improve fix",
+        Content::Tone(&[
             EXPOSURE, BRIGHTNESS, CONTRAST, HIGHLIGHTS, SHADOWS, WHITES, BLACKS,
         ]),
     ),
@@ -823,6 +828,8 @@ pub struct PanelPhoto<'a> {
     pub picking: bool,
     /// Why that is not possible at the moment.
     pub pick_problem: Option<&'static str>,
+    /// Why the photo cannot be adjusted automatically at the moment.
+    pub auto_problem: Option<&'static str>,
 }
 
 impl PanelPhoto<'_> {
@@ -850,6 +857,8 @@ impl PanelPhoto<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Request {
     Crop,
+    /// Set the tone and color automatically.
+    AutoAdjust,
     /// Start or stop picking a color in the photo.
     PickColor,
     /// Needs a download first, which the user has to agree to.
@@ -1195,6 +1204,11 @@ impl ToolsPanel {
         match (&tool.content, shown) {
             (_, Shown::Only(settings)) => show_settings(ui, settings, photo),
             (Content::Settings(settings), Shown::All) => show_settings(ui, settings, photo),
+            (Content::Tone(settings), Shown::All) => {
+                let clicked = auto_button(ui, photo.auto_problem);
+                show_settings(ui, settings, photo);
+                return clicked.then_some(Request::AutoAdjust);
+            }
             (Content::BlackWhite(_), Shown::All) => black_white_content(ui, photo.values),
             (Content::WhiteBalance(settings), Shown::All) => {
                 for i in *settings {
@@ -1701,6 +1715,21 @@ fn planned_sliders(ui: &mut Ui, sliders: &[(&str, bool)]) {
             ui.add(SettingSlider::new(&mut 0.0, start..=100.0, name));
         });
     }
+}
+
+/// Returns whether it was clicked.
+fn auto_button(ui: &mut Ui, problem: Option<&str>) -> bool {
+    let hint = format!(
+        "Find a good starting point for the tone and color of this photo ({})",
+        AUTO.name()
+    );
+    let size = vec2(ui.available_width(), 26.0);
+    let button = |ui: &mut Ui| ui.add_sized(size, Button::new("Auto adjust"));
+    ui.add_enabled_ui(problem.is_none(), button)
+        .inner
+        .on_hover_text(hint)
+        .on_disabled_hover_text(problem.unwrap_or_default())
+        .clicked()
 }
 
 fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {

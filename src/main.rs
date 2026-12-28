@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod auto;
 mod color_editor;
 mod crop;
 mod curve;
@@ -43,6 +44,7 @@ use std::{
     time::Duration,
 };
 
+use auto::Auto;
 use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
 use denoise::Denoiser;
@@ -64,7 +66,9 @@ use navigator::Picture;
 use picker::Picker;
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
-use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values};
+use tools::{
+    AUTO, DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values,
+};
 use viewer::View;
 
 const TITLE: &str = "Raw Power";
@@ -129,6 +133,8 @@ struct App {
     loader: Option<Loader>,
     /// `None` without a GPU.
     histogram: Option<Histogram>,
+    /// `None` without a GPU.
+    auto: Option<Auto>,
     /// `None` without a GPU.
     renderer: Option<Renderer>,
     /// `None` until `enable_denoise`.
@@ -204,6 +210,7 @@ impl App {
             library: Library::new(ctx, cache),
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
             histogram: renderer.clone().map(Histogram::new),
+            auto: renderer.clone().map(Auto::new),
             exporter: Exporter::new(ctx, renderer.clone()),
             export_dialog: ExportDialog::new(None),
             confirm_close: false,
@@ -382,6 +389,7 @@ impl App {
             loader.request(self.library.nearby_paths());
         }
         self.update_denoised();
+        self.finish_auto(ctx);
         self.info.request(self.current.as_deref());
         self.update_histogram(ctx);
         // Undo may have removed it.
@@ -553,6 +561,7 @@ impl App {
             },
         };
         let pick_problem = self.pick_problem();
+        let auto_problem = self.auto_problem();
         let size = self.photo_size();
         let shown = self.shown_stack();
         let layer = self.selected;
@@ -582,6 +591,7 @@ impl App {
             denoise,
             picking: self.picking,
             pick_problem,
+            auto_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
         if let Some(values) = layer_values {
@@ -593,6 +603,7 @@ impl App {
         }
         match request {
             Ok(Some(Request::Crop)) => self.toggle_crop(),
+            Ok(Some(Request::AutoAdjust)) => self.start_auto(),
             Ok(Some(Request::PickColor)) => self.toggle_picking(),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
             Ok(Some(Request::CancelDownload)) => {
@@ -627,6 +638,52 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// Why the photo cannot be adjusted automatically at the moment.
+    fn auto_problem(&self) -> Option<&'static str> {
+        let (Some(current), Some(loader)) = (&self.current, &self.loader) else {
+            return Some("No photo");
+        };
+        match loader.get(current) {
+            Some(Err(_)) => Some("No photo"),
+            // The preview has other colors.
+            _ if !loader.is_complete(current) => Some("Loading…"),
+            _ if self.selected != BACKGROUND => {
+                Some("Only for the whole photo: select the background first")
+            }
+            _ => None,
+        }
+    }
+
+    /// Measures the photo; `finish_auto` does the rest.
+    fn start_auto(&mut self) {
+        if self.auto_problem().is_some() {
+            return;
+        }
+        if let (Some(auto), Some(path), Some(loader)) =
+            (&mut self.auto, &self.current, &self.loader)
+            && let Some(Ok(photo)) = loader.get(path)
+        {
+            let corners = cropped_corners(self.crop, photo);
+            auto.start(path, photo, corners, &self.values);
+        }
+    }
+
+    fn finish_auto(&mut self, ctx: &egui::Context) {
+        let Some((path, adjustment)) = self.auto.as_mut().and_then(|auto| auto.result(ctx)) else {
+            return;
+        };
+        // The user may have gone on to another photo.
+        if self.current.as_ref() != Some(&path) {
+            return;
+        }
+        // Keeps earlier changes a separate step for `undo`.
+        self.record_changes();
+        adjustment.apply(&mut self.values);
+        // Otherwise, nothing would seem to happen.
+        self.compare = false;
+        self.hidden.clear();
     }
 
     fn toggle_picking(&mut self) {
@@ -746,10 +803,7 @@ impl App {
         };
         let photo = self.current.as_ref().and_then(|path| {
             let photo = self.loader.as_ref()?.get(path)?.ok()?;
-            let crop = self.crop.unwrap_or(Crop::WHOLE);
-            let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
-                .map(|corner| crop.to_photo(corner, photo.size()));
-            Some((photo, corners, &stack))
+            Some((photo, cropped_corners(self.crop, photo), &stack))
         });
         histogram.update(ctx, photo);
     }
@@ -939,6 +993,9 @@ impl App {
             }
             if key(MASK) {
                 self.show_mask = !self.show_mask && self.selected != BACKGROUND;
+            }
+            if key(AUTO) {
+                self.start_auto();
             }
             if key(PICK) {
                 self.toggle_picking();
@@ -1387,6 +1444,13 @@ impl App {
             self.add_color_edit(color);
         }
     }
+}
+
+/// As `GpuPhoto::paint` needs them.
+fn cropped_corners(crop: Option<Crop>, photo: &GpuPhoto) -> [egui::Vec2; 3] {
+    let crop = crop.unwrap_or(Crop::WHOLE);
+    [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
+        .map(|corner| crop.to_photo(corner, photo.size()))
 }
 
 fn show_spinner(ui: &Ui, center: egui::Pos2, radius: f32) {

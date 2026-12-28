@@ -72,6 +72,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Size of the area whose average is the picked color. Its rows need no filling up.
 const PICKED: [u32; 2] = [16, 16];
+/// Size of the small copy for `Renderer::measure`. Its rows need no filling up either.
+const MEASURED: [u32; 2] = [64, 48];
 
 /// What to draw. The numbers are also in `develop.wgsl`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -441,6 +443,19 @@ impl Renderer {
         let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
         let input = photo.input(corners, whole, stack, Output::Picked(layer));
         self.draw(photo, &self.develop_exact, EXPORT_FORMAT, PICKED, &input)
+    }
+
+    /// The same for the whole photo, after the light tools of the background and before all
+    /// others.
+    pub fn measure(
+        &self,
+        photo: &GpuPhoto,
+        corners: [Vec2; 3],
+        stack: &Stack,
+    ) -> (Readback, mpsc::Receiver<bool>) {
+        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
+        let input = photo.input(corners, whole, stack, Output::Picked(BACKGROUND));
+        self.draw(photo, &self.develop_exact, EXPORT_FORMAT, MEASURED, &input)
     }
 
     /// Develops a photo of this size in pixels, and waits for the result.
@@ -831,6 +846,10 @@ impl GpuPhoto {
     /// Whether noise can be removed, or why not.
     pub fn can_denoise(&self) -> Result<(), &'static str> {
         self.can_denoise
+    }
+
+    pub fn curve(&self) -> ToneCurve {
+        self.curve
     }
 
     pub fn is_denoised(&self) -> bool {

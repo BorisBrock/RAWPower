@@ -17,6 +17,7 @@ use rayon::prelude::*;
 
 use crate::{
     App,
+    auto::{ADJUSTED, Adjustment},
     color_editor::{ColorEdit, MAX_EDITS},
     crop::Crop,
     curve::Curve,
@@ -4958,4 +4959,161 @@ fn layers_screenshot() {
     drag(&mut h, at, at + vec2(30.0, 10.0), Modifiers::NONE);
     h.run();
     h.render().unwrap().save("target/layers.png").unwrap();
+}
+
+/// A gradient with tones as in a normal photo, and this many stops more light.
+fn exposed_photo(stops: f32) -> Photo {
+    let photo = test_photo(Orientation::Normal);
+    let pixels = (0..photo.width * photo.height).map(|i| {
+        let (x, y) = (i % photo.width, i / photo.width);
+        let tone = 0.05 + 0.9 * x as f32 / photo.width as f32;
+        let light = (tone.powf(2.6) * (stops - 1.25).exp2()).min(1.0);
+        [
+            light,
+            light,
+            light * (0.7 + 0.3 * y as f32 / photo.height as f32),
+        ]
+    });
+    Photo {
+        pixels: pixels.collect(),
+        ..photo
+    }
+}
+
+fn auto_adjust(h: &mut Harness<'_, App>) {
+    press(h, Key::A);
+    for _ in 0..50 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+#[ignore]
+fn auto_adjust_corrects_the_exposure_in_one_step() {
+    for (stops, range) in [(-2.5, 1.0..2.5), (0.0, -0.1..0.1), (2.0, -2.5..-0.5)] {
+        let mut h = gpu_app(&exposed_photo(stops));
+        // These are replaced, and all others stay.
+        h.state_mut().values[2] = 30.0;
+        h.state_mut().values[CLARITY] = 10.0;
+        h.run_steps(3);
+        let before = h.state().values;
+        auto_adjust(&mut h);
+        let adjusted = h.state().values;
+        assert!(range.contains(&adjusted[0]), "{stops}: {}", adjusted[0]);
+        assert_eq!((adjusted[2], adjusted[CLARITY]), (0.0, 10.0));
+
+        // Always from the same start.
+        auto_adjust(&mut h);
+        assert_eq!(h.state().values, adjusted);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(h.state().values, before);
+
+        h.get_by_label("Auto adjust").click();
+        auto_adjust(&mut h);
+        assert_eq!(h.state().values, adjusted);
+    }
+}
+
+#[test]
+#[ignore]
+fn auto_adjust_uses_the_crop_and_only_the_background() {
+    let mut h = gpu_app(&exposed_photo(0.0));
+    auto_adjust(&mut h);
+    let whole = h.state().values;
+    // Only the dark side.
+    let dark = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.3, 1.0));
+    h.state_mut().crop = Some(Crop {
+        rect: dark,
+        ..Crop::WHOLE
+    });
+    h.run_steps(3);
+    auto_adjust(&mut h);
+    let cropped = h.state().values;
+    assert!(cropped[0] > whole[0] + 0.5, "{} {}", cropped[0], whole[0]);
+
+    // It must not change something the user does not see.
+    let shape = Shape::Linear {
+        from: [0.2, 0.5],
+        to: [0.8, 0.5],
+    };
+    let layer = h.state_mut().layers.add(shape).unwrap();
+    h.state_mut().selected = layer;
+    h.state_mut().values = UNEDITED;
+    h.run_steps(3);
+    auto_adjust(&mut h);
+    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().layers.get()[0].values, UNEDITED);
+}
+
+/// The formulas exist twice, as the shader cannot be asked for each step of the search.
+#[test]
+#[ignore]
+fn auto_adjust_has_the_formulas_of_the_shader() {
+    let renderer = renderer();
+    let photo = Photo {
+        width: 256,
+        height: 16,
+        pixels: (0..256 * 16)
+            .map(|i| [((i % 256) as f32 / 255.0).powf(2.2); 3])
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let gpu = renderer.upload(&photo).unwrap();
+    for [exposure, highlights, shadows, whites, blacks] in [
+        [0.0; 5],
+        [1.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, -40.0, 25.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 50.0, -50.0],
+        [-1.5, -40.0, 25.0, 50.0, -50.0],
+        [2.5, -40.0, 25.0, 50.0, -50.0],
+    ] {
+        let adjustment = Adjustment {
+            exposure,
+            highlights,
+            shadows,
+            whites,
+            blacks,
+            ..Default::default()
+        };
+        let mut values = UNEDITED;
+        adjustment.apply(&mut values);
+        assert!(ADJUSTED.iter().any(|i| values[*i] != 0.0) || adjustment == Default::default());
+        let picture = renderer
+            .export(&gpu, [256, 16], |at| at, &values.into())
+            .unwrap();
+        for x in 0..256 {
+            let light = photo.pixels[x][0].max(1e-5);
+            let expected = photo.curve.apply(adjustment.light(light, photo.curve));
+            let shown = picture.pixels[8 * 256 + x][0];
+            let shown = if shown <= 0.04045 {
+                shown / 12.92
+            } else {
+                ((shown + 0.055) / 1.055).powf(2.4)
+            };
+            assert!(
+                (shown - expected.min(1.0)).abs() < 0.004,
+                "{adjustment:?} at {x}: {shown} instead of {expected}"
+            );
+        }
+    }
+}
+
+/// `RAW_FILE=photo.arw cargo test --release auto_adjust_of -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn auto_adjust_of_a_real_photo() {
+    let Some(path) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let mut h = gpu_app(&raw::load(path.as_ref()).unwrap());
+    auto_adjust(&mut h);
+    for (i, setting) in SETTINGS.iter().enumerate() {
+        if h.state().values[i] != 0.0 {
+            println!("{}: {}", setting.name, h.state().values[i]);
+        }
+    }
+    h.render().unwrap().save("target/auto-adjust.png").unwrap();
 }

@@ -3,10 +3,29 @@
 RAW photos start with a natural look, similar to the JPEGs of a camera. From
 there, work from top to bottom: first the exposure, then the rest.
 
+## Let the app start
+
+Click "Auto adjust" in the tab "Light", or press ++a++. The app looks at the photo and sets
+the sliders of the tools "Tone" and "Color" for you. This is only a starting point: change
+whatever you like afterwards.
+
+- It corrects the brightness only if the photo is clearly too dark or too bright.
+- It brings back details in very bright and very dark areas, makes black and white more
+  distinct, and pale colors a bit stronger.
+- It replaces what you have set with these two tools. All others stay as they are, such as
+  the white balance, the crop and the layers. ++ctrl+z++ takes it back in one step.
+- It only looks at the cropped part of the photo, so crop first if you want to.
+
+!!! note
+
+    The app does not know what is in the photo. A person in front of a bright window can
+    stay too dark, for example. Then drag "Shadows" or "Exposure" to the right.
+
 ## Which slider should I use?
 
 | Problem | Try this |
 |---|---|
+| You do not know where to start | [Auto adjust](#let-the-app-start) |
 | The whole photo is too dark or too bright | Exposure |
 | The sky is too bright | Highlights to the left |
 | Faces are in the shade | Shadows to the right |

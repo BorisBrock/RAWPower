@@ -21,6 +21,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Give 1 to 5 stars | ++1++ to ++5++ |
 | Remove the stars | ++0++ |
 | Reject, or take it back | ++x++ |
+| Auto adjust | ++a++ |
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |
 | Rate, reject, copy, paste, reset or export | Right-click in the list |

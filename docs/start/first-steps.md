@@ -10,8 +10,9 @@ changes the photo itself.
 2.  **Choose a photo.** Click one, or use the arrow keys. A small spinner in the
     corner means that you see the preview while the full photo is loading.
 
-3.  **Set the brightness.** In the tab "Light", drag "Exposure" until the most
-    important part of the photo looks right.
+3.  **Set the brightness.** In the tab "Light", click "Auto adjust" for a quick
+    start. If the most important part of the photo is still too dark or too bright, drag
+    "Exposure".
 
 4.  **Rescue the extremes.** If the sky is too bright, drag "Highlights" to the
     left. If dark areas hide too much, drag "Shadows" to the right.
