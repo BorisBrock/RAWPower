@@ -8,8 +8,8 @@ use std::{
 };
 
 use eframe::egui::{
-    Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2, accesskit::Role, pos2,
-    vec2,
+    Event, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2, ViewportId,
+    accesskit::Role, containers::panel::PanelState, pos2, vec2,
 };
 use egui_kittest::{Harness, kittest::Queryable};
 use rawler::Orientation;
@@ -43,6 +43,7 @@ use crate::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING, Kind,
         MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
     },
+    workspace::{LIBRARY, TOOLS},
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -612,6 +613,80 @@ fn settings_are_applied_and_kept() {
     assert_eq!(start().state().settings.settings.look, look);
     fs::write(&file, "{ half").unwrap();
     assert_eq!(start().state().settings.settings.look, Look::default());
+}
+
+#[test]
+fn sizes_and_brushes_are_kept() {
+    let folder = Folder::new("workspace");
+    let file = folder.0.join("settings.json");
+    let load = || SettingsDialog::new(Some(file.clone()), None, None);
+    let start = || {
+        let load = load();
+        let mut h = Harness::builder()
+            .with_size(SIZE)
+            .with_step_dt(1.0 / 60.0)
+            .build_eframe(|cc| {
+                let mut app = App::new(&cc.egui_ctx, None, None);
+                app.use_settings(load);
+                app
+            });
+        h.run_steps(60);
+        h
+    };
+    let width = |h: &Harness<'_, App>, name: &str| {
+        let panel = PanelState::load(&h.ctx, Id::new(name));
+        panel.unwrap().size().x
+    };
+    let mut h = start();
+    assert!(!file.exists(), "nothing changed yet");
+    let (library, tools) = (width(&h, LIBRARY), width(&h, TOOLS));
+    assert_eq!((library, tools), (310.0, 330.0));
+
+    let edge = pos2(library, 400.0);
+    h.drag_at(edge);
+    h.run_steps(2);
+    h.hover_at(edge + vec2(50.0, 0.0));
+    h.run_steps(2);
+    h.drop_at(edge + vec2(50.0, 0.0));
+    h.state_mut().painting.brush.size = 12.0;
+    h.state_mut().painting.brush.erase = true;
+    h.state_mut().retouch_tool.brush.method = Method::Copy;
+    h.state_mut().retouch_tool.sensitivity = 80.0;
+    h.run_steps(5);
+    assert!(!file.exists(), "not on every step");
+    h.set_size(vec2(1200.0, 700.0));
+    h.run_steps(60);
+    let wider = width(&h, LIBRARY);
+    assert!((wider - 360.0).abs() < 5.0, "{wider}");
+    assert_eq!(load().settings.workspace.window, [1200.0, 700.0]);
+
+    // The normal size is kept for later.
+    let window = |h: &mut Harness<'_, App>, maximized| {
+        let viewports = &mut h.input_mut().viewports;
+        viewports.entry(ViewportId::ROOT).or_default().maximized = Some(maximized);
+    };
+    window(&mut h, true);
+    h.set_size(vec2(1900.0, 1000.0));
+    h.run_steps(60);
+    let kept = load().settings.workspace;
+    assert_eq!((kept.window, kept.maximized), ([1200.0, 700.0], true));
+
+    // The last changes are saved when the app closes.
+    h.state_mut().library.advance = false;
+    h.state_mut().painting.brush.size = 13.0;
+    h.run_steps(2);
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+
+    let h = start();
+    assert_eq!(width(&h, LIBRARY), wider);
+    assert_eq!(width(&h, TOOLS), tools);
+    let app = h.state();
+    assert!(!app.library.advance);
+    assert_eq!(app.painting.brush.size, 13.0);
+    assert!(!app.painting.brush.erase);
+    assert_eq!(app.retouch_tool.brush.method, Method::Copy);
+    assert_eq!(app.retouch_tool.sensitivity, 80.0);
 }
 
 #[test]
@@ -1799,8 +1874,12 @@ fn filter_and_context_menu() {
     choose(&mut h, "Unrated");
     assert_eq!(current(&h), "d.ARW");
     choose(&mut h, "All photos");
+    let file = folder.0.join("settings.json");
+    let load = || SettingsDialog::new(Some(file.clone()), None, None);
+    h.state_mut().settings = load();
     choose(&mut h, "Next photo after rating");
     press(&mut h, Key::Escape);
+    assert!(!load().settings.advance, "must be kept for the next start");
 
     // Without automatic advance, the photo stays selected.
     choose(&mut h, "a.ARW");

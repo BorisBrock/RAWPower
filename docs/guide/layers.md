@@ -112,7 +112,7 @@ shows the size of the brush. Inside of the inner one, it has its full strength.
 | Start again | Click "Clear mask" |
 
 The mouse wheel still zooms. Size, softness and strength are for the next stroke, and
-do not change what is already painted.
+do not change what is already painted. The app remembers them for the next start.
 
 ## Arrange the layers
 

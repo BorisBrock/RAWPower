@@ -22,6 +22,7 @@ use crate::{
     icon,
     theme::{self, Accent, Look, Theme},
     tools::{card, matches, search_field},
+    workspace::Workspace,
 };
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -137,8 +138,11 @@ pub struct Settings {
     pub reopen_folder: bool,
     /// How the list of photos is divided. Chosen there, not in the dialog.
     pub grouping: Grouping,
+    /// Whether rating a photo moves on to the next one. Chosen in the list as well.
+    pub advance: bool,
     /// The shape used last in the crop tool, as an index in `ASPECTS`; `None` if free.
     pub crop_aspect: Option<usize>,
+    pub workspace: Workspace,
 }
 
 impl Default for Settings {
@@ -147,7 +151,9 @@ impl Default for Settings {
             look: Look::default(),
             reopen_folder: true,
             grouping: Grouping::default(),
+            advance: true,
             crop_aspect: None,
+            workspace: Workspace::default(),
         }
     }
 }
@@ -169,8 +175,15 @@ impl Settings {
                 .and_then(Value::as_bool)
                 .unwrap_or(Self::default().reopen_folder),
             grouping: Grouping::ALL.into_iter().find(grouping).unwrap_or_default(),
+            advance: json
+                .get("advance")
+                .and_then(Value::as_bool)
+                .unwrap_or(Self::default().advance),
             crop_aspect: name("crop_aspect")
                 .and_then(|name| ASPECTS.iter().position(|aspect| aspect.0 == name)),
+            workspace: json
+                .get("workspace")
+                .map_or_else(Workspace::default, Workspace::from_json),
         }
     }
 
@@ -180,7 +193,9 @@ impl Settings {
             "accent": self.look.accent.name(),
             "reopen_folder": self.reopen_folder,
             "grouping": self.grouping.name(),
+            "advance": self.advance,
             "crop_aspect": self.crop_aspect.map(|index| ASPECTS[index].0),
+            "workspace": self.workspace.to_json(),
         })
     }
 }
@@ -205,6 +220,9 @@ pub struct SettingsDialog {
     pub settings: Settings,
     /// Where the settings are saved.
     file: Option<PathBuf>,
+    /// As on the previous frame, and when it last changed, if that is not saved yet.
+    last_workspace: Option<Workspace>,
+    workspace_changed: Option<f64>,
     is_open: bool,
     group: Group,
     search: String,
@@ -234,6 +252,8 @@ impl SettingsDialog {
         Self {
             settings: json.map_or_else(Settings::default, |json| Settings::from_json(&json)),
             file,
+            last_workspace: None,
+            workspace_changed: None,
             is_open: false,
             group: Group::General,
             search: String::new(),
@@ -297,12 +317,56 @@ impl SettingsDialog {
             .map_err(|error| format!("Could not save the settings: {error}"))
     }
 
+    /// Remembers whether rating a photo moves on to the next one.
+    pub fn set_advance(&mut self, advance: bool) -> Result<(), String> {
+        if self.settings.advance == advance {
+            return Ok(());
+        }
+        self.settings.advance = advance;
+        self.save()
+            .map_err(|error| format!("Could not save the settings: {error}"))
+    }
+
     /// Remembers the shape for the next photo that is cropped.
     pub fn set_crop_aspect(&mut self, aspect: Option<usize>) -> Result<(), String> {
         if self.settings.crop_aspect == aspect {
             return Ok(());
         }
         self.settings.crop_aspect = aspect;
+        self.save()
+            .map_err(|error| format!("Could not save the settings: {error}"))
+    }
+
+    /// Saves the workspace once it has not changed for `delay` seconds. Returns how many
+    /// of them are left.
+    pub fn set_workspace(
+        &mut self,
+        workspace: Workspace,
+        now: f64,
+        delay: f64,
+    ) -> Result<Option<f64>, String> {
+        // What the window makes of the settings at the start is no change.
+        if self.last_workspace.is_some_and(|last| last != workspace) {
+            self.workspace_changed = Some(now);
+        }
+        self.last_workspace = Some(workspace);
+        let Some(changed) = self.workspace_changed else {
+            return Ok(None);
+        };
+        let remaining = changed + delay - now;
+        if remaining > 0.0 {
+            return Ok(Some(remaining));
+        }
+        self.save_workspace().map(|()| None)
+    }
+
+    /// Saves the last changes of the workspace now, if there are any.
+    pub fn save_workspace(&mut self) -> Result<(), String> {
+        let changed = self.workspace_changed.take().and(self.last_workspace);
+        let Some(workspace) = changed.filter(|new| *new != self.settings.workspace) else {
+            return Ok(());
+        };
+        self.settings.workspace = workspace;
         self.save()
             .map_err(|error| format!("Could not save the settings: {error}"))
     }
@@ -608,6 +672,7 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{brush, heal::Method, retouch};
 
     #[test]
     fn settings_survive_saving_and_damage() {
@@ -618,13 +683,36 @@ mod tests {
             },
             reopen_folder: false,
             grouping: Grouping::Time,
+            advance: false,
             crop_aspect: Some(4),
+            workspace: Workspace {
+                window: [1000.5, 700.0],
+                maximized: true,
+                library: 200.0,
+                tools: 400.0,
+                brush: brush::Brush {
+                    size: 10.0,
+                    softness: 20.0,
+                    strength: 30.0,
+                    ..Default::default()
+                },
+                retouch: retouch::Brush {
+                    method: Method::Copy,
+                    size: 40.0,
+                    softness: 60.0,
+                },
+                sensitivity: 70.0,
+            },
         };
         assert_eq!(Settings::from_json(&settings.to_json()), settings);
         let odd = json!({"theme": 3, "accent": "Blue"});
         let read = Settings::from_json(&odd).look;
         assert_eq!((read.theme, read.accent), (Theme::Dark, Accent::Blue));
         assert_eq!(Settings::from_json(&json!([])), Settings::default());
+        let odd = json!({"workspace": {"window": {"width": 1, "height": "x"}, "brush": 3}});
+        let read = Settings::from_json(&odd).workspace;
+        assert_eq!(read.window, [900.0, 900.0]);
+        assert_eq!(read.brush, brush::Brush::default());
     }
 
     #[test]

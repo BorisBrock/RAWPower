@@ -13,6 +13,7 @@ The photo itself never changes: every spot can be moved, changed or deleted at a
 
 The circle at the pointer should be a bit larger than the spot. Press ++bracket-left++ or
 ++bracket-right++ to change it, or hold ++shift++ and turn the mouse wheel.
+The app remembers the size and the other settings for the next start.
 
 Longer things, such as hairs and scratches, can be painted over. For a straight line, such as
 a cable, click one end, and then the other one with ++shift++.

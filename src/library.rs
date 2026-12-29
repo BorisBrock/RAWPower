@@ -131,7 +131,7 @@ pub struct Library {
     shown: Vec<usize>,
     filter: Filter,
     /// Whether rating a photo with the keyboard moves on to the next one.
-    advance: bool,
+    pub advance: bool,
     pub grouping: Grouping,
     /// `None` until all photos are compared.
     groups: Option<Groups>,

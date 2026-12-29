@@ -96,27 +96,28 @@ enum Drag {
 
 /// How new spots are, which stays the same for all photos.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Brush {
-    method: Method,
+pub struct Brush {
+    pub method: Method,
     /// From 0 to 100.
-    size: f64,
-    softness: f64,
+    pub size: f64,
+    pub softness: f64,
 }
 
-const USUAL: Brush = Brush {
+pub const USUAL: Brush = Brush {
     method: Method::Heal,
     size: 28.0,
     softness: 20.0,
 };
+pub const USUAL_SENSITIVITY: f64 = 50.0;
 
 pub struct Retouch {
     /// Whether the user is retouching at the moment.
     pub is_open: bool,
     /// Whether the photo is shown so that dust is easy to see.
     pub show_spots: bool,
-    brush: Brush,
+    pub brush: Brush,
     /// From 0 to 100.
-    sensitivity: f64,
+    pub sensitivity: f64,
     /// All others are only about the current photo. A position in its list.
     selected: Option<usize>,
     /// Finds sources, once it is there.
@@ -139,7 +140,7 @@ impl Default for Retouch {
             is_open: false,
             show_spots: false,
             brush: USUAL,
-            sensitivity: 50.0,
+            sensitivity: USUAL_SENSITIVITY,
             selected: None,
             small: None,
             drag: None,
@@ -648,7 +649,8 @@ impl Retouch {
         if self.dust.as_ref().is_some_and(|dust| !dust.is_empty()) {
             let before = self.sensitivity;
             ui.add(
-                SettingSlider::new(&mut self.sensitivity, 0.0..=100.0, "Sensitivity").default(50.0),
+                SettingSlider::new(&mut self.sensitivity, 0.0..=100.0, "Sensitivity")
+                    .default(USUAL_SENSITIVITY),
             );
             if self.sensitivity != before {
                 self.apply_sensitivity(spots);

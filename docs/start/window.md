@@ -33,7 +33,7 @@
 Press ++f1++ at any time to open this help.
 
 You can drag the lines between the three areas to make the side panels wider or
-narrower.
+narrower. The app remembers their widths and the size of the window.
 
 ## The buttons for editing
 

@@ -52,6 +52,7 @@ mod theme;
 mod thumbnails;
 mod tools;
 mod viewer;
+mod workspace;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -63,7 +64,7 @@ use std::{
 };
 
 use auto::Auto;
-use brush::{Stroke, Strokes};
+use brush::{Brush, Stroke, Strokes};
 use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
 use denoise::Denoiser;
@@ -350,6 +351,17 @@ impl App {
         self.mask_finder = renderer.map(|r| MaskFinder::new(ctx, r, engine, folder));
     }
 
+    /// Continues with what was saved.
+    fn use_settings(&mut self, settings: SettingsDialog) {
+        let saved = settings.settings;
+        self.library.set_grouping(saved.grouping);
+        self.library.advance = saved.advance;
+        self.painting.brush = saved.workspace.brush;
+        self.retouch_tool.brush = saved.workspace.retouch;
+        self.retouch_tool.sensitivity = saved.workspace.sensitivity;
+        self.settings = settings;
+    }
+
     /// Reads the folder opened last from `file`, and keeps it there from now on.
     fn load_last_folder(&mut self, file: PathBuf) {
         self.last_folder = fs::read_to_string(&file).ok().map(PathBuf::from);
@@ -460,9 +472,11 @@ impl App {
         // Always leaves some room for the photo.
         let max_width = ctx.content_rect().width() * 0.4;
 
-        SidePanel::left("library")
+        // Only for the start. Then, egui knows them.
+        let widths = self.settings.settings.workspace;
+        SidePanel::left(workspace::LIBRARY)
             .resizable(true)
-            .default_width(310.0)
+            .default_width(widths.library)
             .width_range(170.0..=max_width.max(170.0))
             .frame(panel)
             .show(ctx, |ui| {
@@ -483,6 +497,9 @@ impl App {
             self.warning = Some(error);
         }
         if let Err(error) = self.settings.set_grouping(self.library.grouping) {
+            self.warning = Some(error);
+        }
+        if let Err(error) = self.settings.set_advance(self.library.advance) {
             self.warning = Some(error);
         }
         if self.library.take_trash_request() {
@@ -527,9 +544,9 @@ impl App {
         let (compare, hidden) = (self.compare, self.hidden.clone());
         let (selected, show_mask) = (self.selected, self.show_mask);
         let mut clipping = self.clipping;
-        SidePanel::right("tools")
+        SidePanel::right(workspace::TOOLS)
             .resizable(true)
-            .default_width(330.0)
+            .default_width(widths.tools)
             .width_range(270.0..=max_width.max(270.0))
             .frame(panel)
             .show(ctx, |ui| match &mut self.crop_tool {
@@ -581,6 +598,7 @@ impl App {
             self.record_changes();
         }
         self.autosave(ctx);
+        self.keep_workspace(ctx);
         self.was_typing = is_typing(ctx);
         if choose_folder {
             return Some(Pick::Export);
@@ -1830,6 +1848,27 @@ impl App {
         }
     }
 
+    /// Saves the sizes and brushes shortly after the last change.
+    fn keep_workspace(&mut self, ctx: &egui::Context) {
+        let mut workspace = self.settings.settings.workspace;
+        workspace.measure(ctx);
+        workspace.brush = Brush {
+            erase: false,
+            click: false,
+            ..self.painting.brush
+        };
+        workspace.retouch = self.retouch_tool.brush;
+        workspace.sensitivity = self.retouch_tool.sensitivity;
+        let now = ctx.input(|i| i.time);
+        match self.settings.set_workspace(workspace, now, SAVE_DELAY) {
+            Ok(None) => {}
+            Ok(Some(remaining)) => {
+                ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+            }
+            Err(error) => self.warning = Some(error),
+        }
+    }
+
     /// Zoom at the left, editing in the middle and the export at the right.
     fn toolbar(&mut self, ui: &mut Ui) {
         const GAP: f32 = 12.0;
@@ -2530,6 +2569,9 @@ impl eframe::App for App {
         // Dropping `saver` afterwards waits until everything is written.
         self.finish_crop(Some(Action::Done));
         self.save();
+        if let Err(error) = self.settings.save_workspace() {
+            eprintln!("{error}");
+        }
     }
 }
 
@@ -2589,13 +2631,18 @@ fn main() -> eframe::Result {
     let files = shared_files();
     // Until the app is closed, and everything is saved.
     let _lock = lock::hold(&files.lock);
+    let (thumbnails, denoised) = (files.thumbnails, files.denoised);
+    let file = dirs::config_dir().map(|dir| dir.join("raw-power/settings.json"));
+    let settings = SettingsDialog::new(file, thumbnails.clone(), denoised.clone());
+    let workspace = settings.settings.workspace;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon::for_window())
             // Wayland takes the icon from `raw-power.desktop` instead.
             .with_app_id("raw-power")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([900.0, 500.0]),
+            .with_inner_size(workspace.window)
+            .with_maximized(workspace.maximized)
+            .with_min_inner_size(workspace::MIN_WINDOW),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: wgpu_options(),
         ..Default::default()
@@ -2604,13 +2651,9 @@ fn main() -> eframe::Result {
         TITLE,
         options,
         Box::new(|cc| {
-            let (thumbnails, denoised) = (files.thumbnails, files.denoised);
-            let file = dirs::config_dir().map(|dir| dir.join("raw-power/settings.json"));
-            let settings = SettingsDialog::new(file, thumbnails.clone(), denoised.clone());
             theme::apply(&cc.egui_ctx, settings.settings.look);
             let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), thumbnails);
-            app.library.set_grouping(settings.settings.grouping);
-            app.settings = settings;
+            app.use_settings(settings);
             if dirs::data_dir().is_some() {
                 if let Some(folder) = files.model.parent() {
                     app.enable_smart_masks(&cc.egui_ctx, folder);
