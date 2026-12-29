@@ -4493,7 +4493,7 @@ fn landscape(width: usize, height: usize, seed: f32) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// Writes target/app.png, which is also the picture in the README.
+/// Writes target/app.png and pictures of the tools.
 #[test]
 #[ignore]
 fn screenshot() {
@@ -7360,4 +7360,174 @@ fn retouch_screenshot() {
     h.hover_at(pos2(700.0, 420.0));
     h.run_steps(30);
     h.render().unwrap().save("target/retouch.png").unwrap();
+}
+
+/// Writes the pictures in the README and on the home page of the help to target/showcase.
+/// The photos are those in docs/reference/credits.md, at most 8192 pixels wide.
+/// `SAMPLES=~/Pictures/raw-power-samples NETWORKS=~/.local/share/raw-power/models cargo test
+/// showcase -- --ignored`
+#[test]
+#[ignore]
+fn showcase() {
+    let (Some(samples), Some(networks)) =
+        (std::env::var_os("SAMPLES"), std::env::var_os("NETWORKS"))
+    else {
+        println!("SAMPLES or NETWORKS not set, skipped");
+        return;
+    };
+    let networks = PathBuf::from(networks);
+    // Copies, as the edits are saved next to the photos.
+    let parent = Folder::new("showcase");
+    let folder = parent.0.join("Nature");
+    fs::create_dir(&folder).unwrap();
+    for file in fs::read_dir(samples).unwrap().flatten() {
+        if file.path().is_file() {
+            fs::copy(file.path(), folder.join(file.file_name())).unwrap();
+        }
+    }
+    fs::create_dir_all("target/showcase").unwrap();
+    let mut h = gpu_harness(None);
+    h.set_pixels_per_point(2.0);
+    h.step();
+    h.set_size(SIZE);
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.enable_smart_masks(&ctx, &networks);
+    app.enable_denoise(&ctx, networks.join("okeinla-1.0.onnx"), None);
+
+    h.state_mut().library.set_grouping(Grouping::Off);
+    h.state_mut().open(&ctx, folder.clone());
+    wait_until(&mut h, |app| app.library.loaded_count() >= 12);
+    let open = |h: &mut Harness<'_, App>, name: &str| {
+        let photo = folder.join(name);
+        assert!(h.state_mut().library.select_path(&photo));
+        wait_until(h, |app| app.loader.as_ref().unwrap().is_complete(&photo));
+        h.state_mut().tools.tab = Tab::Light;
+        h.run_steps(30);
+    };
+    // Without the list of photos and the toolbar, which would be too small to read.
+    let small = vec2(956.0, 486.0);
+    let render = |h: &mut Harness<'_, App>| {
+        h.run_steps(30);
+        let image = h.render().unwrap();
+        let is_small = image.width() == 2 * small.x as u32;
+        let (x, y) = if is_small { (512, 98) } else { (0, 0) };
+        let (width, height) = (image.width() - x, image.height() - y);
+        let image = image::imageops::crop_imm(&image, x, y, width, height).to_image();
+        image::DynamicImage::from(image).into_rgb8()
+    };
+    let save = |image: &image::RgbImage, name: &str| {
+        let file = fs::File::create(format!("target/showcase/{name}.jpg")).unwrap();
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(file, 88);
+        image.write_with_encoder(encoder).unwrap();
+    };
+    let look_at = |h: &mut Harness<'_, App>, zoom: f32, place: [f32; 2]| {
+        h.run_steps(5);
+        h.state_mut().view.set_zoom(zoom);
+        h.state_mut().view.move_to(place.into());
+    };
+    // The positions of labels are in pixels, but those of the mouse in points.
+    let press = |h: &mut Harness<'_, App>, name: &str| {
+        let at = h.get_by_label(name).rect().center() / 2.0;
+        click(h, at);
+        h.run_steps(20);
+    };
+    let toggle = |h: &mut Harness<'_, App>, names: &[&str]| {
+        for name in names {
+            // Not in the middle, where the buttons of the layers are.
+            let at = h.get_by_label(name).rect().left_center() / 2.0 + vec2(30.0, 0.0);
+            click(h, at);
+            h.run_steps(20);
+        }
+    };
+
+    open(&mut h, "grand-canyon.jpg");
+    h.state_mut().values[..8].copy_from_slice(&[0.2, 0.0, 15.0, -30.0, 35.0, 0.0, 0.0, 20.0]);
+    save(&render(&mut h), "screenshot");
+
+    open(&mut h, "san-juan-valley.jpg");
+    let light = Look {
+        theme: Theme::Light,
+        ..Look::default()
+    };
+    theme::apply(&ctx, light);
+    save(&render(&mut h), "interface");
+    theme::apply(&ctx, Look::default());
+
+    toggle(&mut h, &["Navigator", "Layers"]);
+    h.set_size(small);
+    open(&mut h, "grand-canyon.jpg");
+    h.state_mut().tools.search = "tone curve".to_owned();
+    h.state_mut().values.curves[0] =
+        Curve::from_points(&[[0.0, 0.0], [25.0, 19.0], [72.0, 80.0], [100.0, 100.0]]).unwrap();
+    look_at(&mut h, 0.15, [0.65, 0.5]);
+    save(&render(&mut h), "editing");
+
+    toggle(&mut h, &["Histogram"]);
+    open(&mut h, "beech-forest.jpg");
+    for (wheel, values) in [[215.0, 40.0, -10.0], [40.0, 15.0, 0.0], [50.0, 45.0, 5.0]]
+        .into_iter()
+        .enumerate()
+    {
+        for (i, value) in graded(wheel, values) {
+            h.state_mut().values[i] = value;
+        }
+    }
+    h.state_mut().tools.search = "color grading".to_owned();
+    look_at(&mut h, 0.23, [0.45, 0.5]);
+    save(&render(&mut h), "color");
+
+    // The original at the left, and the result at the right.
+    open(&mut h, "egret.nef");
+    h.state_mut().tools.search = "noise".to_owned();
+    h.state_mut().values[0] = 1.0;
+    look_at(&mut h, 2.0, [0.505, 0.195]);
+    let mut denoised = render(&mut h);
+    h.state_mut().values[DENOISE] = 100.0;
+    let photo = folder.join("egret.nef");
+    wait_until(&mut h, |app| {
+        let photo = app.loader.as_ref().unwrap().get(&photo);
+        photo.is_some_and(|photo| photo.unwrap().is_denoised())
+    });
+    let after = render(&mut h);
+    let middle = (after.width() - 2 * 256) / 2;
+    for (x, y, pixel) in denoised.enumerate_pixels_mut() {
+        if x.abs_diff(middle) < 2 {
+            *pixel = image::Rgb([255; 3]);
+        } else if x > middle {
+            *pixel = *after.get_pixel(x, y);
+        }
+    }
+    save(&denoised, "denoise");
+    h.state_mut().tools.search.clear();
+    h.run_steps(5);
+
+    toggle(&mut h, &["Layers"]);
+    open(&mut h, "squirrel.jpg");
+    press(&mut h, "+ Add layer");
+    press(&mut h, "Subject auto-detection");
+    wait_until(&mut h, |app| {
+        assert_eq!(app.warning, None);
+        app.layers
+            .get()
+            .iter()
+            .any(|layer| match &layer.mask.shape {
+                Shape::Brush(strokes) => strokes.iter().count() == 1,
+                _ => false,
+            })
+    });
+    look_at(&mut h, 0.21, [0.46, 0.5]);
+    h.hover_at(pos2(5.0, 5.0));
+    save(&render(&mut h), "selection");
+
+    open(&mut h, "tufa.cr2");
+    open_retouch(&mut h);
+    press(&mut h, "Find dust");
+    h.run_steps(2);
+    wait_until(&mut h, |app| app.retouch_tool.search().is_none());
+    wait_for_spots(&mut h);
+    println!("{} spots", h.state().retouch.len());
+    look_at(&mut h, 0.4, [0.78, 0.25]);
+    h.hover_at(pos2(400.0, 470.0));
+    save(&render(&mut h), "spots");
 }

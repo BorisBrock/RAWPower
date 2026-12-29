@@ -35,10 +35,10 @@ Get the newest version from the
 The lens database is not included. Without it, most lenses
 [cannot be corrected](../guide/lens.md).
 
-!!! note "Tested on Linux only"
+!!! note "Tested on Linux and Windows"
 
-    The app may also work on Windows and macOS, but nobody has tested that so
-    far. [Reports are welcome](https://github.com/BorisBrock/RawPower/issues).
+    The app may also work on macOS, but nobody has tested that so far.
+    [Reports are welcome](https://github.com/BorisBrock/RawPower/issues).
 
 ## Build it yourself
 

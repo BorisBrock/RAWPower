@@ -19,7 +19,7 @@ Your originals are never changed.
 
 </div>
 
-![The Raw Power window with a folder of photos, the main view and the editing tools](screenshot.png){ .rp-shot }
+![The Raw Power window with a folder of photos, the main view and the editing tools](screenshot.jpg){ .rp-shot }
 
 <div class="grid cards" markdown>
 
@@ -105,7 +105,7 @@ Your originals are never changed.
 
 </div>
 
-!!! note "Raw Power is at an early stage"
+!!! note "Something does not work as it should?"
 
-    Something does not work as it should? Please
+    Please
     [report it](https://github.com/BorisBrock/RawPower/issues).

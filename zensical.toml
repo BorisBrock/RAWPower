@@ -40,6 +40,7 @@ nav = [
     { "Settings" = "reference/settings.md" },
     { "Files and folders" = "reference/files.md" },
     { "Troubleshooting" = "reference/troubleshooting.md" },
+    { "Photo credits" = "reference/credits.md" },
   ] },
 ]
 

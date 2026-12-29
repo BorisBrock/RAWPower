@@ -1,16 +1,16 @@
 # The window
 
 <div class="rp-tour">
-<img class="rp-shot" src="../screenshot.png" alt="The window, with numbers for the parts described below">
-<span style="left:20%;top:3.4%">1</span>
-<span style="left:12%;top:8%">2</span>
-<span style="left:12%;top:18%">3</span>
-<span style="left:41%;top:3%">4</span>
+<img class="rp-shot" src="../screenshot.jpg" alt="The window, with numbers for the parts described below">
+<span style="left:14.5%;top:3.4%">1</span>
+<span style="left:9%;top:12.9%">2</span>
+<span style="left:16%;top:39%">3</span>
+<span style="left:69%;top:3%">4</span>
 <span style="left:50%;top:65%">5</span>
 <span style="left:92%;top:3.4%">6</span>
 <span style="left:92%;top:9.2%">7</span>
 <span style="left:92%;top:31%">8</span>
-<span style="left:76%;top:66.5%">9</span>
+<span style="left:79.3%;top:66.5%">9</span>
 </div>
 
 1.  **Open folder, import and settings.** "Import…" [copies photos](../guide/import.md) from a
