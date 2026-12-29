@@ -3922,6 +3922,37 @@ fn navigator_can_be_collapsed() {
     assert!(!has_slider(&h, "Zoom"));
 }
 
+#[test]
+fn collapsed_sections_share_a_row() {
+    let mut h = app(0.0);
+    let height = |h: &Harness<'_, App>, name| h.get_by_label(name).rect().top();
+    let tabs = height(&h, "Favorites");
+    for name in ["Navigator", "Layers", "Histogram"] {
+        h.get_by_label(name).click();
+        h.run();
+    }
+    let row = height(&h, "Histogram");
+    assert_eq!(height(&h, "Navigator"), row);
+    assert_eq!(height(&h, "Layers"), row);
+    let collapsed = height(&h, "Favorites");
+    assert!(collapsed < row + 60.0 && collapsed < tabs);
+
+    // An open one moves below the others.
+    h.get_by_label("Navigator").click();
+    h.run();
+    assert!(has_slider(&h, "Zoom"));
+    assert_eq!(height(&h, "Histogram"), row);
+    assert_eq!(height(&h, "Layers"), row);
+    assert!(height(&h, "Navigator") > row);
+
+    // Without a row if all are open.
+    for name in ["Histogram", "Layers"] {
+        h.get_by_label(name).click();
+        h.run();
+    }
+    assert_eq!(height(&h, "Favorites"), tabs);
+}
+
 /// The frame on the screen. The crop tool must be active.
 fn frame(h: &Harness<'_, App>) -> Rect {
     let area = canvas_while_cropping(h);
@@ -5818,6 +5849,24 @@ fn layers_screenshot() {
     drag(&mut h, at, at + vec2(30.0, 10.0), Modifiers::NONE);
     h.run();
     h.render().unwrap().save("target/layers.png").unwrap();
+    for name in ["Histogram", "Navigator", "Layers"] {
+        // Not in the middle, where the buttons of the layers are.
+        let at = h.get_by_label(name).rect().left_center() + vec2(30.0, 0.0);
+        click(&mut h, at);
+        h.run();
+    }
+    let file = "target/sections-collapsed.png";
+    h.render().unwrap().save(file).unwrap();
+    let edge = pos2(SIZE.x - 330.0, 600.0);
+    drag(&mut h, edge, edge + vec2(100.0, 0.0), Modifiers::NONE);
+    h.state_mut().selected = BACKGROUND;
+    h.run();
+    let file = "target/sections-collapsed-narrow.png";
+    h.render().unwrap().save(file).unwrap();
+    h.get_by_label("Navigator").click();
+    h.run();
+    let file = "target/sections-one-open.png";
+    h.render().unwrap().save(file).unwrap();
 }
 
 /// A mask with one stroke through these places.

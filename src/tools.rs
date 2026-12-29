@@ -14,7 +14,9 @@ use std::{
 use eframe::egui::{
     Align, Align2, Button, Color32, CursorIcon, FontId, Frame, Grid, Id, Key, KeyboardShortcut,
     Label, Layout, Margin, Modifiers, Pos2, ProgressBar, Rect, Response, RichText, ScrollArea,
-    Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
 };
 use serde_json::{Value, json};
 
@@ -1141,19 +1143,26 @@ impl ToolsPanel {
     fn contents(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         ui.spacing_mut().item_spacing.y = 10.0;
         search_field(ui, &mut self.search, Id::new("tool search"), "Search tools");
-        section(ui, "Histogram", "", &mut self.layout.histogram, |ui| {
-            *photo.shown_clipping =
-                histogram::show(ui, photo.histogram, photo.info, photo.color, photo.clipping);
-        });
+        self.collapsed_sections(ui, photo);
+        if self.layout.histogram {
+            section(ui, "Histogram", "", &mut self.layout.histogram, |ui| {
+                *photo.shown_clipping =
+                    histogram::show(ui, photo.histogram, photo.info, photo.color, photo.clipping);
+            });
+        }
         let zoom = match &photo.picture {
             Picture::Photo(_) if photo.view.is_fit() => "Fit".to_owned(),
             Picture::Photo(_) => format!("{:.0}%", photo.view.zoom() * 100.0),
             _ => String::new(),
         };
-        section(ui, "Navigator", &zoom, &mut self.layout.navigator, |ui| {
-            navigator::show(ui, photo.view, &photo.picture, *photo.crop, &photo.shown);
-        });
-        self.layers_section(ui, photo);
+        if self.layout.navigator {
+            section(ui, "Navigator", &zoom, &mut self.layout.navigator, |ui| {
+                navigator::show(ui, photo.view, &photo.picture, *photo.crop, &photo.shown);
+            });
+        }
+        if self.layout.layers {
+            self.layers_section(ui, photo);
+        }
         let searching = !self.search.trim().is_empty();
         if !searching {
             self.tabs(ui, photo);
@@ -1211,11 +1220,58 @@ impl ToolsPanel {
         request
     }
 
+    /// The sections that are collapsed share a single row, to leave more space for the tools.
+    fn collapsed_sections(&mut self, ui: &mut Ui, photo: &PanelPhoto) {
+        let layout = &mut self.layout;
+        if layout.histogram && layout.navigator && layout.layers {
+            return;
+        }
+        // It must always be clear what the tools change.
+        let layer = photo.layers.find(photo.layer);
+        let layer = layer.filter(|layer| layer.id != BACKGROUND);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                // All three names fit even if the panel is as narrow as possible.
+                let (gap, size) = match ui.available_width() {
+                    ..260.0 => (8.0, 12.0),
+                    _ => (12.0, 14.0),
+                };
+                ui.spacing_mut().item_spacing.x = gap;
+                for (name, open, layer) in [
+                    ("Histogram", &mut layout.histogram, None),
+                    ("Navigator", &mut layout.navigator, None),
+                    ("Layers", &mut layout.layers, layer),
+                ] {
+                    if *open {
+                        continue;
+                    }
+                    let (text, color) = match layer {
+                        Some(layer) => (layer.name.as_str(), theme::accent()),
+                        None => (name, theme::text()),
+                    };
+                    let font = FontId::proportional(size);
+                    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+                    job.wrap = TextWrapping::truncate_at_width(ui.available_width() - 18.0);
+                    let text = ui.painter().layout_job(job);
+                    let width = 18.0 + text.size().x;
+                    let (rect, mut response) = header(ui, width, name, Some(false));
+                    let corner = rect.left_center() + vec2(18.0, -text.size().y / 2.0);
+                    ui.painter().galley(corner, text, color);
+                    if let Some(layer) = layer {
+                        let hint = format!("The tools change the layer \"{}\"", layer.name);
+                        response = response.on_hover_text(hint);
+                    }
+                    *open = response.clicked();
+                }
+            });
+        });
+    }
+
     /// Like the other sections, but with buttons at the right.
     fn layers_section(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) {
         card(ui, |ui| {
             let open = &mut self.layout.layers;
-            let (rect, response) = header(ui, "Layers", Some(*open));
+            let (rect, response) = header(ui, ui.available_width(), "Layers", Some(*open));
             let left = rect.left_center() + vec2(18.0, 0.0);
             let font = FontId::proportional(14.0);
             ui.painter()
@@ -1246,11 +1302,6 @@ impl ToolsPanel {
                         );
                     });
                 }
-            } else if let Some(layer) = photo.layers.find(photo.layer) {
-                // It must always be clear what the tools change.
-                right.set_max_width(rect.width() - 80.0);
-                let text = RichText::new(&layer.name).color(theme::accent());
-                right.add(Label::new(text).truncate());
             }
         });
     }
@@ -1406,7 +1457,7 @@ impl ToolsPanel {
         photo: &mut PanelPhoto,
     ) {
         let arrow = (!searching).then_some(open);
-        let (rect, mut response) = header(ui, tool.name, arrow);
+        let (rect, mut response) = header(ui, ui.available_width(), tool.name, arrow);
         if !tool.hint.is_empty() {
             response = response.on_hover_text(tool.hint);
         }
@@ -1541,10 +1592,10 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) {
         });
 }
 
-/// A card above the tabs, which can be collapsed. `note` is at the right.
+/// An open card above the tabs, which can be collapsed. `note` is at the right.
 fn section(ui: &mut Ui, name: &str, note: &str, open: &mut bool, add: impl FnOnce(&mut Ui)) {
     card(ui, |ui| {
-        let (rect, response) = header(ui, name, Some(*open));
+        let (rect, response) = header(ui, ui.available_width(), name, Some(*open));
         let left = rect.left_center() + vec2(18.0, 0.0);
         let font = FontId::proportional(14.0);
         ui.painter()
@@ -1563,8 +1614,8 @@ fn section(ui: &mut Ui, name: &str, note: &str, open: &mut bool, add: impl FnOnc
 
 /// A row that expands or collapses what is below it. `open` is `None` if it
 /// always stays open.
-fn header(ui: &mut Ui, name: &str, open: Option<bool>) -> (Rect, Response) {
-    let size = vec2(ui.available_width(), HEADER_HEIGHT);
+fn header(ui: &mut Ui, width: f32, name: &str, open: Option<bool>) -> (Rect, Response) {
+    let size = vec2(width, HEADER_HEIGHT);
     let sense = match open {
         Some(_) => Sense::click(),
         None => Sense::hover(),

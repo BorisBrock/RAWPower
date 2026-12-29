@@ -51,8 +51,11 @@ these buttons.
 
 ![The tab Light with the tool Tone](../images/light-tab.png){ .rp-shot .rp-side width="329" }
 
-- **Collapse or expand** a tool by clicking its name. This also works for the
-  histogram, the navigator and the [layers](../guide/layers.md).
+- **Collapse or expand** a tool by clicking its name.
+- **Make room for the tools** by collapsing the histogram, the navigator or the
+  [layers](../guide/layers.md) in the same way. They then share a single row below the
+  search. Click a name there to open it again. If the tools change a layer, the row shows
+  the name of that layer instead of "Layers".
 - **Add it to your favorites** with its star. They are in the first tab.
 - **Reset the whole tool** with the round arrow next to the star. It appears
   once you have changed something.
