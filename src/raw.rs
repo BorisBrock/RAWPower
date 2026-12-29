@@ -11,7 +11,7 @@ use rawler::{
     imgop::{
         Rect,
         develop::{Intermediate, ProcessingStep, RawDevelop},
-        matrix::{multiply, normalize},
+        matrix::{multiply, normalize, pseudo_inverse},
         xyz::{Illuminant, SRGB_TO_XYZ_D65},
     },
     rawimage::{RawImage, RawImageData, RawPhotometricInterpretation},
@@ -117,7 +117,7 @@ pub fn denoised(
 
     let clean = denoise(&mosaic)?;
     let overexposed = overexposed(&mosaic);
-    let limits = highlight_limits([0, 1, 2].map(|color| raw.wb_coeffs[color]));
+    let gains = [0, 1, 2].map(|color| raw.wb_coeffs[color]);
     let (left, top) = mosaic.offset;
     let width = image.width;
     let rows = image.data.par_chunks_exact_mut(width).skip(top);
@@ -129,7 +129,7 @@ pub fn denoised(
                 // the model.
                 let original = overexposed[y / 2 * (mosaic.width / 2) + x / 2];
                 for color in 0..3 {
-                    let clean = clean[color].min(limits[color]);
+                    let clean = limit_highlight(clean[color], color, *clean, gains);
                     pixel[color] = clean + (pixel[color] - clean) * original;
                 }
             }
@@ -275,7 +275,78 @@ fn develop(raw: &RawImage) -> Result<Intermediate, String> {
     let mut develop = RawDevelop::default();
     let done = [ProcessingStep::Rescale, ProcessingStep::SRgb];
     develop.steps.retain(|step| !done.contains(step));
-    develop.develop_intermediate(raw).map_err(|e| e.to_string())
+    // rawler would turn bright, colourful areas white, with a hard edge.
+    let matrix = camera_to_srgb(raw);
+    if matrix.is_some() {
+        let own = [ProcessingStep::WhiteBalance, ProcessingStep::Calibrate];
+        develop.steps.retain(|step| !own.contains(step));
+    }
+    let mut image = develop
+        .develop_intermediate(raw)
+        .map_err(|e| e.to_string())?;
+    if let (Some(matrix), Intermediate::ThreeColor(image)) = (matrix, &mut image) {
+        image.data.par_iter_mut().for_each(|pixel| {
+            let [r, g, b] = *pixel;
+            *pixel = compress_gamut(matrix.map(|row| row[0] * r + row[1] * g + row[2] * b));
+        });
+    }
+    Ok(image)
+}
+
+/// White balance and colour matrix in one. `None` if the photo does not have three
+/// colours, or the camera is unknown.
+fn camera_to_srgb(raw: &RawImage) -> Option<[[f32; 3]; 3]> {
+    let three_colors = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(config) => config.cfa.is_rgb(),
+        _ => raw.cpp == 3,
+    };
+    let matrices = &raw.color_matrix;
+    let matrix = matrices
+        .get(&Illuminant::D65)
+        .or_else(|| matrices.values().next())?;
+    let &[a, b, c, d, e, f, g, h, i] = matrix.as_slice() else {
+        return None;
+    };
+    if !three_colors {
+        return None;
+    }
+    let to_camera = multiply(&[[a, b, c], [d, e, f], [g, h, i]], &SRGB_TO_XYZ_D65);
+    let gains = if raw.wb_coeffs[0].is_nan() {
+        [1.0; 3]
+    } else {
+        [0, 1, 2].map(|color| raw.wb_coeffs[color])
+    };
+    let matrix = pseudo_inverse(normalize(to_camera));
+    Some(matrix.map(|row| [0, 1, 2].map(|color| row[color] * gains[color])))
+}
+
+/// Brings colours that sRGB does not have, such as the light of violet LEDs, close
+/// to its edge. They have negative parts; making those 0 would turn different
+/// colours into the same one.
+///
+/// Works on how far each part is below the highest one: 0 for grey, 1 at the edge of
+/// sRGB. The formula is the one of the ACES gamut compression.
+fn compress_gamut(color: [f32; 3]) -> [f32; 3] {
+    /// Less colourful ones stay as they are.
+    const START: f32 = 0.8;
+    /// This one ends up at the edge.
+    const LIMIT: f32 = 1.4;
+    const POWER: f32 = 1.2;
+    let high = color.into_iter().fold(0.0, f32::max);
+    if high <= 0.0 {
+        return [0.0; 3];
+    }
+    let scale =
+        (LIMIT - START) / (((1.0 - START) / (LIMIT - START)).powf(-POWER) - 1.0).powf(1.0 / POWER);
+    color.map(|value| {
+        let distance = (high - value) / high;
+        if distance <= START {
+            return value;
+        }
+        let above = (distance - START) / scale;
+        let distance = START + scale * above / (1.0 + above.powf(POWER)).powf(1.0 / POWER);
+        (high * (1.0 - distance)).max(0.0)
+    })
 }
 
 fn decode(path: &Path) -> Result<Photo, String> {
@@ -348,7 +419,7 @@ fn srgb_to_camera(raw: &RawImage) -> [[f32; 3]; 3] {
 /// Makes overexposed areas white.
 ///
 /// There, all colours have the same value, so the white balance would turn them
-/// pink. This limits each colour to what is white after the white balance.
+/// pink. All other areas keep their colours, even if they are bright.
 fn limit_highlights(raw: &mut RawImage) {
     let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
         return;
@@ -357,23 +428,46 @@ fn limit_highlights(raw: &mut RawImage) {
     if !config.cfa.is_rgb() || !gains.iter().all(|gain| *gain > 0.0) {
         return;
     }
-    let limits = highlight_limits(gains);
-    let width = raw.width;
+    let lowest = gains.into_iter().fold(f32::INFINITY, f32::min);
+    let (width, height) = (raw.width, raw.height);
     if let RawImageData::Float(pixels) = &mut raw.data {
+        let source = pixels.clone();
         let rows = pixels.par_chunks_exact_mut(width).enumerate();
         rows.for_each(|(y, row)| {
             // The pattern repeats after two pixels.
-            let limits = [0, 1].map(|x| limits[config.cfa.color_at(y, x)]);
+            let colors = [0, 1].map(|y| [0, 1].map(|x| config.cfa.color_at(y, x)));
+            let near_rows = y.saturating_sub(1)..(y + 2).min(height);
             for (x, value) in row.iter_mut().enumerate() {
-                *value = value.min(limits[x % 2]);
+                // Most are too dark to be limited, which saves a lot of time.
+                let color = colors[y % 2][x % 2];
+                if *value * gains[color] <= lowest {
+                    continue;
+                }
+                // The other colours were only measured next to it.
+                let mut highest = [0.0_f32; 3];
+                for y in near_rows.clone() {
+                    for x in x.saturating_sub(1)..(x + 2).min(width) {
+                        let color = colors[y % 2][x % 2];
+                        highest[color] = highest[color].max(source[y * width + x]);
+                    }
+                }
+                *value = limit_highlight(*value, color, highest, gains);
             }
         });
     }
 }
 
-fn highlight_limits(gains: [f32; 3]) -> [f32; 3] {
-    let lowest = gains.into_iter().fold(f32::INFINITY, f32::min);
-    gains.map(|gain| lowest / gain)
+/// Limits a value of the sensor to what is white after the white balance, as far as
+/// another colour is overexposed. `near` has all colours at that place.
+fn limit_highlight(value: f32, color: usize, near: [f32; 3], gains: [f32; 3]) -> f32 {
+    (0..3).fold(value, |value, other| {
+        let limit = gains[other] / gains[color];
+        if limit >= 1.0 || value <= limit {
+            return value;
+        }
+        let t = ((near[other] - 0.85) / (0.98 - 0.85)).clamp(0.0, 1.0);
+        value + (limit - value) * t * t * (3.0 - 2.0 * t)
+    })
 }
 
 #[cfg(test)]
@@ -383,10 +477,36 @@ mod tests {
     #[test]
     fn overexposed_areas_are_white_after_white_balance() {
         for gains in [[2.5, 1.0, 1.5], [0.9, 1.0, 2.0]] {
-            let limits = highlight_limits(gains);
-            let white = [0, 1, 2].map(|i| 1.07_f32.min(limits[i]) * gains[i]);
+            let white = [0, 1, 2].map(|i| limit_highlight(1.0, i, [1.0; 3], gains) * gains[i]);
             assert!(white.iter().all(|v| (v - white[0]).abs() < 1e-6));
-            assert!(limits.iter().all(|limit| *limit <= 1.0));
         }
+    }
+
+    #[test]
+    fn bright_colors_are_not_limited() {
+        // A wall in the light of violet LEDs.
+        let (near, gains) = ([0.16, 0.26, 0.62], [1.66, 1.0, 2.35]);
+        for color in 0..3 {
+            assert_eq!(
+                limit_highlight(near[color], color, near, gains),
+                near[color]
+            );
+        }
+        // Even if blue is overexposed, as it is not the first one to be.
+        assert_eq!(limit_highlight(1.0, 2, [0.3, 0.5, 1.0], gains), 1.0);
+    }
+
+    #[test]
+    fn colors_outside_of_srgb_stay_different() {
+        for color in [[0.0; 3], [0.5; 3], [1.0, 0.5, 0.3], [2.0, 1.5, 1.8]] {
+            assert_eq!(compress_gamut(color), color);
+        }
+        let violet = compress_gamut([0.02, -0.23, 1.94]);
+        let blue = compress_gamut([-0.23, 0.02, 1.94]);
+        assert!(violet[0] > violet[1] && violet[1] > 0.0, "{violet:?}");
+        assert!(blue[1] > blue[0] && blue[0] > 0.0, "{blue:?}");
+        // No jump where a colour gets brighter than white.
+        let [below, above] = [0.999, 1.001].map(|v| compress_gamut([0.01 * v, -0.12 * v, v]));
+        assert!(below.iter().zip(above).all(|(a, b)| (a - b).abs() < 0.01));
     }
 }
