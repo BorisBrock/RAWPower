@@ -26,7 +26,7 @@ use crate::{
     denoise::Status,
     grading,
     heal::Spots,
-    histogram::{self, Bins},
+    histogram::{self, Clipping, Counts},
     info::{Info, Row},
     layers::{self, BACKGROUND, LayerId, Layers, List, Stack},
     lens::Source,
@@ -924,7 +924,12 @@ pub struct PanelPhoto<'a> {
     pub size: Option<Vec2>,
     /// `None` until it is loaded.
     pub info: Option<&'a Info>,
-    pub histogram: Option<&'a Bins>,
+    pub histogram: Option<&'a Counts>,
+    /// The one below the pointer, from 0 to 1.
+    pub color: Option<[f32; 3]>,
+    pub clipping: &'a mut Clipping,
+    /// The same, and what the user points at. Set by the panel.
+    pub shown_clipping: &'a mut Clipping,
     pub picture: Picture<'a>,
     pub view: &'a mut View,
     /// Whether the photo is shown without edits.
@@ -1137,7 +1142,8 @@ impl ToolsPanel {
         ui.spacing_mut().item_spacing.y = 10.0;
         search_field(ui, &mut self.search, Id::new("tool search"), "Search tools");
         section(ui, "Histogram", "", &mut self.layout.histogram, |ui| {
-            histogram::show(ui, photo.histogram);
+            *photo.shown_clipping =
+                histogram::show(ui, photo.histogram, photo.info, photo.color, photo.clipping);
         });
         let zoom = match &photo.picture {
             Picture::Photo(_) if photo.view.is_fit() => "Fit".to_owned(),

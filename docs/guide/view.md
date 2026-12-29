@@ -53,3 +53,26 @@ on the right, for red, green and blue.
 - **Nothing near the edges:** the photo may look dull. Try more "Contrast".
 
 A photo of snow or of a night sky is supposed to lean to one side.
+
+The line below shows the shutter speed, aperture, ISO and focal length. Point at it
+to see the camera and the lens. While the pointer is on the photo, it shows the color
+there instead, from 0 to 255, and three lines mark it in the histogram. In a neutral
+gray, all three numbers are the same.
+
+## Find lost highlights and shadows
+
+Where a photo is plain white or black, there are no details. The triangles in the upper
+corners of the histogram warn you:
+
+- **Left:** parts are plain black.
+- **Right:** in some parts, red, green or blue is as bright as possible. The triangle has
+  the color of what is lost, and is white if it is all three.
+
+Point at a triangle to see where: lost shadows turn blue, and lost highlights red. Click
+it to keep that on. Press ++j++ to turn both on or off.
+
+- This is about the edited photo. Lowering "Highlights" or "Exposure" often brings
+  details back.
+- Small reflections and the sun may well be plain white.
+- Very small spots do not light the triangles, and are easiest to see at 100%.
+- The marks are never exported.

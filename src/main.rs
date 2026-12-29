@@ -66,13 +66,13 @@ use export::{Exporter, Job};
 use export_dialog::{Answer, ExportDialog, Scope};
 use gpu::{GpuPhoto, Output, Renderer};
 use heal::Spots;
-use histogram::Histogram;
+use histogram::{Clipping, Histogram};
 use info::InfoLoader;
 use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_STEP};
 use library::{EditsRequest, Library};
 use loader::Loader;
 use navigator::Picture;
-use picker::Picker;
+use picker::{Area, Picker};
 use retouch::{Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::SettingsDialog;
@@ -103,6 +103,8 @@ const AUTO: Key = Key::A;
 const PICK: Key = Key::P;
 /// Shows the mask of the selected layer.
 const MASK: Key = Key::M;
+/// Marks lost shadows and highlights.
+const CLIPPING: Key = Key::J;
 /// Switches between painting and erasing.
 const ERASE: Key = Key::E;
 const SMALLER: Key = Key::OpenBracket;
@@ -199,6 +201,10 @@ struct App {
     confirm_dust: bool,
     /// `None` without a GPU.
     picker: Option<Picker>,
+    /// Reads the color below the pointer for the histogram. `None` without a GPU.
+    probe: Option<Picker>,
+    /// The lost areas that are marked in the photo.
+    clipping: Clipping,
     /// Whether a click on the photo picks a color.
     picking: bool,
     /// When that happened last.
@@ -271,7 +277,9 @@ impl App {
             retoucher,
             dust_copier: None,
             confirm_dust: false,
-            picker: renderer.map(Picker::new),
+            picker: renderer.clone().map(Picker::new),
+            probe: renderer.map(Picker::new),
+            clipping: Clipping::default(),
             picking: false,
             last_pick: f64::NEG_INFINITY,
             was_typing: false,
@@ -450,6 +458,7 @@ impl App {
         let edits = self.current_edits();
         let (compare, hidden) = (self.compare, self.hidden.clone());
         let (selected, show_mask) = (self.selected, self.show_mask);
+        let mut clipping = self.clipping;
         SidePanel::right("tools")
             .resizable(true)
             .default_width(330.0)
@@ -461,7 +470,7 @@ impl App {
                     self.finish_crop(action);
                 }
                 None if self.retouch_tool.is_open => self.show_retouch(ui),
-                None => self.tools(ui),
+                None => self.tools(ui, &mut clipping),
             });
         let view = self.view;
         CentralPanel::default()
@@ -475,7 +484,7 @@ impl App {
                     .show_inside(ui, |ui| self.toolbar(ui));
                 let area = ui.available_rect_before_wrap();
                 if self.current.is_some() {
-                    self.canvas(ui);
+                    self.canvas(ui, clipping);
                 } else {
                     open |= self.start_hint(ui, area, can_open);
                 }
@@ -599,7 +608,8 @@ impl App {
         }
     }
 
-    fn tools(&mut self, ui: &mut Ui) {
+    /// Sets `clipping` to the lost areas that should be marked in the photo.
+    fn tools(&mut self, ui: &mut Ui, clipping: &mut Clipping) {
         let was_cropped = self.crop.is_some();
         let denoise = match (&self.denoiser, &self.current) {
             (Some(denoiser), Some(path)) => denoiser.status(path, self.needs_denoise()),
@@ -640,7 +650,10 @@ impl App {
             crop: &mut self.crop,
             retouch: &mut self.retouch,
             info: self.info.get(),
-            histogram: self.histogram.as_ref().and_then(Histogram::bins),
+            histogram: self.histogram.as_ref().and_then(Histogram::counts),
+            color: self.probe.as_ref().and_then(|probe| probe.color),
+            clipping: &mut self.clipping,
+            shown_clipping: clipping,
             picture,
             view: &mut self.view,
             compare: &mut self.compare,
@@ -1252,6 +1265,9 @@ impl App {
             if self.picking && key(Key::Escape) {
                 self.picking = false;
             }
+            if key(CLIPPING) {
+                self.clipping.toggle();
+            }
             if key(MASK) {
                 self.show_mask = !self.show_mask && self.selected != BACKGROUND;
             }
@@ -1424,6 +1440,9 @@ impl App {
         self.tools.reset_selection();
         if let Some(picker) = &mut self.picker {
             picker.clear();
+        }
+        if let Some(probe) = &mut self.probe {
+            probe.clear();
         }
         self.compare = false;
         self.hidden.clear();
@@ -1690,7 +1709,7 @@ impl App {
             .inner
     }
 
-    fn canvas(&mut self, ui: &mut Ui) {
+    fn canvas(&mut self, ui: &mut Ui, clipping: Clipping) {
         let area = ui.available_rect_before_wrap();
         // Leaves the edges to the splitters, which could not be grabbed otherwise.
         let grab = ui.style().interaction.resize_grab_radius_side;
@@ -1747,6 +1766,7 @@ impl App {
                             Some(edit) => Output::Selection(self.selected, edit),
                             None if show_mask => Output::Mask(self.selected),
                             None if self.retouch_tool.show_spots => Output::Spots,
+                            None if clipping.is_any() && !retouching => Output::Clipping(clipping),
                             None => Output::Photo,
                         };
                         ui.painter()
@@ -1772,17 +1792,58 @@ impl App {
                             self.painting.paint(ui, &response, &place, layer);
                         });
                     }
+                    let pointer = response.hover_pos().filter(|at| rect.contains(*at));
+                    // Of a small area around the pointer.
+                    let area_at = |at: egui::Pos2| {
+                        let around =
+                            Rect::from_center_size(at, egui::Vec2::splat(2.0 * PICK_REACH));
+                        let in_frame = Rect::from_min_size(
+                            ((around.min - rect.min) / rect.size()).to_pos2(),
+                            around.size() / rect.size(),
+                        );
+                        let corners = [
+                            in_frame.left_top(),
+                            in_frame.right_top(),
+                            in_frame.left_bottom(),
+                        ];
+                        let to_photo = |at: egui::Pos2| crop.to_photo(at.to_vec2(), photo.size());
+                        (corners.map(to_photo), in_frame)
+                    };
+                    if let Some(probe) = &mut self.probe {
+                        let before = probe.color;
+                        // The histogram is hidden while removing spots.
+                        match pointer.filter(|_| !retouching) {
+                            Some(at) => {
+                                let (corners, in_frame) = area_at(at);
+                                let area = Area {
+                                    photo,
+                                    corners,
+                                    in_frame,
+                                    stack: &stack,
+                                    output: Output::Photo,
+                                };
+                                probe.update(ui.ctx(), Some(area), false);
+                            }
+                            None => probe.clear(),
+                        }
+                        // The histogram was drawn before.
+                        if probe.color != before {
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     if let Some(picker) = &mut self.picker {
-                        let pointer = response.hover_pos().filter(|at| rect.contains(*at));
                         let pointer = pointer.filter(|_| self.picking);
                         // Also while comparing, and as it is before the color edits.
                         let stack = self.hidden.apply(&all);
                         let place = pointer.map(|at| {
-                            let corners = [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)]
-                                .map(|corner| at + corner * PICK_REACH)
-                                .map(|at| (at - rect.min) / rect.size())
-                                .map(|at| crop.to_photo(at, photo.size()));
-                            (photo, corners, &stack, self.selected)
+                            let (corners, in_frame) = area_at(at);
+                            Area {
+                                photo,
+                                corners,
+                                in_frame,
+                                stack: &stack,
+                                output: Output::Picked(self.selected),
+                            }
                         });
                         let clicked = pointer.is_some() && response.clicked();
                         if clicked {

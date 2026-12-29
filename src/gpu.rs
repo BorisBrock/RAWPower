@@ -25,9 +25,11 @@ use crate::{
     curve::{self, STEPS},
     denoise::Image,
     heal::{History, Pixels},
+    histogram::Clipping,
     layers::{BACKGROUND, Layer, LayerId, MAX_LAYERS, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens},
     local::{self, GAINS, Haze, Surroundings},
+    picker::Area,
     profile::ToneCurve,
     raw::Photo,
     resize::{Picture, to_linear},
@@ -63,9 +65,10 @@ const MASK_SIZE: usize = 2048;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12);
-/// Size of the small copy that is read back for the histogram. Its rows need no
-/// filling up, see `row_bytes`.
-const READBACK: [u32; 2] = [256, 192];
+/// Size of the small copy that is read back for the histogram. If it was much smaller, small
+/// white areas would be mixed with what is around them. Its rows need no filling up, see
+/// `row_bytes`.
+const READBACK: [u32; 2] = [1024, 768];
 const READBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Rows uploaded at once, to keep the temporary buffers small.
 const ROWS_PER_UPLOAD: usize = 512;
@@ -93,12 +96,14 @@ pub enum Output {
     Mask(LayerId),
     /// Only what is brighter or darker than its surroundings, much more visible.
     Spots,
+    /// The photo, with lost areas in blue and red.
+    Clipping(Clipping),
 }
 
 impl Output {
     fn layer(self) -> LayerId {
         match self {
-            Self::Photo | Self::Spots => BACKGROUND,
+            Self::Photo | Self::Spots | Self::Clipping(_) => BACKGROUND,
             Self::Selection(layer, _) | Self::Picked(layer) | Self::Mask(layer) => layer,
         }
     }
@@ -568,17 +573,16 @@ impl Renderer {
         )
     }
 
-    /// The same for the colors before the color edits of a layer, in a small part of the photo.
-    pub fn pick(
-        &self,
-        photo: &GpuPhoto,
-        corners: [Vec2; 3],
-        stack: &Stack,
-        layer: LayerId,
-    ) -> (Readback, mpsc::Receiver<bool>) {
-        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let input = photo.input(corners, whole, stack, Output::Picked(layer));
-        self.draw(photo, &self.develop_exact, EXPORT_FORMAT, PICKED, &input)
+    /// The same for a small part of the photo, with exact colors.
+    pub fn pick(&self, area: &Area) -> (Readback, mpsc::Receiver<bool>) {
+        let input = (area.photo).input(area.corners, area.in_frame, area.stack, area.output);
+        self.draw(
+            area.photo,
+            &self.develop_exact,
+            EXPORT_FORMAT,
+            PICKED,
+            &input,
+        )
     }
 
     /// The same for the whole photo, after the light tools of the background and before all
@@ -1396,6 +1400,12 @@ impl GpuPhoto {
             Output::Picked(_) => 2.0,
             Output::Mask(_) => 3.0,
             Output::Spots => 4.0,
+            Output::Clipping(clipping) => match (clipping.shadows, clipping.highlights) {
+                (false, false) => 0.0,
+                (true, false) => 5.0,
+                (false, true) => 6.0,
+                (true, true) => 7.0,
+            },
         };
 
         // Those that change something, and the one that matters for the output.

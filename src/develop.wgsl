@@ -80,6 +80,10 @@ const PICKED = 2.0;
 const MASK = 3.0;
 // Or what is brighter or darker than its surroundings, to see dust.
 const SPOTS = 4.0;
+// The photo, with lost shadows in blue, lost highlights in red, or both.
+const LOST_SHADOWS = 5.0;
+const LOST_HIGHLIGHTS = 6.0;
+const LOST_BOTH = 7.0;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -882,6 +886,14 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     }
     if LAYERED && params.extras.z == MASK {
         shown = mix(shown, vec3f(0.9, 0.1, 0.1), 0.55 * masks[shown_layer]);
+    }
+    if params.extras.z >= LOST_SHADOWS {
+        // What becomes 0 or 255 in a file with 8 bits; the same as in histogram.rs.
+        if params.extras.z != LOST_SHADOWS && highest(shown) >= 254.5 / 255.0 {
+            shown = vec3f(0.95, 0.1, 0.1);
+        } else if params.extras.z != LOST_HIGHLIGHTS && highest(shown) < 0.5 / 255.0 {
+            shown = vec3f(0.15, 0.35, 1.0);
+        }
     }
     return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
 }

@@ -2,18 +2,30 @@
 
 use std::{sync::mpsc, time::Duration};
 
-use eframe::egui::{Context, Vec2};
+use eframe::egui::{Context, Rect, Vec2};
 
 use crate::{
-    gpu::{GpuPhoto, Readback, Renderer},
-    layers::{LayerId, Stack},
+    gpu::{GpuPhoto, Output, Readback, Renderer},
+    layers::Stack,
 };
 
 /// While the GPU is still busy, look again after this time.
 const POLL: Duration = Duration::from_millis(8);
 
-/// Photo, place, settings and layer: all that changes the color.
-type Key = (u64, [Vec2; 3], Stack, LayerId);
+/// A small area of the photo.
+pub struct Area<'a> {
+    pub photo: &'a GpuPhoto,
+    /// As in `GpuPhoto::paint`.
+    pub corners: [Vec2; 3],
+    /// Its place in the cropped photo, which is 0 to 1.
+    pub in_frame: Rect,
+    pub stack: &'a Stack,
+    /// `Picked` for linear light, and `Photo` for the color on the screen.
+    pub output: Output,
+}
+
+/// Photo, place, settings and output: all that changes the color.
+type Key = (u64, [Vec2; 3], Rect, Stack, Output);
 
 pub struct Picker {
     renderer: Renderer,
@@ -21,7 +33,7 @@ pub struct Picker {
     key: Option<Key>,
     /// With whether the user has clicked there.
     pending: Option<(Readback, mpsc::Receiver<bool>, bool)>,
-    /// Linear sRGB below the pointer.
+    /// The sRGB color below the pointer. See `Area::output`.
     pub color: Option<[f32; 3]>,
 }
 
@@ -42,14 +54,12 @@ impl Picker {
         self.color = None;
     }
 
-    /// Reads the color at a place, if there is one. The `corners` are those of a
-    /// small area around it, as in `GpuPhoto::paint`, and the layer the one that the color
-    /// is for. Returns the color the user has
-    /// clicked, a few frames later.
+    /// Reads the color at a place, if there is one. Returns the color the user has clicked, a
+    /// few frames later.
     pub fn update(
         &mut self,
         ctx: &Context,
-        place: Option<(&GpuPhoto, [Vec2; 3], &Stack, LayerId)>,
+        place: Option<Area>,
         clicked: bool,
     ) -> Option<[f32; 3]> {
         let mut picked = None;
@@ -65,13 +75,19 @@ impl Picker {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some((photo, corners, stack, layer)) = place {
-            let key = (photo.id(), corners, stack.clone(), layer);
+        if let Some(area) = place {
+            let key = (
+                area.photo.id(),
+                area.corners,
+                area.in_frame,
+                area.stack.clone(),
+                area.output,
+            );
             let is_new = self.pending.is_none() && self.key.as_ref() != Some(&key);
             // Clicks do not wait for the color below the moving pointer.
             if is_new || clicked {
                 self.key = Some(key);
-                let (readback, ready) = self.renderer.pick(photo, corners, stack, layer);
+                let (readback, ready) = self.renderer.pick(&area);
                 self.pending = Some((readback, ready, clicked));
             }
         }

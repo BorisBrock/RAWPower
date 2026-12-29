@@ -86,6 +86,12 @@ impl InfoLoader {
         }
     }
 
+    /// Replaces what was loaded.
+    #[cfg(test)]
+    pub fn insert(&mut self, info: Info) {
+        self.info = Some(info);
+    }
+
     /// `None` until it is loaded.
     pub fn get(&self) -> Option<&Info> {
         self.info.as_ref()
@@ -338,6 +344,7 @@ fn shutter(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::histogram::{more, short};
 
     #[test]
     fn values_look_like_on_a_camera() {
@@ -376,5 +383,26 @@ mod tests {
             add_location(&mut info, &gps);
             assert!(info.location.is_empty() && info.coordinates.is_none());
         }
+    }
+
+    #[test]
+    fn histogram_finds_its_rows() {
+        let ratio = |n, d| Some(Rational { n, d });
+        let exif = Exif {
+            exposure_time: ratio(1, 250),
+            fnumber: ratio(28, 10),
+            iso_speed_ratings: Some(400),
+            focal_length: ratio(50, 1),
+            ..Default::default()
+        };
+        let mut info = Info {
+            camera: camera("Abc", "X1", Some("50mm F2".to_owned()), &exif),
+            ..Default::default()
+        };
+        assert_eq!(short(&info), ["1/250 s", "f/2.8", "ISO 400", "50 mm"]);
+        assert_eq!(more(&info), ["Camera: Abc X1", "Lens: 50mm F2"]);
+        // Unknown values are left out.
+        info.camera = camera("", "", None, &Exif::default());
+        assert!(short(&info).is_empty() && more(&info).is_empty());
     }
 }

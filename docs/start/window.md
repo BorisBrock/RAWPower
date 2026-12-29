@@ -5,12 +5,12 @@
 <span style="left:20%;top:3.4%">1</span>
 <span style="left:12%;top:8%">2</span>
 <span style="left:12%;top:18%">3</span>
-<span style="left:41%;top:2.6%">4</span>
+<span style="left:41%;top:3%">4</span>
 <span style="left:50%;top:65%">5</span>
 <span style="left:92%;top:3.4%">6</span>
 <span style="left:92%;top:9.2%">7</span>
-<span style="left:92%;top:27.5%">8</span>
-<span style="left:76%;top:56.5%">9</span>
+<span style="left:92%;top:31%">8</span>
+<span style="left:76%;top:66.5%">9</span>
 </div>
 
 1.  **Open folder and settings.** The gear opens the [settings](../reference/settings.md).
@@ -21,7 +21,8 @@
     [buttons for editing](#the-buttons-for-editing) in the middle.
 5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse.
 6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
-7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are.
+7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are,
+    [what is lost](../guide/view.md#find-lost-highlights-and-shadows), and the camera settings.
 8.  **Navigator.** Shows which part of the photo you see.
 9.  **Tabs with tools.** They change the whole photo, or the selected
     [layer](../guide/layers.md) in the list above. A dot marks tabs and tools you have used on this photo.

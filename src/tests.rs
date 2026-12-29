@@ -26,10 +26,13 @@ use crate::{
     encode::Format,
     export::{Existing, Metadata, Options, Sharpening},
     export_dialog::ExportDialog,
-    gpu::{GpuPhoto, Renderer},
+    gpu::{GpuPhoto, Output, Renderer},
     heal::{Method, Spot, Spots, to_units},
+    histogram::Histogram,
+    info::Info,
     layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
+    picker::Area,
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
     settings::SettingsDialog,
@@ -3267,8 +3270,8 @@ fn histogram_follows_the_edits() {
     };
     let mut h = gpu_app(&grey);
     let peak = |app: &App| {
-        let bins = app.histogram.as_ref()?.bins()?;
-        bins[0].iter().position(|count| *count > 40_000)
+        let counts = app.histogram.as_ref()?.counts()?;
+        counts.bins[0].iter().position(|count| *count > 600_000)
     };
     let expected = usize::from(shown_grey()) / 2;
     wait_until(&mut h, |app| {
@@ -3282,6 +3285,140 @@ fn histogram_follows_the_edits() {
     wait_until(&mut h, |app| {
         peak(app).is_some_and(|peak| peak.abs_diff(expected) <= 1)
     });
+}
+
+/// Gray, with a white area of this size in the middle and black at the left edge.
+fn photo_with_lost_areas(white: usize) -> Photo {
+    let (width, height) = (3000_usize, 2000_usize);
+    let pixels = (0..width * height)
+        .map(|i| {
+            let (x, y) = (i % width, i / width);
+            let is_white = x.abs_diff(width / 2) < white / 2 && y.abs_diff(height / 2) < white / 2;
+            match (is_white, x < width / 10) {
+                (true, _) => [1.0; 3],
+                (_, true) => [0.0; 3],
+                _ => [0.18; 3],
+            }
+        })
+        .collect();
+    Photo {
+        width,
+        height,
+        pixels,
+        ..test_photo(Orientation::Normal)
+    }
+}
+
+#[test]
+#[ignore]
+fn lost_areas_are_marked() {
+    let mut h = gpu_app(&photo_with_lost_areas(300));
+    let look = |h: &mut Harness<'_, App>| {
+        h.run();
+        // In the black, white and gray part.
+        [0.05, 0.5, 0.75].map(|x| pixel(h, x, 0.5))
+    };
+    let is_red = |[r, g, b]: [u8; 3]| r > 200 && g < 60 && b < 60;
+    let is_blue = |[r, g, b]: [u8; 3]| b > 200 && r < 80 && g < 120;
+    let normal = look(&mut h);
+    assert!(normal[0] == [0; 3] && normal[1] == [255; 3], "{normal:?}");
+
+    press(&mut h, Key::J);
+    let [black, white, gray] = look(&mut h);
+    assert!(is_blue(black) && is_red(white), "{black:?} {white:?}");
+    assert_eq!(gray, normal[2]);
+    press(&mut h, Key::J);
+    assert_eq!(look(&mut h), normal);
+
+    // Pointing at a corner is enough, and a click keeps it.
+    let corner = h.get_by_label("Show lost highlights").rect().center();
+    h.hover_at(corner);
+    let marked = look(&mut h);
+    assert!(is_red(marked[1]) && marked[0] == [0; 3], "{marked:?}");
+    click(&mut h, corner);
+    h.hover_at(pos2(5.0, 5.0));
+    let marked = look(&mut h);
+    assert!(is_red(marked[1]) && marked[0] == [0; 3], "{marked:?}");
+    // They are gone with the highlights.
+    h.state_mut().values[0] = -1.0;
+    assert!(!is_red(look(&mut h)[1]));
+}
+
+#[test]
+#[ignore]
+fn small_lost_areas_are_found() {
+    for (white, expected) in [(24, true), (0, false)] {
+        let mut h = gpu_app(&photo_with_lost_areas(white));
+        wait_until(&mut h, |app| {
+            app.histogram.as_ref().unwrap().counts().is_some()
+        });
+        let counts = h.state().histogram.as_ref().unwrap().counts().unwrap();
+        assert_eq!(counts.lost_highlights(), [expected; 3]);
+        assert!(counts.has_lost_shadows());
+    }
+}
+
+#[test]
+#[ignore]
+fn histogram_shows_the_color_below_the_pointer() {
+    let mut h = gpu_app(&test_photo(Orientation::Rotate90));
+    // Depends on the place in the cropped photo.
+    h.state_mut().values[11] = -100.0;
+    h.state_mut().crop = Some(Crop {
+        rect: Rect::from_min_max(pos2(0.1, 0.2), pos2(0.9, 0.9)),
+        ..Crop::WHOLE
+    });
+    h.run();
+    for (x, y) in [(0.4, 0.3), (0.6, 0.3), (0.4, 0.7), (0.35, 0.9)] {
+        let at = canvas(&h).lerp_inside(vec2(x, y));
+        h.hover_at(at);
+        h.step();
+        wait_until(&mut h, |app| app.probe.as_ref().unwrap().color.is_some());
+        h.run_steps(20);
+        let expected = pixel(&mut h, x, y);
+        let color = h.state().probe.as_ref().unwrap().color.unwrap();
+        let color = color.map(|value| (value * 255.0).round() as u8);
+        assert!(far(color, expected) <= 2, "{color:?} {expected:?}");
+        let [r, g, b] = color;
+        h.get_by_label(&format!("R {r} G {g} B {b}"));
+    }
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    assert!(h.state().probe.as_ref().unwrap().color.is_none());
+    h.get_by_label("No camera data");
+}
+
+/// Prints how long it takes: `cargo test --release -- --ignored --nocapture histogram_speed`
+#[test]
+#[ignore]
+fn histogram_speed() {
+    let photo = Photo {
+        width: 6000,
+        height: 4000,
+        pixels: (0..6000 * 4000)
+            .map(|i| [(i % 6000) as f32 / 6000.0; 3])
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let renderer = renderer();
+    let photo = renderer.upload(&photo).unwrap();
+    let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)];
+    let ctx = eframe::egui::Context::default();
+    let mut histogram = Histogram::new(renderer);
+    let mut times = Vec::new();
+    for i in 0..60 {
+        let mut values = UNEDITED;
+        values[0] = f64::from(i) / 100.0;
+        let stack = values.into();
+        let before = histogram.counts().cloned();
+        let start = Instant::now();
+        while histogram.counts() == before.as_ref() {
+            histogram.update(&ctx, Some((&photo, corners, &stack)));
+        }
+        times.push(start.elapsed());
+    }
+    times.sort();
+    println!("median {:?}, slowest {:?}", times[30], times[59]);
 }
 
 #[test]
@@ -4059,7 +4196,18 @@ fn screenshot() {
     loader.insert(folder.join("DSC00412.ARW"), photo);
     let ctx = h.ctx.clone();
     h.state_mut().open(&ctx, folder);
-    wait_until(&mut h, |app| app.library.loaded_count() >= 24);
+    wait_until(&mut h, |app| {
+        app.library.loaded_count() >= 24 && app.info.get().is_some()
+    });
+    h.state_mut().info.insert(Info {
+        camera: vec![
+            ("Shutter", "1/250 s".to_owned()),
+            ("Aperture", "f/8".to_owned()),
+            ("ISO", "100".to_owned()),
+            ("Focal length", "35 mm".to_owned()),
+        ],
+        ..Default::default()
+    });
     h.state_mut().values[..8].copy_from_slice(&[0.4, 0.0, 25.0, -30.0, 40.0, 0.0, 0.0, 20.0]);
     h.run_steps(30);
     h.render().unwrap().save("target/app.png").unwrap();
@@ -5363,7 +5511,13 @@ fn colors_are_picked_as_they_arrive_at_the_layer() {
     let id = stack.layers.get()[0].id;
     let picked = |stack: &Stack, layer: LayerId| {
         let corners = [vec2(0.4, 0.4), vec2(0.6, 0.4), vec2(0.4, 0.6)];
-        let (readback, done) = renderer.pick(&photo, corners, stack, layer);
+        let (readback, done) = renderer.pick(&Area {
+            photo: &photo,
+            corners,
+            in_frame: Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)),
+            stack,
+            output: Output::Picked(layer),
+        });
         while done.try_recv().is_err() {
             renderer.poll();
         }
