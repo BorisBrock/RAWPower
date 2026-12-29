@@ -20,6 +20,7 @@ use crate::{
     curve::Curve,
     heal::{Method, Spot, Spots},
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
+    perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
     tools::{SETTINGS, UNEDITED, Values},
 };
 
@@ -400,7 +401,63 @@ fn parse_crop(value: &Value) -> Option<Crop> {
         rect: Rect::from_min_max(pos2(left, top), pos2(right, bottom)),
         angle: number("angle").unwrap_or(0.0).clamp(-MAX_ANGLE, MAX_ANGLE),
         aspect: aspect.and_then(|name| ASPECTS.iter().position(|aspect| aspect.0 == name)),
+        perspective: (value.get("perspective").and_then(parse_perspective))
+            .unwrap_or(Perspective::NONE),
     })
+}
+
+/// Returns `None` if it makes no sense.
+fn parse_perspective(value: &Value) -> Option<Perspective> {
+    let number = |name: &str| value.get(name).and_then(Value::as_f64);
+    let limited = |name: &str, limit: f64| number(name).unwrap_or(0.0).clamp(-limit, limit);
+    let focal = number("focal_length")?;
+    let mut perspective = Perspective {
+        vertical: limited("vertical", MAX_TILT),
+        horizontal: limited("horizontal", MAX_TILT),
+        amount: number("amount").unwrap_or(100.0).clamp(0.0, 100.0),
+        aspect: limited("aspect", MAX_ASPECT),
+        focal: focal.clamp(FOCALS[0], FOCALS[1]),
+        ..Perspective::NONE
+    };
+    let guides = value.get("guides").and_then(Value::as_array);
+    perspective.set_guides(guides.into_iter().flatten().filter_map(parse_guide));
+    Some(perspective)
+}
+
+fn parse_guide(value: &Value) -> Option<Guide> {
+    let place = |name: &str| {
+        let place = value.get(name)?.as_array()?;
+        let [x, y] = place.as_slice() else {
+            return None;
+        };
+        let place = [x.as_f64()?, y.as_f64()?];
+        place
+            .iter()
+            .all(|v| (-1.0..=2.0).contains(v))
+            .then_some(place)
+    };
+    let ends = [place("from")?, place("to")?];
+    let upright = value.get("upright")?.as_bool()?;
+    (ends[0] != ends[1]).then_some(Guide { ends, upright })
+}
+
+fn perspective_to_json(perspective: &Perspective) -> Value {
+    let guide = |guide: &Guide| {
+        let [from, to] = guide.ends;
+        json!({"from": from, "to": to, "upright": guide.upright})
+    };
+    let mut json = json!({
+        "vertical": perspective.vertical,
+        "horizontal": perspective.horizontal,
+        "amount": perspective.amount,
+        "aspect": perspective.aspect,
+        "focal_length": perspective.focal,
+    });
+    let guides: Vec<Value> = perspective.guides().map(guide).collect();
+    if !guides.is_empty() {
+        json["guides"] = guides.into();
+    }
+    json
 }
 
 fn crop_to_json(crop: &Crop) -> Value {
@@ -414,6 +471,9 @@ fn crop_to_json(crop: &Crop) -> Value {
     });
     if let Some(index) = crop.aspect {
         json["aspect"] = ASPECTS[index].0.into();
+    }
+    if !crop.perspective.is_unused() {
+        json["perspective"] = perspective_to_json(&crop.perspective);
     }
     json
 }
@@ -709,6 +769,7 @@ mod tests {
                 rect: Rect::from_min_max(pos2(0.1, 0.2), pos2(0.75, 0.9)),
                 angle: -2.35,
                 aspect: Some(4),
+                perspective: Perspective::NONE,
             };
             let edits = Edits {
                 crop: Some(crop),
@@ -724,6 +785,51 @@ mod tests {
                 let text = format!(r#"{{"version": 1, "edits": {{"crop": {bad}}}}}"#);
                 fs::write(sidecar(photo), text).unwrap();
                 assert_eq!(load(photo).unwrap(), Edits::default());
+            }
+        });
+    }
+
+    #[test]
+    fn perspective_is_saved_and_nonsense_ignored() {
+        with_photo("perspective", |photo| {
+            let mut perspective = Perspective {
+                vertical: 12.345,
+                horizontal: -3.5,
+                amount: 80.0,
+                aspect: 7.0,
+                focal: 0.66667,
+                ..Perspective::NONE
+            };
+            perspective.set_guides([Guide {
+                ends: [[0.1, 0.25], [0.123_456, 0.9]],
+                upright: true,
+            }]);
+            let crop = Crop {
+                perspective,
+                ..Crop::WHOLE
+            };
+            let edits = Edits {
+                crop: Some(crop),
+                ..Default::default()
+            };
+            save(photo, &edits).unwrap();
+            assert_eq!(load(photo).unwrap(), edits);
+            let frame = r#""left": 0, "top": 0, "right": 1, "bottom": 1"#;
+            for (bad, vertical) in [
+                ("7", 0.0),
+                (r#"{"vertical": 10}"#, 0.0),
+                (r#"{"focal_length": 1, "vertical": 1e99}"#, MAX_TILT),
+                (
+                    r#"{"focal_length": 1, "guides": [1, {"from": [0, 0], "to": [0]}]}"#,
+                    0.0,
+                ),
+            ] {
+                let crop = format!(r#"{{{frame}, "perspective": {bad}}}"#);
+                let text = format!(r#"{{"version": 1, "edits": {{"crop": {crop}}}}}"#);
+                fs::write(sidecar(photo), text).unwrap();
+                let perspective = load(photo).unwrap().crop.unwrap().perspective;
+                assert_eq!(perspective.vertical, vertical);
+                assert_eq!(perspective.guides().count(), 0);
             }
         });
     }

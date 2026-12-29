@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::{
     brush::Brush,
     color_editor::{self, ColorEdits},
-    crop::Crop,
+    crop::{Crop, CropTool},
     curve::{self, Curve, Curves},
     denoise::Status,
     grading,
@@ -617,8 +617,7 @@ enum Content {
     Camera,
     File,
     Location,
-    /// Not working yet: names of its sliders, and whether they go below zero.
-    Planned(&'static [(&'static str, bool)]),
+    Perspective,
 }
 
 struct Tool {
@@ -673,12 +672,8 @@ impl Tool {
     fn is_for_whole_photo(&self) -> bool {
         matches!(
             self.content,
-            Content::Lens(_) | Content::Crop | Content::Retouch
+            Content::Lens(_) | Content::Crop | Content::Perspective | Content::Retouch
         ) || self.settings().contains(&VIGNETTE)
-    }
-
-    fn is_planned(&self) -> bool {
-        matches!(self.content, Content::Planned(_))
     }
 
     /// Whether both have the same edits of this tool.
@@ -705,6 +700,9 @@ impl Tool {
     fn is_edited(&self, photo: &PanelPhoto) -> bool {
         match self.content {
             Content::Crop => photo.crop.is_some(),
+            Content::Perspective => {
+                (photo.crop.as_ref()).is_some_and(|crop| !crop.perspective.is_unused())
+            }
             Content::Retouch => !photo.retouch.is_empty(),
             // The other values are kept for when it is turned on again.
             Content::BlackWhite(_) => photo.values[BLACK_WHITE] != 0.0,
@@ -715,6 +713,14 @@ impl Tool {
     fn reset(&self, photo: &mut PanelPhoto) {
         if matches!(self.content, Content::Crop) {
             *photo.crop = None;
+        }
+        if matches!(self.content, Content::Perspective) {
+            *photo.crop = photo.size.and_then(|size| {
+                // The frame may have to change.
+                let mut tool = CropTool::new(size, *photo.crop);
+                tool.clear_perspective();
+                tool.crop()
+            });
         }
         if matches!(self.content, Content::Retouch) {
             *photo.retouch = Spots::default();
@@ -879,8 +885,8 @@ const TOOLS: [Tool; 19] = [
         "Perspective",
         Tab::Shape,
         false,
-        "keystone transform falling lines buildings",
-        Content::Planned(&[("Vertical", true), ("Horizontal", true)]),
+        "keystone transform falling leaning lines buildings upright guides horizontal vertical",
+        Content::Perspective,
     ),
     Tool::new(
         "Camera & exposure",
@@ -1441,8 +1447,8 @@ impl ToolsPanel {
                     ui.ctx().copy_text(coordinates.clone());
                 }
             }
-            (Content::Planned(sliders), Shown::All) => {
-                ui.add_enabled_ui(false, |ui| planned_sliders(ui, sliders));
+            (Content::Perspective, Shown::All) => {
+                return perspective_content(ui, photo).then_some(Request::Crop);
             }
         }
         None
@@ -1471,11 +1477,7 @@ impl ToolsPanel {
         }
 
         let left = rect.left_center() + vec2(if searching { 0.0 } else { 18.0 }, 0.0);
-        let color = if tool.is_planned() {
-            theme::text_dim()
-        } else {
-            theme::text()
-        };
+        let color = theme::text();
         let font = FontId::proportional(14.0);
         let painter = ui.painter();
         let mut text = painter.text(left, Align2::LEFT_CENTER, tool.name, font, color);
@@ -1511,15 +1513,16 @@ impl ToolsPanel {
             }
         }
         let center = center - vec2(26.0, 0.0);
-        if tool.is_planned() {
-            soon_at(ui, center - vec2(6.0, 0.0));
-        } else if edited {
+        if edited {
             let name = format!("Reset all of {}", tool.name);
             if icon_button(ui, center, "⟲", &name, &name, false).clicked() {
                 tool.reset(photo);
             }
             // The crop always stays, like when comparing, and spots have no values.
-            if !matches!(tool.content, Content::Crop | Content::Retouch) {
+            if !matches!(
+                tool.content,
+                Content::Crop | Content::Perspective | Content::Retouch
+            ) {
                 Self::hide_button(ui, center - vec2(26.0, 0.0), tool, hidden, photo);
             }
         }
@@ -1709,10 +1712,7 @@ pub fn paint_eye(ui: &Ui, center: Pos2, color: Color32, crossed: bool) {
 /// Marks what does not work yet.
 pub fn soon(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
-    soon_at(ui, rect.center());
-}
-
-fn soon_at(ui: &Ui, center: Pos2) {
+    let center = rect.center();
     let rect = Rect::from_center_size(center, vec2(34.0, 16.0));
     ui.painter().rect_filled(rect, 8.0, theme::outline());
     let font = FontId::proportional(10.5);
@@ -1862,6 +1862,21 @@ fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
         .clicked()
 }
 
+fn perspective_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
+    let perspective = photo.crop.map(|crop| crop.perspective);
+    let text = match perspective.filter(|perspective| !perspective.is_flat()) {
+        Some(perspective) => {
+            let [vertical, horizontal] = perspective.tilt();
+            format!("Vertical {vertical:+.1}°  ·  Horizontal {horizontal:+.1}°")
+        }
+        None => "Not corrected".to_owned(),
+    };
+    ui.label(RichText::new(text).color(theme::text_dim()));
+    ui.add_enabled(photo.size.is_some(), Button::new("Correct perspective…"))
+        .on_hover_text("R")
+        .clicked()
+}
+
 fn retouch_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
     let text = match photo.retouch.len() {
         0 => "Removes dust, pimples, scratches and more".to_owned(),
@@ -1900,15 +1915,6 @@ fn rows(ui: &mut Ui, photo: &PanelPhoto, choose: fn(&Info) -> &Vec<Row>, missing
                 ui.end_row();
             }
         });
-}
-
-fn planned_sliders(ui: &mut Ui, sliders: &[(&str, bool)]) {
-    for (name, negative) in sliders {
-        let start = if *negative { -100.0 } else { 0.0 };
-        ui.push_id(name, |ui| {
-            ui.add(SettingSlider::new(&mut 0.0, start..=100.0, name));
-        });
-    }
 }
 
 fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {

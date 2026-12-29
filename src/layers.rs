@@ -392,8 +392,20 @@ impl Place {
         [place.x, place.y].map(f64::from)
     }
 
-    /// Points on the screen for the whole long edge of the photo.
-    pub fn long_edge(&self) -> f32 {
+    /// Points on the screen for the whole long edge of the photo, if all of it was as large as
+    /// at this place on the screen. That only differs if the perspective is corrected.
+    pub fn long_edge(&self, at: Pos2) -> f32 {
+        if !self.crop.perspective.is_flat() {
+            const STEP: f64 = 0.01;
+            let place = self.to_photo(at);
+            let long = f64::from(self.size.max_elem());
+            let [x, y] = [self.size.x, self.size.y].map(|v| STEP * long / f64::from(v));
+            let middle = self.to_screen(place);
+            let right = self.to_screen([place[0] + x, place[1]]) - middle;
+            let down = self.to_screen([place[0], place[1] + y]) - middle;
+            let area = (right.x * down.y - right.y * down.x).abs();
+            return area.sqrt() / STEP as f32;
+        }
         self.size.max_elem() * self.rect.width() / self.crop.size(self.size).x
     }
 
@@ -558,12 +570,19 @@ impl Shape {
         match *self {
             Self::Brush(_) => {}
             Self::Linear { from, to } => {
-                let [from, to] = [from, to].map(|at| place.to_screen(at));
-                let across = (to - from).normalized().rot90() * area.size().length() * 2.0;
-                for (at, width) in [(from, 1.5), (from.lerp(to, 0.5), 0.75), (to, 1.5)] {
+                // At a right angle in the photo, which may not be one on the screen.
+                let size = [place.size.x, place.size.y].map(f64::from);
+                let way = [0, 1].map(|i| (to[i] - from[i]) * size[i]);
+                let scale = 0.01 * size[0].max(size[1]) / way[0].hypot(way[1]).max(1e-9);
+                let across = [-way[1] * scale / size[0], way[0] * scale / size[1]];
+                let middle = [0, 1].map(|i| (from[i] + to[i]) / 2.0);
+                for (at, width) in [(from, 1.5), (middle, 0.75), (to, 1.5)] {
+                    let end = |side: f64| place.to_screen([0, 1].map(|i| at[i] + side * across[i]));
+                    let along = (end(1.0) - end(-1.0)).normalized();
+                    let across = along * area.size().length() * 2.0;
+                    let at = place.to_screen(at);
                     // Crosses the visible part, however far the handle is away.
                     let near = area.center() - at;
-                    let along = across.normalized();
                     let middle = at + along * near.dot(along);
                     line(vec![middle - across, middle + across], width);
                 }
@@ -729,7 +748,7 @@ impl Painting {
             painter.circle_stroke(pointer, radius, shadow);
             painter.circle_stroke(pointer, radius, Stroke::new(width, theme::ON_PHOTO));
         };
-        let radius = self.brush.radius() as f32 * place.long_edge();
+        let radius = self.brush.radius() as f32 * place.long_edge(pointer);
         ring(radius.max(1.0), 1.5);
         let inner = radius * (1.0 - self.brush.softness as f32 / 100.0);
         if inner > 4.0 && inner < radius - 2.0 {
@@ -1268,7 +1287,7 @@ mod tests {
         let crop = Crop {
             rect: Rect::from_min_max(pos2(0.2, 0.3), pos2(0.8, 0.7)),
             angle: 12.0,
-            aspect: None,
+            ..Crop::WHOLE
         };
         let rect = Rect::from_min_size(pos2(300.0, 50.0), vec2(900.0, 400.0));
         let place = Place::new(rect, SIZE, crop);
@@ -1382,5 +1401,36 @@ mod tests {
         assert!(stack.uses(3));
         stack.layers.change(id, |layer| layer.visible = false);
         assert!(!stack.uses(3));
+    }
+
+    #[test]
+    fn places_and_sizes_follow_the_perspective() {
+        let crop = Crop {
+            rect: Rect::from_min_max(pos2(0.1, 0.1), pos2(0.9, 0.9)),
+            perspective: crate::perspective::Perspective {
+                vertical: 25.0,
+                ..Crop::WHOLE.perspective
+            },
+            ..Crop::WHOLE
+        };
+        let rect = Rect::from_min_size(pos2(300.0, 50.0), vec2(900.0, 600.0));
+        let place = Place::new(rect, SIZE, crop);
+        let (top, bottom) = (pos2(500.0, 100.0), pos2(500.0, 600.0));
+        for at in [top, bottom] {
+            assert!((place.to_screen(place.to_photo(at)) - at).length() < 0.1);
+        }
+        // The top was further away, so it is enlarged. In the middle, it is about the same.
+        assert!(place.long_edge(top) > 1.3 * place.long_edge(bottom));
+        let flat = Place::new(
+            rect,
+            SIZE,
+            Crop {
+                perspective: Crop::WHOLE.perspective,
+                ..crop
+            },
+        );
+        let middle = place.to_screen([0.5, 0.5]);
+        let ratio = place.long_edge(middle) / flat.long_edge(middle);
+        assert!((0.9..1.3).contains(&ratio), "{ratio}");
     }
 }

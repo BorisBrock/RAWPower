@@ -24,9 +24,11 @@ mod layers;
 mod lens;
 mod lensfun;
 mod library;
+mod lines;
 mod loader;
 mod local;
 mod navigator;
+mod perspective;
 mod picker;
 mod preview;
 mod profile;
@@ -67,13 +69,14 @@ use eframe::egui::{
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use export::{Exporter, Job};
 use export_dialog::{Answer, ExportDialog, Scope};
-use gpu::{GpuPhoto, Output, Renderer};
+use gpu::{Corners, GpuPhoto, Output, Renderer};
 use heal::Spots;
 use histogram::{Clipping, Histogram};
 use import_dialog::ImportDialog;
 use info::InfoLoader;
 use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_STEP};
 use library::{EditsRequest, Library};
+use lines::LineFinder;
 use loader::Loader;
 use navigator::Picture;
 use picker::{Area, Picker};
@@ -102,6 +105,8 @@ const ZOOM_IN: [KeyboardShortcut; 2] = [
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
 const COMPARE: Key = Key::B;
 const CROP: Key = Key::R;
+/// Draws guides for the perspective while cropping. With Shift, it finds them.
+const GUIDES: Key = Key::G;
 const RETOUCH: Key = Key::H;
 const AUTO: Key = Key::A;
 /// Picks a color for the color editor.
@@ -200,6 +205,8 @@ struct App {
     copied: Option<(String, Values)>,
     /// Set while cropping. Changes go to `crop` when done.
     crop_tool: Option<CropTool>,
+    /// Finds lines for the perspective. `None` without a GPU.
+    line_finder: Option<LineFinder>,
     retouch_tool: Retouch,
     /// `None` without a GPU.
     retoucher: Option<Retoucher>,
@@ -282,6 +289,7 @@ impl App {
             painting: Painting::default(),
             copied: None,
             crop_tool: None,
+            line_finder: renderer.clone().map(LineFinder::new),
             retouch_tool: Retouch::default(),
             retoucher,
             dust_copier: None,
@@ -475,6 +483,7 @@ impl App {
         self.update_retouch();
         self.finish_auto(ctx);
         self.info.request(self.current.as_deref());
+        self.find_lines(ctx);
         self.update_histogram(ctx);
         // Undo may have removed it.
         if self.layers.find(self.selected).is_none() {
@@ -783,6 +792,37 @@ impl App {
         {
             let corners = cropped_corners(self.crop, photo);
             auto.start(path, photo, corners, &self.values);
+        }
+    }
+
+    /// Does what the crop tool needs for correcting the perspective.
+    fn find_lines(&mut self, ctx: &egui::Context) {
+        let found = (self.line_finder.as_mut()).and_then(|finder| finder.result(ctx));
+        let Some(tool) = &mut self.crop_tool else {
+            return;
+        };
+        if let Some(info) = self.info.get() {
+            tool.set_focal(info.focal);
+        }
+        let (Some(finder), Some(path), Some(loader)) =
+            (&mut self.line_finder, &self.current, &self.loader)
+        else {
+            return;
+        };
+        // The distortion of the preview may be another one.
+        tool.problem = (!loader.is_complete(path)).then_some("Loading…");
+        if let Some((photo, lines)) = found
+            && tool.is_searching
+            && photo == *path
+        {
+            tool.use_lines(lines);
+        }
+        if std::mem::take(&mut tool.wants_lines)
+            && let Some(Ok(photo)) = loader.get(path)
+        {
+            finder.start(path, photo, tool.focal(), &self.values);
+            tool.is_searching = true;
+            ctx.request_repaint();
         }
     }
 
@@ -1347,7 +1387,19 @@ impl App {
             if key(SWAP) {
                 tool.swap();
             }
-            if key(Key::Enter) {
+            let shift = ctx.input(|i| i.modifiers.shift);
+            if key(GUIDES) {
+                match shift {
+                    true => tool.find_lines(),
+                    false => tool.toggle_guiding(),
+                }
+            }
+            if [Key::Delete, Key::Backspace].into_iter().any(key) {
+                tool.delete_guide();
+            }
+            if tool.guiding && key(Key::Escape) {
+                tool.toggle_guiding();
+            } else if key(Key::Enter) {
                 self.finish_crop(Some(Action::Done));
             } else if key(Key::Escape) {
                 self.finish_crop(Some(Action::Cancel));
@@ -1791,12 +1843,19 @@ impl App {
                 if let Some(tool) = &mut self.crop_tool {
                     action = tool.interact(ui, &response, area);
                     let corners = [area.left_top(), area.right_top(), area.left_bottom()]
-                        .map(|corner| tool.to_photo(corner, area));
+                        .map(|corner| tool.to_shader(corner, area));
                     let frame = tool.frame(area);
                     let output = Output::Photo;
                     ui.painter()
                         .add(photo.paint(area, corners, frame, &stack, output));
                     tool.paint(ui, area);
+                    if let Some((rect, part, frame)) = tool.loupe(ui, area) {
+                        let corners = [part.left_top(), part.right_top(), part.left_bottom()]
+                            .map(|corner| tool.to_shader(corner, area));
+                        ui.painter()
+                            .add(photo.paint_small(rect, corners, frame, &stack));
+                        tool.paint_loupe(ui, area);
+                    }
                 } else {
                     let crop = self.crop.unwrap_or(Crop::WHOLE);
                     let size = crop.size(photo.size());
@@ -1812,7 +1871,7 @@ impl App {
                     let (visible, uv) = viewer::visible_part(rect, area);
                     if visible.is_positive() {
                         let corners = [uv.left_top(), uv.right_top(), uv.left_bottom()]
-                            .map(|corner| crop.to_photo(corner.to_vec2(), photo.size()));
+                            .map(|corner| crop.to_shader(corner.to_vec2(), photo.size()));
                         let output = match selection {
                             Some(edit) => Output::Selection(self.selected, edit),
                             None if show_mask => Output::Mask(self.selected),
@@ -1857,7 +1916,7 @@ impl App {
                             in_frame.right_top(),
                             in_frame.left_bottom(),
                         ];
-                        let to_photo = |at: egui::Pos2| crop.to_photo(at.to_vec2(), photo.size());
+                        let to_photo = |at: egui::Pos2| crop.to_shader(at.to_vec2(), photo.size());
                         (corners.map(to_photo), in_frame)
                     };
                     if let Some(probe) = &mut self.probe {
@@ -1951,10 +2010,10 @@ impl App {
 }
 
 /// As `GpuPhoto::paint` needs them.
-fn cropped_corners(crop: Option<Crop>, photo: &GpuPhoto) -> [egui::Vec2; 3] {
+fn cropped_corners(crop: Option<Crop>, photo: &GpuPhoto) -> Corners {
     let crop = crop.unwrap_or(Crop::WHOLE);
     [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
-        .map(|corner| crop.to_photo(corner, photo.size()))
+        .map(|corner| crop.to_shader(corner, photo.size()))
 }
 
 fn show_spinner(ui: &Ui, center: egui::Pos2, radius: f32) {

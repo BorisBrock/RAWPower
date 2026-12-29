@@ -18,6 +18,9 @@ struct Params {
     // 1 if there is a tone curve of the user, the number of color edits, what to
     // draw (see below), and the edit whose colours are shown.
     extras: vec4f,
+    // What the place in the photo has to be divided by, in the same three parts. Always 1
+    // unless the perspective is corrected. See perspective.rs.
+    depths: vec4f,
     // Between linear sRGB and the colours of the sensor. The rows are stored as
     // columns, so the colour has to come first when multiplying.
     to_camera: mat3x3f,
@@ -801,12 +804,13 @@ fn spots(uv: vec2f, scale: f32) -> f32 {
 
 @fragment
 fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
-    let position = params.corner_and_right.xy
+    let depth = dot(params.depths.xyz, vec3f(1.0, in.uv));
+    let position = (params.corner_and_right.xy
         + in.uv.x * params.corner_and_right.zw
-        + in.uv.y * params.down.xy;
+        + in.uv.y * params.down.xy) / max(depth, 1e-6);
     // How much of this pixel is inside the photo, for smooth slanted edges.
     let inside = min(position, 1.0 - position) / max(fwidth(position), vec2f(1e-9)) + 0.5;
-    let coverage = clamp(min(inside.x, inside.y), 0.0, 1.0);
+    let coverage = select(0.0, clamp(min(inside.x, inside.y), 0.0, 1.0), depth > 1e-6);
     var uv = select(position, position.yx, params.flips.x > 0.5);
     uv = select(uv, 1.0 - uv, params.flips.yz > vec2f(0.5));
     let size = vec2f(textureDimensions(photo));

@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, view: &mut View, picture: &Picture, crop: Option<Crop>,
             let crop = crop.unwrap_or(Crop::WHOLE);
             let image = fit_inside(rect, crop.size(photo.size()));
             let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
-                .map(|corner| crop.to_photo(corner, photo.size()));
+                .map(|corner| crop.to_shader(corner, photo.size()));
             navigate(ui, view, rect, image, |ui| {
                 ui.painter()
                     .add(photo.paint_small(image, corners, image, stack));

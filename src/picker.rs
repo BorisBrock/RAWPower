@@ -2,10 +2,10 @@
 
 use std::{sync::mpsc, time::Duration};
 
-use eframe::egui::{Context, Rect, Vec2};
+use eframe::egui::{Context, Rect};
 
 use crate::{
-    gpu::{GpuPhoto, Output, Readback, Renderer},
+    gpu::{Corners, GpuPhoto, Output, Readback, Renderer},
     layers::Stack,
 };
 
@@ -16,7 +16,7 @@ const POLL: Duration = Duration::from_millis(8);
 pub struct Area<'a> {
     pub photo: &'a GpuPhoto,
     /// As in `GpuPhoto::paint`.
-    pub corners: [Vec2; 3],
+    pub corners: Corners,
     /// Its place in the cropped photo, which is 0 to 1.
     pub in_frame: Rect,
     pub stack: &'a Stack,
@@ -25,7 +25,7 @@ pub struct Area<'a> {
 }
 
 /// Photo, place, settings and output: all that changes the color.
-type Key = (u64, [Vec2; 3], Rect, Stack, Output);
+type Key = (u64, Corners, Rect, Stack, Output);
 
 pub struct Picker {
     renderer: Renderer,

@@ -207,6 +207,12 @@ impl Database {
         Some((camera, lens.or_else(fixed)?))
     }
 
+    /// How much smaller than 36 × 24 mm the sensor of a camera is.
+    pub fn crop_factor(&self, make: &str, model: &str) -> Option<f64> {
+        let factor = self.find_camera(make, model)?.crop_factor;
+        (factor > 0.0).then_some(factor)
+    }
+
     fn find_camera(&self, make: &str, model: &str) -> Option<&Camera> {
         let make = words(make);
         let model = without(&words(model), &make);

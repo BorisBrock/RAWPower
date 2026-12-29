@@ -542,7 +542,7 @@ impl Task<'_> {
         }
         let photo_size = loaded.size();
         let (crop, size) = edits.crop.unwrap_or(Crop::WHOLE).to_pixels(photo_size);
-        let to_photo = |position| crop.to_photo(position, photo_size);
+        let to_photo = |position| crop.to_shader(position, photo_size);
         let picture = self.renderer.export(&loaded, size, to_photo, &stack)?;
         drop(loaded);
 

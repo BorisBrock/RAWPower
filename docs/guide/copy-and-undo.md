@@ -9,7 +9,7 @@ This saves time with photos taken in the same light.
 3.  Go to another photo and press ++ctrl+v++, or click "Paste".
 
 Pasting **replaces** the edits of the other photo. All tools are included, also
-noise reduction and lens correction. Only the crop, the [layers](layers.md)
+noise reduction and lens correction. Only the crop with its perspective, the [layers](layers.md)
 and [removed spots](retouch.md) are not, as they rarely fit another photo. The other photo keeps its own.
 
 You can only paste to one photo at a time. ++arrow-right++ and ++ctrl+v++ in

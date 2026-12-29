@@ -1,14 +1,23 @@
-//! The crop tool: a frame over the photo, which can also be rotated.
+//! The crop tool: a frame over the photo, which can also be rotated, and whose perspective can
+//! be corrected.
 //!
 //! The frame always stays upright while the photo turns below it. Positions are
-//! in photo pixels, relative to the middle of the photo, unless noted otherwise.
+//! in photo pixels, relative to the middle of the photo, unless noted otherwise. Those of the
+//! frame are on the corrected photo, whose middle has the same size as before.
 
 use eframe::egui::{
     Align2, Button, Color32, CursorIcon, FontId, Frame, Margin, Pos2, Rect, Response, RichText,
     Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use crate::{slider::SettingSlider, theme};
+use crate::{
+    perspective::{
+        Bounds, FOCALS, Guide, Line, MAX_ASPECT, MAX_GUIDES, MAX_TILT, Perspective, View, Warp,
+        rounded, solve,
+    },
+    slider::SettingSlider,
+    theme,
+};
 
 pub const MAX_ANGLE: f64 = 45.0;
 /// Names in the panel and in sidecar files, with width and height.
@@ -27,6 +36,13 @@ const MIN_SIZE: f32 = 0.02;
 const MARGIN: f32 = 44.0;
 /// How close to a handle the pointer must be, in points.
 const GRAB: f32 = 14.0;
+/// Shorter lines are accidental clicks, in points.
+const SHORTEST_LINE: f32 = 20.0;
+/// Size of the magnifier in points, and how much larger it shows the photo.
+const LOUPE: f32 = 150.0;
+const LOUPE_ZOOM: f32 = 4.0;
+/// The diagonal of 35 mm film in millimetres.
+const FILM: f64 = 43.27;
 
 /// The finished crop of a photo.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +53,7 @@ pub struct Crop {
     pub angle: f64,
     /// Index in `ASPECTS` if the shape is locked.
     pub aspect: Option<usize>,
+    pub perspective: Perspective,
 }
 
 impl Crop {
@@ -45,45 +62,98 @@ impl Crop {
         rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
         angle: 0.0,
         aspect: None,
+        perspective: Perspective::NONE,
     };
 
     /// Size of the cropped photo in pixels.
     pub fn size(&self, photo: Vec2) -> Vec2 {
-        self.rect.size() * photo
+        self.rect.size() * photo * self.density(photo)
+    }
+
+    /// Correcting the perspective enlarges parts of the photo. There is nothing to gain from
+    /// more pixels than the photo has, so then there is less than one for each in the middle.
+    fn density(&self, photo: Vec2) -> f32 {
+        if self.perspective.is_flat() {
+            return 1.0;
+        }
+        (photo.max_elem() / (self.rect.size() * photo).max_elem()).min(1.0)
+    }
+
+    fn warp(&self, photo: Vec2) -> Warp {
+        Warp::new(photo, self.angle, &self.perspective)
     }
 
     /// The size in whole pixels, and the crop that covers exactly these. Without
     /// a rotation, they are pixels of the photo, which so stay sharp.
     pub fn to_pixels(self, photo: Vec2) -> (Self, [u32; 2]) {
         let size = self.size(photo);
-        let rect = if self.angle == 0.0 {
+        let is_flat = self.perspective.is_flat();
+        let mut pixels = None;
+        let rect = if self.angle == 0.0 && is_flat {
             let size = size.round().max(Vec2::splat(1.0)).min(photo);
             let min = (self.rect.min.to_vec2() * photo).round();
             Rect::from_min_size(min.clamp(Vec2::ZERO, photo - size).to_pos2(), size)
         } else {
             // Rounded down, as the frame may touch the edges of the photo.
             let size = (size + Vec2::splat(0.01)).floor().max(Vec2::splat(1.0));
-            Rect::from_center_size((self.rect.center().to_vec2() * photo).to_pos2(), size)
+            pixels = Some(size);
+            let center = (self.rect.center().to_vec2() * photo).to_pos2();
+            Rect::from_center_size(center, size / self.density(photo))
         };
         let position = |p: Pos2| (p.to_vec2() / photo).to_pos2();
         let crop = Self {
             rect: Rect::from_min_max(position(rect.min), position(rect.max)),
             ..self
         };
-        (crop, [rect.width() as u32, rect.height() as u32])
+        let size = pixels.unwrap_or(rect.size());
+        (crop, [size.x as u32, size.y as u32])
     }
 
     /// Finds the place in the photo for a place in the crop, both from 0 to 1.
     pub fn to_photo(self, position: Vec2, photo: Vec2) -> Vec2 {
         let in_crop = self.rect.min.to_vec2() + position * self.rect.size();
-        photo_uv((in_crop - Vec2::splat(0.5)) * photo, photo, self.angle)
+        let position = (in_crop - Vec2::splat(0.5)) * photo;
+        if self.perspective.is_flat() {
+            return photo_uv(position, photo, self.angle);
+        }
+        let place = self.warp(photo).to_photo(exact(position));
+        vec2(place[0] as f32, place[1] as f32) / photo + Vec2::splat(0.5)
+    }
+
+    /// The same in the form of `gpu::Corners`.
+    pub fn to_shader(self, position: Vec2, photo: Vec2) -> [f32; 3] {
+        let in_crop = self.rect.min.to_vec2() + position * self.rect.size();
+        let position = (in_crop - Vec2::splat(0.5)) * photo;
+        shader_place(position, photo, self.angle, &self.perspective)
     }
 
     /// The other way round.
     pub fn to_crop(self, place: Vec2, photo: Vec2) -> Vec2 {
-        let position = rotate((place - Vec2::splat(0.5)) * photo, self.angle);
+        let place = (place - Vec2::splat(0.5)) * photo;
+        let position = if self.perspective.is_flat() {
+            rotate(place, self.angle)
+        } else {
+            let [x, y] = self.warp(photo).to_frame(exact(place));
+            vec2(x as f32, y as f32)
+        };
         (position / photo + Vec2::splat(0.5) - self.rect.min.to_vec2()) / self.rect.size()
     }
+}
+
+fn exact(v: Vec2) -> [f64; 2] {
+    [v.x, v.y].map(f64::from)
+}
+
+/// The place in the photo in the form of `gpu::Corners`, for a position on the corrected one.
+fn shader_place(position: Vec2, photo: Vec2, angle: f64, perspective: &Perspective) -> [f32; 3] {
+    if perspective.is_flat() {
+        let place = photo_uv(position, photo, angle);
+        return [place.x, place.y, 1.0];
+    }
+    let warp = Warp::new(photo, angle, perspective);
+    let [x, y, depth] = warp.to_photo_with_depth(exact(position));
+    let [width, height] = exact(photo);
+    [x / width + 0.5 * depth, y / height + 0.5 * depth, depth].map(|v| v as f32)
 }
 
 /// Converts a position on the rotated photo to its place in it, from 0 to 1.
@@ -98,44 +168,16 @@ pub fn rotate(v: Vec2, degrees: f64) -> Vec2 {
     vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
 }
 
-/// Half the size of the box around a rotated rectangle.
-fn extent(half: Vec2, angle: f64) -> Vec2 {
-    let (sin, cos) = angle.to_radians().sin_cos();
-    let (sin, cos) = (sin.abs() as f32, cos.abs() as f32);
-    vec2(half.x * cos + half.y * sin, half.x * sin + half.y * cos)
-}
-
-fn fits(rect: Rect, photo: Vec2, angle: f64) -> bool {
-    let center = rotate(rect.center().to_vec2(), -angle).abs();
-    let needed = center + extent(rect.size() / 2.0, angle);
-    needed.x <= photo.x / 2.0 + 0.01 && needed.y <= photo.y / 2.0 + 0.01
-}
-
-/// Moves a rectangle into the photo, if it is not too large.
-fn move_inside(rect: Rect, photo: Vec2, angle: f64) -> Rect {
-    let limit = (photo / 2.0 - extent(rect.size() / 2.0, angle)).max(Vec2::ZERO);
-    let center = rotate(rect.center().to_vec2(), -angle).clamp(-limit, limit);
-    Rect::from_center_size(rotate(center, angle).to_pos2(), rect.size())
-}
-
-/// Shrinks a rectangle around its middle until it is inside the photo.
-fn shrink_inside(rect: Rect, photo: Vec2, angle: f64) -> Rect {
-    let room = photo / 2.0 - rotate(rect.center().to_vec2(), -angle).abs();
-    let needed = extent(rect.size() / 2.0, angle);
-    let scale = (room.x / needed.x).min(room.y / needed.y).clamp(0.0, 1.0);
-    Rect::from_center_size(rect.center(), rect.size() * scale)
-}
-
 /// Goes from one rectangle towards another, as far as the photo allows.
-fn advance(from: Rect, to: Rect, photo: Vec2, angle: f64) -> Rect {
-    if fits(to, photo, angle) {
+fn advance(from: Rect, to: Rect, bounds: &Bounds) -> Rect {
+    if bounds.fits(to) {
         return to;
     }
     let at = |t: f32| Rect::from_min_max(from.min.lerp(to.min, t), from.max.lerp(to.max, t));
     let (mut good, mut bad) = (0.0, 1.0);
     for _ in 0..24 {
         let middle = (good + bad) / 2.0;
-        if fits(at(middle), photo, angle) {
+        if bounds.fits(at(middle)) {
             good = middle;
         } else {
             bad = middle;
@@ -152,7 +194,7 @@ struct Resize {
     from_center: bool,
 }
 
-fn resize(start: Rect, change: &Resize, photo: Vec2, angle: f64) -> Rect {
+fn resize(start: Rect, change: &Resize, photo: Vec2, bounds: &Bounds) -> Rect {
     let Resize { handle, delta, .. } = *change;
     let min = photo.max_elem() * MIN_SIZE;
     let factor = if change.from_center { 2.0 } else { 1.0 };
@@ -169,12 +211,12 @@ fn resize(start: Rect, change: &Resize, photo: Vec2, angle: f64) -> Rect {
     let Some(ratio) = change.ratio else {
         // One direction after the other, to slide along the photo's edges.
         let width = vec2(wanted.x.max(min), start.height());
-        let start = advance(start, with_size(width), photo, angle);
+        let start = advance(start, with_size(width), bounds);
         let height = vec2(start.width(), wanted.y.max(min));
         let mut target = with_size(height);
         target.min.x = start.min.x;
         target.max.x = start.max.x;
-        return advance(start, target, photo, angle);
+        return advance(start, target, bounds);
     };
     let width = match (handle.x != 0.0, handle.y != 0.0) {
         (true, false) => wanted.x,
@@ -182,7 +224,7 @@ fn resize(start: Rect, change: &Resize, photo: Vec2, angle: f64) -> Rect {
         _ => (wanted.x + wanted.y * ratio) / 2.0,
     };
     let width = width.max(min * ratio.max(1.0));
-    advance(start, with_size(vec2(width, width / ratio)), photo, angle)
+    advance(start, with_size(vec2(width, width / ratio)), bounds)
 }
 
 #[derive(Clone, Copy)]
@@ -191,6 +233,9 @@ enum Grab {
     Move,
     Rotate,
     Level,
+    NewGuide,
+    /// One of the ends of a guide.
+    Guide(usize, usize),
 }
 
 struct Drag {
@@ -223,6 +268,22 @@ pub struct CropTool {
     drag: Option<Drag>,
     /// The next drag draws a line that becomes level.
     leveling: bool,
+    perspective: Perspective,
+    /// Drags draw and change guides instead of the frame.
+    pub guiding: bool,
+    /// Whether a slider of the perspective is dragged.
+    is_tilting: bool,
+    /// The guide that was changed last.
+    selected: Option<usize>,
+    /// Whether the photo tells its focal length, once that is known.
+    has_focal: Option<bool>,
+    /// Set until the search for lines has started.
+    pub wants_lines: bool,
+    pub is_searching: bool,
+    /// Why lines cannot be searched at the moment.
+    pub problem: Option<&'static str>,
+    /// What could not be done.
+    notice: Option<&'static str>,
 }
 
 impl CropTool {
@@ -237,6 +298,15 @@ impl CropTool {
             drawn: (Vec2::ZERO, photo),
             drag: None,
             leveling: false,
+            perspective: Perspective::NONE,
+            guiding: false,
+            is_tilting: false,
+            selected: None,
+            has_focal: None,
+            wants_lines: false,
+            is_searching: false,
+            problem: None,
+            notice: None,
         };
         if let Some(crop) = crop {
             let position = |p: Pos2| ((p.to_vec2() - Vec2::splat(0.5)) * photo).to_pos2();
@@ -244,7 +314,14 @@ impl CropTool {
             tool.angle = crop.angle;
             tool.aspect = crop.aspect;
             tool.ratio = crop.aspect.map(|_| tool.rect.aspect_ratio());
-            tool.remember();
+            tool.perspective = crop.perspective;
+            // If it is as large as possible, it should stay so.
+            let ratio = tool.ratio.unwrap_or(photo.x / photo.y);
+            let largest = tool.bounds().largest(ratio);
+            let is_close = |a: Pos2, b: Pos2| (a - b).length() < photo.max_elem() * 1e-4;
+            if !is_close(largest.min, tool.rect.min) || !is_close(largest.max, tool.rect.max) {
+                tool.remember();
+            }
         }
         tool
     }
@@ -263,29 +340,53 @@ impl CropTool {
             *value = (*value * 1e5).round() / 1e5;
         }
         let whole = rect == Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        (!whole || self.angle != 0.0).then_some(Crop {
+        let perspective = match self.perspective.is_unused() {
+            true => Perspective::NONE,
+            false => self.perspective,
+        };
+        let is_changed = !whole || self.angle != 0.0 || perspective != Perspective::NONE;
+        is_changed.then_some(Crop {
             rect,
             angle: self.angle,
             aspect: self.aspect,
+            perspective,
         })
     }
 
+    fn warp(&self) -> Warp {
+        Warp::new(self.photo, self.angle, &self.perspective)
+    }
+
+    fn bounds(&self) -> Bounds {
+        Bounds::new(self.photo, &self.warp())
+    }
+
     fn remember(&mut self) {
-        let center = rotate(self.rect.center().to_vec2(), -self.angle);
+        let [x, y] = self.warp().to_photo(exact(self.rect.center().to_vec2()));
+        let center = vec2(x as f32, y as f32);
         self.drawn = (center, self.rect.size());
     }
 
     /// Applies a new angle or shape to the frame as the user drew it.
     fn refit(&mut self) {
         let (center, mut size) = self.drawn;
+        let bounds = self.bounds();
+        if self.drawn == (Vec2::ZERO, self.photo) {
+            // The user has not changed it.
+            self.rect = bounds.largest(self.ratio.unwrap_or(size.x / size.y));
+            return;
+        }
         if let Some(ratio) = self.ratio {
             // Same area in the new shape.
             let width = (size.x * size.y * ratio).sqrt();
             size = vec2(width, width / ratio);
         }
-        let center = rotate(center, self.angle).to_pos2();
-        let rect = Rect::from_center_size(center, size);
-        self.rect = shrink_inside(rect, self.photo, self.angle);
+        let [x, y] = self.warp().to_frame(exact(center));
+        // The middle may now be where nothing is shown.
+        let least = Vec2::splat(self.photo.max_elem() * MIN_SIZE);
+        let middle = Rect::from_center_size(pos2(x as f32, y as f32), least);
+        let center = bounds.move_inside(middle).center();
+        self.rect = bounds.shrink_inside(Rect::from_center_size(center, size));
     }
 
     fn set_angle(&mut self, angle: f64) {
@@ -330,33 +431,243 @@ impl CropTool {
     }
 
     fn reset(&mut self) {
-        *self = Self::new(self.photo, None);
+        *self = Self {
+            has_focal: self.has_focal,
+            perspective: Perspective {
+                focal: self.perspective.focal,
+                ..Perspective::NONE
+            },
+            problem: self.problem,
+            ..Self::new(self.photo, None)
+        };
+    }
+
+    /// The focal length in millimetres that shows the same on 35 mm film, once it is known
+    /// whether the photo tells it.
+    pub fn set_focal(&mut self, film: Option<f64>) {
+        if self.has_focal.is_some() {
+            return;
+        }
+        self.has_focal = Some(film.is_some());
+        if let Some(film) = film
+            && self.perspective.is_unused()
+        {
+            let part = f64::from(self.photo.length() / self.photo.max_elem());
+            let focal = rounded(film / FILM * part, 1e5);
+            self.perspective.focal = focal.clamp(FOCALS[0], FOCALS[1]);
+        }
+    }
+
+    pub fn focal(&self) -> f64 {
+        self.perspective.focal
+    }
+
+    pub fn clear_perspective(&mut self) {
+        self.perspective = Perspective {
+            focal: self.perspective.focal,
+            ..Perspective::NONE
+        };
+        self.selected = None;
+        self.notice = None;
+        self.refit();
+    }
+
+    /// Changes the perspective so that the guides are upright and level.
+    fn follow_guides(&mut self) {
+        self.notice = None;
+        let known = self.has_focal != Some(false);
+        match (self.perspective).follow_guides(self.photo, known) {
+            Some(angle) => self.angle = angle,
+            None => self.notice = Some("These guides do not fit together"),
+        }
+        self.refit();
+    }
+
+    /// The lines that were found; none if it is not clear.
+    pub fn use_lines(&mut self, lines: Vec<Guide>) {
+        self.is_searching = false;
+        if lines.is_empty() {
+            self.notice = Some("No clear lines found. Draw guides instead.");
+            return;
+        }
+        self.perspective.set_guides(lines);
+        self.perspective.amount = 100.0;
+        self.selected = None;
+        self.guiding = true;
+        self.follow_guides();
+    }
+
+    pub fn find_lines(&mut self) {
+        if self.problem.is_none() && !self.is_searching {
+            self.notice = None;
+            self.wants_lines = true;
+        }
+    }
+
+    pub fn toggle_guiding(&mut self) {
+        self.guiding = !self.guiding;
+        self.leveling = false;
+    }
+
+    /// Returns false if there is none.
+    pub fn delete_guide(&mut self) -> bool {
+        let Some(index) = self.selected.take().filter(|_| self.guiding) else {
+            return false;
+        };
+        let guides: Vec<Guide> = self.perspective.guides().copied().collect();
+        let left = guides.into_iter().enumerate();
+        let left = left.filter(|(i, _)| *i != index).map(|(_, guide)| guide);
+        self.perspective.set_guides(left);
+        if self.perspective.guides().count() > 1 {
+            self.follow_guides();
+        } else {
+            (self.perspective.vertical, self.perspective.horizontal) = (0.0, 0.0);
+            self.notice = None;
+            self.refit();
+        }
+        true
+    }
+
+    /// Between two points on the screen, as it looks now.
+    fn guide(&self, [from, to]: [Pos2; 2], area: Rect) -> Guide {
+        let way = (to - from).abs();
+        Guide {
+            ends: [from, to].map(|at| self.place(at, area)),
+            upright: way.y > way.x,
+        }
+    }
+
+    /// The place in the photo, from 0 to 1.
+    fn place(&self, at: Pos2, area: Rect) -> [f64; 2] {
+        let place = self.warp().to_photo(exact(self.position(at, area)));
+        let photo = exact(self.photo);
+        [0, 1].map(|i| (place[i] / photo[i] + 0.5).clamp(0.0, 1.0))
+    }
+
+    /// Where the ends of all guides are on the screen.
+    fn guides(&self, area: Rect) -> Vec<[Pos2; 2]> {
+        let warp = self.warp();
+        let guides = self.perspective.guides();
+        guides
+            .map(|guide| {
+                Line::new(guide, self.photo).ends.map(|end| {
+                    let [x, y] = warp.to_frame(end);
+                    self.to_screen(pos2(x as f32, y as f32), area)
+                })
+            })
+            .collect()
+    }
+
+    fn guide_at(&self, pointer: Pos2, area: Rect) -> Option<(usize, usize)> {
+        let guides = self.guides(area).into_iter().enumerate();
+        let ends = guides.flat_map(|(i, ends)| [(i, 0, ends[0]), (i, 1, ends[1])]);
+        ends.map(|(i, end, at)| (at.distance(pointer), i, end))
+            .filter(|(distance, ..)| *distance < GRAB)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, i, end)| (i, end))
     }
 
     /// Straightens the photo along a line, which was meant to be level or upright.
-    fn level(&mut self, line: Vec2) {
-        let mut slope = f64::from(line.angle().to_degrees());
-        slope -= (slope / 90.0).round() * 90.0;
-        self.set_angle(self.angle - slope);
+    fn level(&mut self, from: Vec2, to: Vec2) {
+        let way = (to - from).abs();
+        let warp = self.warp();
+        let line = Line {
+            ends: [from, to].map(|at| warp.to_photo(exact(at))),
+            upright: way.y > way.x,
+        };
+        let [vertical, horizontal] = self.perspective.tilt();
+        let focal = self.perspective.focal * f64::from(self.photo.max_elem());
+        let view = View::new([self.angle, vertical, horizontal], focal);
+        if let Some(view) = solve(&[line], view, [true, false, false, false]) {
+            self.set_angle(view.angles[0]);
+        }
     }
 
-    fn scale(&self, area: Rect) -> f32 {
+    /// Points for each pixel in the middle of the photo, and what is in the middle of the
+    /// screen: all of the photo is visible.
+    fn view(&self, area: Rect) -> (f32, Pos2) {
         let space = (area.size() - Vec2::splat(2.0 * MARGIN)).max(Vec2::splat(1.0));
-        let size = extent(self.photo, self.angle);
-        (space.x / size.x).min(space.y / size.y)
+        let outer = self.bounds().outer();
+        let scale = (space.x / outer.width()).min(space.y / outer.height());
+        (scale, outer.center())
+    }
+
+    fn position(&self, at: Pos2, area: Rect) -> Vec2 {
+        let (scale, center) = self.view(area);
+        center.to_vec2() + (at - area.center()) / scale
+    }
+
+    fn to_screen(&self, position: Pos2, area: Rect) -> Pos2 {
+        let (scale, center) = self.view(area);
+        area.center() + (position - center) * scale
     }
 
     /// The frame in screen coordinates.
     pub fn frame(&self, area: Rect) -> Rect {
-        let scale = self.scale(area);
-        let position = |p: Pos2| area.center() + p.to_vec2() * scale;
+        let position = |p: Pos2| self.to_screen(p, area);
         Rect::from_min_max(position(self.rect.min), position(self.rect.max))
     }
 
-    /// The place in the photo (from 0 to 1) of a point on the screen.
-    pub fn to_photo(&self, position: Pos2, area: Rect) -> Vec2 {
-        let position = (position - area.center()) / self.scale(area);
-        photo_uv(position, self.photo, self.angle)
+    /// The place in the photo of a point on the screen, in the form of `gpu::Corners`.
+    pub fn to_shader(&self, position: Pos2, area: Rect) -> [f32; 3] {
+        let position = self.position(position, area);
+        shader_place(position, self.photo, self.angle, &self.perspective)
+    }
+
+    /// While a guide is drawn or changed: where the magnifier is, which part of the screen it
+    /// shows, and where that would have the frame.
+    pub fn loupe(&self, ui: &Ui, area: Rect) -> Option<(Rect, Rect, Rect)> {
+        let drag = self.drag.as_ref()?;
+        if !matches!(drag.grab, Grab::NewGuide | Grab::Guide(..)) {
+            return None;
+        }
+        let pointer = ui.input(|i| i.pointer.interact_pos())?;
+        let size = Vec2::splat(LOUPE);
+        // Beside the pointer, where there is space.
+        let side = |at: f32, max: f32| match at + 30.0 + LOUPE < max {
+            true => 1.0,
+            false => -1.0,
+        };
+        let way = vec2(
+            side(pointer.x, area.right()),
+            side(pointer.y, area.bottom()),
+        );
+        let rect = Rect::from_center_size(pointer + way * (30.0 + LOUPE / 2.0), size);
+        let part = Rect::from_center_size(pointer, size / LOUPE_ZOOM);
+        let frame = self.frame(area);
+        let larger = |at: Pos2| rect.center() + (at - pointer) * LOUPE_ZOOM;
+        Some((
+            rect,
+            part,
+            Rect::from_min_max(larger(frame.min), larger(frame.max)),
+        ))
+    }
+
+    /// Draws the rest of the magnifier over the photo.
+    pub fn paint_loupe(&self, ui: &Ui, area: Rect) {
+        let (Some((rect, ..)), Some(drag)) = (self.loupe(ui, area), &self.drag) else {
+            return;
+        };
+        let painter = ui.painter().with_clip_rect(area);
+        if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+            let way = (pointer - self.other_end(drag, area)).normalized() * LOUPE;
+            let line = Stroke::new(1.0_f32, theme::accent_on_photo());
+            painter
+                .with_clip_rect(rect.intersect(area))
+                .line_segment([rect.center() - way, rect.center() + way], line);
+        }
+        let border = Stroke::new(1.5_f32, theme::ON_PHOTO);
+        painter.rect_stroke(rect, 2.0, border, StrokeKind::Outside);
+    }
+
+    /// The end of the dragged guide that is not dragged.
+    fn other_end(&self, drag: &Drag, area: Rect) -> Pos2 {
+        match drag.grab {
+            Grab::Guide(index, end) => {
+                (self.guides(area).get(index)).map_or(drag.from, |guide| guide[1 - end])
+            }
+            _ => drag.from,
+        }
     }
 
     fn grab_at(&self, pointer: Pos2, area: Rect) -> Grab {
@@ -394,6 +705,11 @@ impl CropTool {
         let grab_at = |tool: &Self, pointer| {
             if leveling {
                 Grab::Level
+            } else if tool.guiding {
+                match tool.guide_at(pointer, area) {
+                    Some((index, end)) => Grab::Guide(index, end),
+                    None => Grab::NewGuide,
+                }
             } else {
                 tool.grab_at(pointer, area)
             }
@@ -413,7 +729,7 @@ impl CropTool {
         }
         if let Some(mut drag) = self.drag.take() {
             let pointer = response.interact_pointer_pos().unwrap_or(drag.from);
-            let delta = (pointer - drag.from) / self.scale(area);
+            let delta = (pointer - drag.from) / self.view(area).0;
             match drag.grab {
                 Grab::Resize(handle) => {
                     let current = drag.start.aspect_ratio();
@@ -423,12 +739,12 @@ impl CropTool {
                         ratio: self.ratio.or(modifiers.shift.then_some(current)),
                         from_center: modifiers.alt,
                     };
-                    self.rect = resize(drag.start, &change, self.photo, self.angle);
+                    self.rect = resize(drag.start, &change, self.photo, &self.bounds());
                     self.remember();
                 }
                 Grab::Move => {
                     let moved = drag.start.translate(delta);
-                    self.rect = move_inside(moved, self.photo, self.angle);
+                    self.rect = self.bounds().move_inside(moved);
                     self.remember();
                 }
                 Grab::Rotate => {
@@ -442,12 +758,19 @@ impl CropTool {
                 }
                 Grab::Level => {
                     let line = pointer - drag.from;
+                    let ends = [drag.from, pointer].map(|at| self.position(at, area));
                     if response.drag_stopped() {
                         self.leveling = false;
                         // Ignore accidental clicks.
-                        if line.length() > 20.0 {
-                            self.level(line);
+                        if line.length() > SHORTEST_LINE {
+                            self.level(ends[0], ends[1]);
                         }
+                    }
+                }
+                Grab::NewGuide | Grab::Guide(..) => {
+                    // Until then, the photo stays as it is.
+                    if response.drag_stopped() {
+                        self.finish_guide(&drag, pointer, area);
                     }
                 }
             }
@@ -469,13 +792,89 @@ impl CropTool {
                 Grab::Resize(_) => CursorIcon::ResizeNeSw,
                 Grab::Move => CursorIcon::Move,
                 Grab::Rotate => CursorIcon::Alias,
-                Grab::Level => CursorIcon::Crosshair,
+                Grab::Level | Grab::NewGuide => CursorIcon::Crosshair,
+                Grab::Guide(..) if self.drag.is_some() => CursorIcon::Crosshair,
+                Grab::Guide(..) => CursorIcon::Grab,
             });
+        }
+        if self.guiding
+            && self.drag.is_none()
+            && (response.clicked() || response.secondary_clicked())
+        {
+            let at = response.interact_pointer_pos();
+            self.selected = at.and_then(|at| Some(self.guide_at(at, area)?.0));
+            if response.secondary_clicked() {
+                self.delete_guide();
+            }
         }
         let inside = response
             .hover_pos()
             .is_some_and(|pointer| self.frame(area).contains(pointer));
-        (response.double_clicked() && inside).then_some(Action::Done)
+        (response.double_clicked() && inside && !self.guiding).then_some(Action::Done)
+    }
+
+    fn finish_guide(&mut self, drag: &Drag, pointer: Pos2, area: Rect) {
+        let other = self.other_end(drag, area);
+        if pointer.distance(other) < SHORTEST_LINE {
+            return;
+        }
+        let guide = self.guide([other, pointer], area);
+        let mut guides: Vec<Guide> = self.perspective.guides().copied().collect();
+        match drag.grab {
+            Grab::Guide(index, _) if index < guides.len() => {
+                guides[index] = guide;
+                self.selected = Some(index);
+            }
+            _ if guides.len() < MAX_GUIDES => {
+                self.selected = Some(guides.len());
+                guides.push(guide);
+            }
+            _ => {
+                self.notice = Some("There is no space for more guides");
+                return;
+            }
+        }
+        self.perspective.set_guides(guides);
+        // Turning the photo already now would make it harder to draw the second one.
+        if self.perspective.guides().count() > 1 {
+            self.follow_guides();
+        } else {
+            self.notice = Some("Draw at least one more guide");
+        }
+    }
+
+    fn paint_guides(&self, ui: &Ui, area: Rect) {
+        let painter = ui.painter().with_clip_rect(area);
+        let mut guides = self.guides(area);
+        let mut active = self.selected;
+        if let Some(drag) = &self.drag
+            && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+        {
+            match drag.grab {
+                Grab::Guide(index, end) if index < guides.len() => {
+                    guides[index][end] = pointer;
+                    active = Some(index);
+                }
+                Grab::NewGuide => {
+                    active = Some(guides.len());
+                    guides.push([drag.from, pointer]);
+                }
+                _ => {}
+            }
+        }
+        for (index, ends) in guides.into_iter().enumerate() {
+            let color = match active == Some(index) {
+                true => theme::accent_on_photo(),
+                false => theme::ON_PHOTO,
+            };
+            let shadow = Color32::from_black_alpha(110);
+            painter.line_segment(ends, Stroke::new(3.5_f32, shadow));
+            painter.line_segment(ends, Stroke::new(1.5_f32, color));
+            for end in ends {
+                painter.circle_filled(end, 6.0, shadow);
+                painter.circle_filled(end, 4.5, color);
+            }
+        }
     }
 
     /// Draws the frame over the photo.
@@ -496,6 +895,7 @@ impl CropTool {
         let grab = self.drag.as_ref().map(|drag| drag.grab);
         let (cells, alpha) = match grab {
             Some(Grab::Rotate) => (9, 90),
+            _ if self.is_tilting => (9, 90),
             Some(_) => (3, 130),
             None => (3, 60),
         };
@@ -538,6 +938,9 @@ impl CropTool {
             }
         }
 
+        if self.guiding {
+            self.paint_guides(ui, area);
+        }
         let text = match (grab, &self.drag) {
             (Some(Grab::Resize(_)), _) => self.size_text(),
             (Some(Grab::Rotate), _) => format!("{:+.1}°", self.angle),
@@ -560,7 +963,8 @@ impl CropTool {
     }
 
     fn size_text(&self) -> String {
-        let size = self.rect.size().round();
+        let crop = self.crop().unwrap_or(Crop::WHOLE);
+        let size = crop.size(self.photo).round();
         format!("{} × {} px", size.x, size.y)
     }
 
@@ -625,6 +1029,15 @@ impl CropTool {
                     self.leveling = !self.leveling;
                 }
             });
+        Frame::new()
+            .fill(theme::panel())
+            .stroke(Stroke::new(1.0_f32, theme::outline()))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                self.perspective_ui(ui);
+            });
 
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
@@ -643,10 +1056,75 @@ impl CropTool {
                 action = Some(Action::Done);
             }
         });
-        let hint = "Drag the frame to resize or move it, and drag outside of it to rotate.\n\
-                    Shift keeps the shape. Alt resizes from the middle.";
+        let hint = match self.guiding {
+            true => {
+                "Drag along edges that are upright or level in reality, at least two of a kind.\n\
+                 Drag the ends to change a guide. Right-click them to delete it."
+            }
+            false => {
+                "Drag the frame to resize or move it, and drag outside of it to rotate.\n\
+                 Shift keeps the shape. Alt resizes from the middle."
+            }
+        };
         ui.label(RichText::new(hint).size(11.0).color(theme::text_dim()));
         action
+    }
+
+    fn perspective_ui(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Perspective").color(theme::text_dim()));
+        ui.horizontal(|ui| {
+            let label = match self.is_searching {
+                true => "Searching…",
+                false => "Auto perspective",
+            };
+            let is_ready = self.problem.is_none() && !self.is_searching;
+            let response = ui
+                .add_enabled(is_ready, Button::new(label))
+                .on_hover_text("Finds the edges of buildings (Shift+G)")
+                .on_disabled_hover_text(self.problem.unwrap_or("Searching…"));
+            if response.clicked() {
+                self.find_lines();
+            }
+            let guides = Button::new("Draw guides").selected(self.guiding);
+            let hint = "Then drag along edges that are upright or level in reality (G)";
+            if ui.add(guides).on_hover_text(hint).clicked() {
+                self.toggle_guiding();
+            }
+        });
+        if let Some(notice) = self.notice {
+            ui.label(RichText::new(notice).size(11.0).color(theme::accent()));
+        }
+        let before = self.perspective;
+        let mut changed = before;
+        let tilt = -MAX_TILT..=MAX_TILT;
+        let degrees = |value, label| {
+            SettingSlider::new(value, tilt.clone(), label)
+                .unit("°")
+                .step(0.1)
+                .decimals(1)
+        };
+        let mut responses = vec![
+            ui.add(degrees(&mut changed.vertical, "Vertical")),
+            ui.add(degrees(&mut changed.horizontal, "Horizontal")),
+            ui.add(
+                SettingSlider::new(&mut changed.amount, 0.0..=100.0, "Amount")
+                    .unit("%")
+                    .default(100.0),
+            ),
+        ];
+        // Only for photos whose proportions may be wrong afterwards.
+        if self.has_focal == Some(false) || before.aspect != 0.0 {
+            let aspect = -MAX_ASPECT..=MAX_ASPECT;
+            let slider = SettingSlider::new(&mut changed.aspect, aspect, "Aspect");
+            let hint = "The photo does not tell its focal length, so the proportions may be wrong";
+            responses.push(ui.add(slider).on_hover_text(hint));
+        }
+        self.is_tilting = responses.iter().any(Response::dragged);
+        if changed != before {
+            self.perspective = changed;
+            self.notice = None;
+            self.refit();
+        }
     }
 }
 
@@ -655,6 +1133,10 @@ mod tests {
     use super::*;
 
     const PHOTO: Vec2 = vec2(6000.0, 4000.0);
+
+    fn flat(angle: f64) -> Bounds {
+        Bounds::new(PHOTO, &Warp::new(PHOTO, angle, &Perspective::NONE))
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1.0
@@ -667,7 +1149,7 @@ mod tests {
             ratio,
             from_center: false,
         };
-        resize(rect, &change, PHOTO, 0.0)
+        resize(rect, &change, PHOTO, &flat(0.0))
     }
 
     #[test]
@@ -701,7 +1183,7 @@ mod tests {
             ] {
                 let rect = drag(start, handle, delta, Some(1.5));
                 assert!((rect.aspect_ratio() - 1.5).abs() < 0.01, "{rect:?}");
-                assert!(fits(rect, PHOTO, 0.0));
+                assert!(flat(0.0).fits(rect));
             }
         }
     }
@@ -711,10 +1193,10 @@ mod tests {
         for angle in [-45.0, -10.0, 0.0, 3.0, 45.0] {
             let mut tool = CropTool::new(PHOTO, None);
             tool.set_angle(angle);
-            assert!(fits(tool.rect, PHOTO, angle), "{angle}");
+            assert!(flat(angle).fits(tool.rect), "{angle}");
             assert!((tool.rect.aspect_ratio() - 1.5).abs() < 0.01);
             let far = tool.rect.translate(vec2(5000.0, -3000.0));
-            assert!(fits(move_inside(far, PHOTO, angle), PHOTO, angle));
+            assert!(flat(angle).fits(flat(angle).move_inside(far)));
         }
     }
 
@@ -755,7 +1237,7 @@ mod tests {
             (vec2(1000.0, -100.0), 5.71),
         ] {
             let mut tool = CropTool::new(PHOTO, None);
-            tool.level(line);
+            tool.level(Vec2::ZERO, line);
             assert!((tool.angle - angle).abs() < 0.01, "{line:?} {}", tool.angle);
         }
     }
@@ -771,5 +1253,66 @@ mod tests {
         // Its middle is the middle of the photo.
         let middle = crop.to_photo(vec2(0.5, 0.5), PHOTO);
         assert!((middle - vec2(0.5, 0.5)).length() < 1e-3);
+    }
+
+    #[test]
+    fn perspective_changes_the_frame_only_as_needed() {
+        let mut tool = CropTool::new(PHOTO, None);
+        tool.set_focal(Some(24.0));
+        tool.perspective.vertical = 20.0;
+        tool.refit();
+        assert!(tool.bounds().fits(tool.rect));
+        assert!((tool.rect.aspect_ratio() - 1.5).abs() < 0.01);
+        // It grows again, also after finishing.
+        let crop = tool.crop().unwrap();
+        let mut again = CropTool::new(PHOTO, Some(crop));
+        assert_eq!(again.crop(), Some(crop));
+        again.clear_perspective();
+        assert_eq!(again.crop(), None);
+        // Unless the user has changed it.
+        let small = Rect::from_center_size(pos2(100.0, 200.0), vec2(900.0, 600.0));
+        tool.rect = small;
+        tool.remember();
+        tool.perspective.vertical = 10.0;
+        tool.refit();
+        assert!(close(tool.rect.width(), 900.0), "{:?}", tool.rect);
+
+        // Never more pixels than before.
+        let wide = Crop {
+            rect: Rect::from_min_max(pos2(-0.4, 0.1), pos2(1.4, 0.9)),
+            ..crop
+        };
+        assert!((wide.size(PHOTO).max_elem() - 6000.0).abs() < 0.01);
+        let (exact, size) = wide.to_pixels(PHOTO);
+        assert_eq!(size[0], 6000);
+        assert!((exact.rect.width() - 1.8).abs() < 0.001);
+    }
+
+    #[test]
+    fn corrected_places_are_found_again() {
+        let crop = Crop {
+            rect: Rect::from_min_max(pos2(0.2, 0.1), pos2(0.7, 0.8)),
+            angle: 4.0,
+            perspective: Perspective {
+                vertical: 20.0,
+                horizontal: -10.0,
+                ..Perspective::NONE
+            },
+            ..Crop::WHOLE
+        };
+        for at in [vec2(0.0, 0.0), vec2(0.3, 0.9), vec2(1.0, 0.5)] {
+            let place = crop.to_photo(at, PHOTO);
+            assert!((crop.to_crop(place, PHOTO) - at).length() < 1e-4);
+            let [x, y, depth] = crop.to_shader(at, PHOTO);
+            assert!((vec2(x, y) / depth - place).length() < 1e-5);
+        }
+        // Leveling a line keeps the correction.
+        let mut tool = CropTool::new(PHOTO, Some(crop));
+        let (from, to) = (vec2(-900.0, 300.0), vec2(1000.0, 420.0));
+        let ends = [from, to].map(|at| tool.warp().to_photo(exact(at)));
+        tool.level(from, to);
+        assert_eq!(tool.perspective, crop.perspective);
+        let [a, b] = ends.map(|end| tool.warp().to_frame(end));
+        assert!((a[1] - b[1]).abs() < 1.0, "{a:?} {b:?}");
     }
 }

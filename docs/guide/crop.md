@@ -1,4 +1,4 @@
-# Crop and straighten
+# Crop, straighten and perspective
 
 1.  Press ++r++, or click "Crop" above the photo.
 2.  Drag the edges or corners of the frame. Drag inside of it to move it.
@@ -26,6 +26,55 @@ Click an aspect ratio, and the frame keeps it: 1:1, 5:4, 4:3, 3:2 or 16:9.
 
 Press ++x++ to switch between landscape and portrait.
 
+## Correct leaning buildings
+
+Buildings lean if the camera was pointed upwards or downwards. Raw Power corrects this as if
+you had held it straight.
+
+1.  Press ++r++.
+2.  Click "Auto perspective", or press ++shift+g++.
+
+It looks for the edges of buildings and shows the lines it has used as guides. If one of them is
+wrong, move or delete it. If there are no clear edges, nothing changes.
+
+### Draw the guides yourself
+
+1.  Press ++r++, and then ++g++, or click "Draw guides".
+2.  Drag along an edge that is upright in reality, such as the corner of a house. The
+    magnifier helps you to hit it.
+3.  Do the same with a second one, far away from the first. Now the photo changes.
+
+| Guides | Result |
+|---|---|
+| Two upright ones | Upright lines become upright |
+| Two level ones | Level lines become level |
+| Two of a kind, and one of the other | Both |
+| One upright and one level | The photo only turns |
+
+You can draw up to eight guides. Drag their ends to change them. Press ++g++ or ++esc++ to go
+back to the frame.
+
+### Sliders
+
+Vertical
+:   Makes the top or the bottom larger.
+
+Horizontal
+:   Makes the right or the left side larger.
+
+Amount
+:   How much of both is used. Very tall buildings often look more natural with 80 to 90%.
+
+Aspect
+:   Makes everything wider or taller. It only appears if the photo does not tell its focal length,
+    as the proportions may be wrong then. With two upright and two level guides, Raw Power
+    finds out the focal length by itself.
+
+The frame always stays inside of the photo, so there are no empty corners. To get as much as
+possible of the photo, correct the perspective before you change the frame.
+
+To remove only the correction, open the tab "Shape" and reset "Perspective".
+
 ## Keys while cropping
 
 | To | Do this |
@@ -34,7 +83,8 @@ Press ++x++ to switch between landscape and portrait.
 | Resize from the middle | Hold ++alt++ while dragging the frame |
 | Rotate slowly | Hold ++shift++ while dragging outside of the frame |
 | Swap landscape and portrait | ++x++ |
+| Correct the perspective automatically | ++shift+g++ |
+| Draw guides, or stop it | ++g++ |
+| Delete a guide | Right-click its end, or ++delete++ for the one changed last |
 | Finish | ++enter++, or double-click inside of the frame |
 | Cancel | ++esc++ |
-
-Correcting the perspective, such as leaning buildings, does not work yet.

@@ -61,6 +61,11 @@ fn app(exposure: f64) -> Harness<'static, App> {
     harness
 }
 
+/// For exporting the whole photo.
+fn uncropped(at: Vec2) -> [f32; 3] {
+    [at.x, at.y, 1.0]
+}
+
 /// Track of the slider with this name.
 fn track(h: &Harness<'_, App>, name: &str) -> Rect {
     h.get_by_role_and_label(Role::Slider, name).rect()
@@ -330,7 +335,6 @@ fn search_understands_problems_and_opens_collapsed_tools() {
         ("blurry", "Amount", "Strength"),
         // Collapsed by default.
         ("corners", "Corners", "Exposure"),
-        ("perspective", "Vertical", "Distortion"),
         // Its sliders only appear when it is turned on.
         ("black and white", "Red", "Saturation"),
     ] {
@@ -341,6 +345,9 @@ fn search_understands_problems_and_opens_collapsed_tools() {
         assert!(has_slider(&h, found), "{search}");
         assert!(!has_slider(&h, hidden), "{search}");
     }
+    h.state_mut().tools.search = "leaning".to_owned();
+    h.run();
+    assert!(h.query_by_label("Correct perspective…").is_some());
     h.state_mut().tools.search.clear();
     h.state_mut().tools.tab = Tab::Detail;
     h.run();
@@ -740,17 +747,6 @@ fn hidden_tools_return_with_the_next_photo() {
     press(&mut h, Key::ArrowRight);
     press(&mut h, Key::ArrowLeft);
     assert_eq!(h.state().shown_stack().background[0], 1.0);
-}
-
-#[test]
-fn planned_tools_change_nothing() {
-    let mut h = app(0.0);
-    open_tab(&mut h, "Shape");
-    h.get_by_label("Perspective").click();
-    h.run_steps(3);
-    let (from, to) = (center(&h, "Vertical"), right(&h, "Vertical"));
-    drag(&mut h, from, to, Modifiers::NONE);
-    assert_eq!(h.state().values, UNEDITED);
 }
 
 /// A place in the graph of the tone curve, both from 0 to 100.
@@ -2323,7 +2319,7 @@ fn tone_curves_change_the_tones_on_the_screen() {
     let photo = renderer.upload(&test_photo(Orientation::Normal)).unwrap();
     let parts = |values: &Values| {
         let picture = renderer
-            .export(&photo, FULL, |at| at, &(*values).into())
+            .export(&photo, FULL, uncropped, &(*values).into())
             .unwrap();
         [(150, 100), (450, 100), (150, 300), (450, 300)]
             .map(|(x, y): (usize, usize)| picture.pixels[y * picture.width + x])
@@ -2684,7 +2680,7 @@ fn with_color_edits(
     }
     let photo = renderer.upload(photo).unwrap();
     let picture = renderer
-        .export(&photo, FULL, |at| at, &values.into())
+        .export(&photo, FULL, uncropped, &values.into())
         .unwrap();
     move |x, y| picture.pixels[y * picture.width + x]
 }
@@ -2974,7 +2970,7 @@ fn color_edits_speed() {
     let speed = |values: Values| {
         let time = |_| {
             let start = Instant::now();
-            let picture = renderer.export(&photo, [3840, 2160], |at| at, &values.into());
+            let picture = renderer.export(&photo, [3840, 2160], uncropped, &values.into());
             assert!(picture.is_ok());
             start.elapsed()
         };
@@ -3032,7 +3028,7 @@ fn sharpening_changes_only_edges() {
         let mut values = UNEDITED;
         values[SHARPENING] = amount;
         let picture = renderer
-            .export(photo, size, |at| at, &values.into())
+            .export(photo, size, uncropped, &values.into())
             .unwrap();
         let start = picture.pixels.len() / 2;
         picture.pixels[start..start + size[0] as usize].to_vec()
@@ -3105,7 +3101,7 @@ fn developed(
     }
     let photo = renderer.upload(photo).unwrap();
     let picture = renderer
-        .export(&photo, size, |at| at, &values.into())
+        .export(&photo, size, uncropped, &values.into())
         .unwrap();
     move |x, y| picture.pixels[y * picture.width + x]
 }
@@ -3363,7 +3359,10 @@ fn clarity_and_haze_of_a_real_photo() {
         // All of it, and the middle at 100%.
         let part = vec2(1200.0, height as f32) / vec2(photo.width as f32, photo.height as f32);
         for (view, part) in [("", vec2(1.0, 1.0)), ("-middle", part)] {
-            let to_photo = |at: Vec2| vec2(0.5, 0.5) + (at - vec2(0.5, 0.5)) * part;
+            let to_photo = |at: Vec2| {
+                let at = vec2(0.5, 0.5) + (at - vec2(0.5, 0.5)) * part;
+                [at.x, at.y, 1.0]
+            };
             let picture = renderer
                 .export(&loaded, size, to_photo, &values.into())
                 .unwrap();
@@ -3553,7 +3552,7 @@ fn histogram_speed() {
         let before = histogram.counts().cloned();
         let start = Instant::now();
         while histogram.counts() == before.as_ref() {
-            histogram.update(&ctx, Some((&photo, corners, &stack)));
+            histogram.update(&ctx, Some((&photo, corners.map(uncropped), &stack)));
         }
         times.push(start.elapsed());
     }
@@ -4007,6 +4006,124 @@ fn cropping_with_the_mouse() {
     h.run();
     assert_eq!(h.state().crop, None);
     assert!(pixel(&mut h, 0.4, 0.4)[0] > 150);
+}
+
+/// A wall with dark windows, by a camera that was pointed upwards by this angle.
+fn leaning_house(vertical: f64) -> image::RgbImage {
+    let (sin, cos) = vertical.to_radians().sin_cos();
+    // Without EXIF data, the app assumes 28 mm.
+    let focal = 1200.0 * 28.0 / 36.0;
+    image::RgbImage::from_fn(1200, 800, |x, y| {
+        let mut sum = 0.0;
+        for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+            let x = (f64::from(x) + dx - 600.0) / focal;
+            let y = (f64::from(y) + dy - 400.0) / focal;
+            let depth = y * sin + cos;
+            let place = [x / depth / 0.2, (y * cos - sin) / depth / 0.25];
+            let is_window = (place.map(|v| v - v.floor()).iter()).all(|v| (0.3..0.7).contains(v));
+            sum += if is_window { 60.0 } else { 180.0 };
+        }
+        image::Rgb([(sum / 4.0) as u8; 3])
+    })
+}
+
+#[test]
+#[ignore]
+fn perspective_is_corrected_with_guides_and_automatically() {
+    let folder = Folder::new("perspective");
+    let file = folder.0.join("a.jpg");
+    write_jpeg(&file, &leaning_house(15.0), Vec::new());
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    let photo = vec2(1200.0, 800.0);
+    let perspective = |h: &Harness<'_, App>| {
+        let crop = h.state().crop_tool.as_ref().unwrap().crop();
+        crop.map_or(crate::perspective::Perspective::NONE, |crop| {
+            crop.perspective
+        })
+    };
+    wait_until(&mut h, |app| {
+        app.info.get().is_some() && app.photo_size().is_some()
+    });
+    h.key_press(Key::R);
+    h.run();
+    assert!(has_slider(&h, "Aspect"));
+
+    // Along the edges of two windows.
+    h.key_press(Key::G);
+    h.run();
+    // For a place on the wall; the photo is still as it was taken.
+    let on_screen = |frame: Rect, wall: [f64; 2]| {
+        let (sin, cos) = 15_f64.to_radians().sin_cos();
+        let depth = cos - wall[1] * sin;
+        let focal = 28.0 / 36.0 * 1200.0;
+        let x = wall[0] / depth * focal / 1200.0 + 0.5;
+        let y = (wall[1] * cos + sin) / depth * focal / 800.0 + 0.5;
+        frame.lerp_inside(vec2(x as f32, y as f32))
+    };
+    for x in [-0.34, 0.46] {
+        let ends = [[x, -0.6], [x, 0.0]].map(|wall| on_screen(frame(&h), wall));
+        drag(&mut h, ends[0], ends[1], Modifiers::NONE);
+    }
+    let guided = perspective(&h);
+    assert!((guided.vertical - 15.0).abs() < 0.7, "{guided:?}");
+    assert_eq!((guided.horizontal, guided.guides().count()), (0.0, 2));
+    h.render().unwrap().save("target/perspective.png").unwrap();
+
+    // One of them tells nothing about the perspective. Esc only ends drawing.
+    h.key_press(Key::Delete);
+    h.run();
+    assert_eq!(perspective(&h).vertical, 0.0);
+    assert_eq!(perspective(&h).guides().count(), 1);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().crop_tool.as_ref().unwrap().guiding);
+
+    h.key_press_modifiers(Modifiers::SHIFT, Key::G);
+    h.run_steps(3);
+    wait_until(&mut h, |app| !app.crop_tool.as_ref().unwrap().is_searching);
+    h.run();
+    let found = perspective(&h);
+    assert!((found.vertical - 15.0).abs() < 0.3, "{found:?}");
+    h.key_press(Key::Enter);
+    h.run();
+    let crop = h.state().crop.unwrap();
+
+    // The exported file has upright windows, and no empty corners.
+    let options = Options {
+        format: Format::Png,
+        deep: false,
+        sharpening: Sharpening::Off,
+        ..Default::default()
+    };
+    let file = export(&mut h, options, "a.png").into_rgb8();
+    file.save("target/perspective-export.png").unwrap();
+    let size = crop.to_pixels(photo).1;
+    assert_eq!([file.width(), file.height()], size);
+    assert!(file.pixels().all(|pixel| pixel.0[0] > 45));
+    // In each column, there is either only wall, or as much window as in the others.
+    let dark = |x: u32| {
+        let column = (0..size[1]).filter(|y| file.get_pixel(x, *y).0[0] < 120);
+        column.count()
+    };
+    let columns: Vec<usize> = (0..size[0]).map(dark).collect();
+    let most = *columns.iter().max().unwrap();
+    let is_between = |count: &&usize| (most / 10..most * 9 / 10).contains(*count);
+    let slanted = columns.iter().filter(is_between).count();
+    assert!(
+        slanted < columns.len() / 25,
+        "{slanted} of {}",
+        columns.len()
+    );
+
+    // The tool in the list tells it, and can remove it.
+    open_tab(&mut h, "Shape");
+    h.get_by_label("Perspective").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Vertical +1").is_some());
+    h.get_by_label("Reset all of Perspective").click();
+    h.run();
+    assert_eq!(h.state().crop, None);
 }
 
 #[test]
@@ -5541,7 +5658,10 @@ fn colorful_photo() -> Photo {
 }
 
 fn develop(renderer: &Renderer, photo: &GpuPhoto, stack: &Stack) -> Vec<[f32; 3]> {
-    renderer.export(photo, FULL, |at| at, stack).unwrap().pixels
+    renderer
+        .export(photo, FULL, uncropped, stack)
+        .unwrap()
+        .pixels
 }
 
 fn farthest(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
@@ -5801,7 +5921,7 @@ fn colors_are_picked_as_they_arrive_at_the_layer() {
         let corners = [vec2(0.4, 0.4), vec2(0.6, 0.4), vec2(0.4, 0.6)];
         let (readback, done) = renderer.pick(&Area {
             photo: &photo,
-            corners,
+            corners: corners.map(uncropped),
             in_frame: Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)),
             stack,
             output: Output::Picked(layer),
@@ -6072,7 +6192,7 @@ fn painted_masks_stay_in_place_in_a_rotated_crop() {
     let crop = Crop {
         rect: Rect::from_min_max(pos2(0.3, 0.2), pos2(0.8, 0.7)),
         angle: 15.0,
-        aspect: None,
+        ..Crop::WHOLE
     };
     h.state_mut().crop = Some(crop);
     h.state_mut().painting.brush.size = 20.0;
@@ -6325,7 +6445,7 @@ fn auto_adjust_has_the_formulas_of_the_shader() {
         adjustment.apply(&mut values);
         assert!(ADJUSTED.iter().any(|i| values[*i] != 0.0) || adjustment == Default::default());
         let picture = renderer
-            .export(&gpu, [256, 16], |at| at, &values.into())
+            .export(&gpu, [256, 16], uncropped, &values.into())
             .unwrap();
         for x in 0..256 {
             let light = photo.pixels[x][0].max(1e-5);

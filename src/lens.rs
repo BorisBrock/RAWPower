@@ -6,7 +6,7 @@
 
 use rawler::{
     decoders::RawMetadata,
-    formats::tiff::{Entry, IFD, Value},
+    formats::tiff::{IFD, Value},
     rawsource::RawSource,
     tags::{ExifTag, TiffCommonTag},
 };
@@ -126,6 +126,28 @@ pub fn find(
     if useful { Ok(lens) } else { Err(problem) }
 }
 
+/// The focal length that shows the same on 35 mm film, if the photo tells enough.
+pub fn film_focal(source: &RawSource, metadata: &RawMetadata) -> Option<f64> {
+    if let Some(focal) = Tags::read(source).focal_length_35mm {
+        return Some(f64::from(focal));
+    }
+    let focal = metadata.exif.focal_length.as_ref()?;
+    let factor = lensfun::database()?.crop_factor(&metadata.make, &metadata.model)?;
+    (focal.n > 0 && focal.d != 0).then(|| f64::from(focal.n) / f64::from(focal.d) * factor)
+}
+
+/// The same, if it is in the EXIF data. `root` is the directory above that.
+pub fn saved_film_focal(root: &IFD) -> Option<u16> {
+    let exif = root.get_sub_ifd_all(ExifTag::ExifOffset).into_iter();
+    let mut entries = exif
+        .flatten()
+        .filter_map(|ifd| ifd.get_entry(ExifTag::FocalLengthIn35mmFormat));
+    entries.find_map(|entry| match &entry.value {
+        Value::Short(values) => values.first().copied().filter(|value| *value > 0),
+        _ => None,
+    })
+}
+
 /// What rawler does not read.
 #[derive(Default)]
 struct Tags {
@@ -143,20 +165,12 @@ impl Tags {
             return Self::default();
         };
         let directories = |tag: u16| root.get_sub_ifd_all(tag).into_iter().flatten();
-        let exif = directories(ExifTag::ExifOffset.into());
-        let mut equivalent = exif.filter_map(|ifd| ifd.get_entry(ExifTag::FocalLengthIn35mmFormat));
         let mut corners = directories(TiffCommonTag::SubIFDs.into())
             .filter_map(|ifd| ifd.entries().get(&SONY_CORNERS));
         let mut distortion = directories(TiffCommonTag::SubIFDs.into())
             .filter_map(|ifd| ifd.get_entry(ExifTag::DistortionCorrParams));
         Self {
-            focal_length_35mm: equivalent.find_map(|entry| match entry {
-                Entry {
-                    value: Value::Short(values),
-                    ..
-                } => values.first().copied().filter(|value| *value > 0),
-                _ => None,
-            }),
+            focal_length_35mm: saved_film_focal(&root),
             sony_distortion: distortion.find_map(|entry| match &entry.value {
                 Value::SShort(values) => Some(values.clone()),
                 _ => None,

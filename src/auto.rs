@@ -10,10 +10,10 @@ use std::{
     time::Duration,
 };
 
-use eframe::egui::{Context, Vec2};
+use eframe::egui::Context;
 
 use crate::{
-    gpu::{GpuPhoto, Readback, Renderer},
+    gpu::{Corners, GpuPhoto, Readback, Renderer},
     profile::ToneCurve,
     tools::{
         BLACKS, BRIGHTNESS, CONTRAST, EXPOSURE, HIGHLIGHTS, SATURATION, SHADOWS, VIBRANCE, Values,
@@ -88,7 +88,7 @@ impl Auto {
 
     /// `corners` are those of the cropped photo, as in `GpuPhoto::paint`, and `values` its
     /// edits.
-    pub fn start(&mut self, path: &Path, photo: &GpuPhoto, corners: [Vec2; 3], values: &Values) {
+    pub fn start(&mut self, path: &Path, photo: &GpuPhoto, corners: Corners, values: &Values) {
         // It always starts from the same point, so that using it twice changes nothing.
         let mut values = *values;
         clear(&mut values);

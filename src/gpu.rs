@@ -45,7 +45,7 @@ const MAX_SETTINGS: usize = 68;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
 /// Orientation, visible part, background, frame, haze, and what else there is to
 /// draw.
-const PLACE: usize = 28;
+const PLACE: usize = 32;
 /// Two matrices, whose rows are filled up to four values, and the table.
 const LENS: usize = 24 + 4 * KNOTS;
 /// Settings, mask, and what else there is to know about a layer.
@@ -108,6 +108,11 @@ impl Output {
         }
     }
 }
+
+/// The places in the photo of the top left, top right and bottom left corner of what is drawn.
+/// The first two values, from 0 to 1, still have to be divided by the third one. It is always 1
+/// unless the perspective is corrected.
+pub type Corners = [[f32; 3]; 3];
 
 type NewPipeline = Box<dyn FnOnce() -> wgpu::RenderPipeline + Send>;
 
@@ -559,7 +564,7 @@ impl Renderer {
     pub fn read_back(
         &self,
         photo: &GpuPhoto,
-        corners: [Vec2; 3],
+        corners: Corners,
         stack: &Stack,
     ) -> (Readback, mpsc::Receiver<bool>) {
         let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
@@ -571,6 +576,19 @@ impl Renderer {
             READBACK,
             &input,
         )
+    }
+
+    /// The same for the whole photo without its crop, in this size.
+    pub fn copy(
+        &self,
+        photo: &GpuPhoto,
+        stack: &Stack,
+        size: [u32; 2],
+    ) -> (Readback, mpsc::Receiver<bool>) {
+        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
+        let corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+        let input = photo.input(corners, whole, stack, Output::Photo);
+        self.draw(photo, &self.develop_small, READBACK_FORMAT, size, &input)
     }
 
     /// The same for a small part of the photo, with exact colors.
@@ -590,7 +608,7 @@ impl Renderer {
     pub fn measure(
         &self,
         photo: &GpuPhoto,
-        corners: [Vec2; 3],
+        corners: Corners,
         stack: &Stack,
     ) -> (Readback, mpsc::Receiver<bool>) {
         let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
@@ -599,13 +617,13 @@ impl Renderer {
     }
 
     /// Develops a photo of this size in pixels, and waits for the result.
-    /// `to_photo` finds the place in the photo for one in the result, both from 0
-    /// to 1. Not for the thread of the user interface.
+    /// `to_photo` finds the place in the photo for one in the result, which is from 0
+    /// to 1, in the form of `Corners`. Not for the thread of the user interface.
     pub fn export(
         &self,
         photo: &GpuPhoto,
         [width, height]: [u32; 2],
-        to_photo: impl Fn(Vec2) -> Vec2,
+        to_photo: impl Fn(Vec2) -> [f32; 3],
         stack: &Stack,
     ) -> Result<Picture, String> {
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
@@ -1303,14 +1321,13 @@ impl GpuPhoto {
         a + (b - a) * (at - i as f64)
     }
 
-    /// Draws a part of the photo into `rect`. `corners` are the places in the
-    /// photo, from 0 to 1, of its top left, top right and bottom left corner.
+    /// Draws a part of the photo into `rect`, which has these `corners`.
     /// `frame` is where the whole cropped photo is on the screen. Only once per
     /// frame, like `paint_small`.
     pub fn paint(
         &self,
         rect: Rect,
-        corners: [Vec2; 3],
+        corners: Corners,
         frame: Rect,
         stack: &Stack,
         output: Output,
@@ -1322,7 +1339,7 @@ impl GpuPhoto {
     pub fn paint_small(
         &self,
         rect: Rect,
-        corners: [Vec2; 3],
+        corners: Corners,
         frame: Rect,
         stack: &Stack,
     ) -> PaintCallback {
@@ -1333,7 +1350,7 @@ impl GpuPhoto {
         &self,
         target: &Target,
         rect: Rect,
-        corners: [Vec2; 3],
+        corners: Corners,
         frame: Rect,
         stack: &Stack,
         output: Output,
@@ -1353,22 +1370,23 @@ impl GpuPhoto {
     }
 
     /// `in_frame` is the painted part of the cropped photo, which is 0 to 1.
-    fn input(&self, corners: [Vec2; 3], in_frame: Rect, stack: &Stack, output: Output) -> Input {
+    fn input(&self, corners: Corners, in_frame: Rect, stack: &Stack, output: Output) -> Input {
         let values = &stack.background;
         let [corner, right, down] = corners;
-        let (right, down) = (right - corner, down - corner);
+        let [right, down] = [right, down].map(|to| [0, 1, 2].map(|i| to[i] - corner[i]));
         let mut params = [0.0; PARAMS];
         params[..SETTINGS.len()].copy_from_slice(&self.settings(values));
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);
-        rest[4..10].copy_from_slice(&[corner.x, corner.y, right.x, right.y, down.x, down.y]);
+        rest[4..10].copy_from_slice(&[corner[0], corner[1], right[0], right[1], down[0], down[1]]);
         rest[10..12].copy_from_slice(&[self.curve.power, self.curve.middle]);
         let background = theme::canvas().to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
         let (min, size) = (in_frame.min, in_frame.size());
         rest[16..20].copy_from_slice(&[min.x, min.y, size.x, size.y]);
         rest[20..23].copy_from_slice(&self.haze.color);
+        rest[28..31].copy_from_slice(&[corner[2], right[2], down[2]]);
         let (place, tables) = rest.split_at_mut(PLACE);
         let (lens, tables) = tables.split_at_mut(LENS);
         let (curves, tables) = tables.split_at_mut(4 * STEPS);

@@ -4,12 +4,12 @@
 use std::{sync::mpsc, time::Duration};
 
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Pos2, Rect, Response, Sense, Shape, StrokeKind, Ui, Vec2,
+    Align2, Color32, Context, FontId, Pos2, Rect, Response, Sense, Shape, StrokeKind, Ui,
     WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use crate::{
-    gpu::{GpuPhoto, Readback, Renderer},
+    gpu::{Corners, GpuPhoto, Readback, Renderer},
     info::{Info, Row},
     layers::Stack,
     theme,
@@ -70,7 +70,7 @@ impl Clipping {
 }
 
 /// Photo, its visible part and settings: all that changes the histogram.
-type Key = (u64, [Vec2; 3], Stack);
+type Key = (u64, Corners, Stack);
 
 pub struct Histogram {
     renderer: Renderer,
@@ -95,7 +95,7 @@ impl Histogram {
     }
 
     /// `corners` are those of the cropped photo, as in `GpuPhoto::paint`.
-    pub fn update(&mut self, ctx: &Context, photo: Option<(&GpuPhoto, [Vec2; 3], &Stack)>) {
+    pub fn update(&mut self, ctx: &Context, photo: Option<(&GpuPhoto, Corners, &Stack)>) {
         if let Some((readback, ready)) = &self.pending {
             self.renderer.poll();
             match ready.try_recv() {

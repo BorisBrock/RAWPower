@@ -20,7 +20,7 @@ use rawler::{
     tags::{ExifTag, TiffCommonTag},
 };
 
-use crate::jpeg;
+use crate::{jpeg, lens};
 
 /// A name and its value.
 pub type Row = (&'static str, String);
@@ -33,6 +33,8 @@ pub struct Info {
     pub location: Vec<Row>,
     /// Latitude and longitude in degrees, in the form maps understand.
     pub coordinates: Option<String>,
+    /// The focal length that shows the same on 35 mm film, in millimetres.
+    pub focal: Option<f64>,
 }
 
 /// Reads on a background thread, as the files may be on a slow disk.
@@ -130,9 +132,11 @@ pub fn read(path: &Path) -> Info {
         let metadata = decoder.raw_metadata(&source, &params).ok();
         // Does not decode the pixels.
         let image = decoder.raw_image(&source, &params, true).ok();
-        Some((metadata, image))
+        let focal = (metadata.as_ref()).and_then(|metadata| lens::film_focal(&source, metadata));
+        Some((metadata, image, focal))
     }));
-    if let Ok(Some((metadata, image))) = decoded {
+    if let Ok(Some((metadata, image, focal))) = decoded {
+        info.focal = focal;
         let orientation = metadata.as_ref().and_then(|m| m.exif.orientation);
         if let Some(image) = &image {
             add_image(&mut info, image, orientation);
@@ -153,6 +157,9 @@ fn add_jpeg(info: &mut Info, path: &Path) {
     let Some((exif, (width, height))) = jpeg::header(path) else {
         return;
     };
+    info.focal = jpeg_directories(exif.clone())
+        .and_then(|root| lens::saved_film_focal(&root))
+        .map(f64::from);
     let metadata = jpeg_metadata(exif);
     let orientation = metadata.as_ref().and_then(|m| m.exif.orientation);
     add_size(info, (width as usize, height as usize), orientation);
@@ -166,10 +173,13 @@ fn add_jpeg(info: &mut Info, path: &Path) {
     }
 }
 
-fn jpeg_metadata(exif: Vec<u8>) -> Option<RawMetadata> {
+fn jpeg_directories(exif: Vec<u8>) -> Option<IFD> {
     let directories = [ExifTag::ExifOffset.into(), ExifTag::GPSInfo.into()];
-    let root = IFD::new_root_with_correction(&mut Cursor::new(exif), 0, 0, 0, 10, &directories);
-    let root = root.ok()?;
+    IFD::new_root_with_correction(&mut Cursor::new(exif), 0, 0, 0, 10, &directories).ok()
+}
+
+fn jpeg_metadata(exif: Vec<u8>) -> Option<RawMetadata> {
+    let root = jpeg_directories(exif)?;
     let mut exif = Exif::new(&root).ok()?;
     let details = root.get_sub_ifd(ExifTag::ExifOffset);
     let detail = |tag| ascii(details?.get_entry(tag)).map(str::to_owned);

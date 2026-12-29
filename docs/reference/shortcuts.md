@@ -131,3 +131,7 @@ With a brush layer:
 | Keep the shape | ++shift++ while dragging the frame |
 | Resize from the middle | ++alt++ while dragging the frame |
 | Rotate | Drag outside of the frame, with ++shift++ for fine control |
+| Correct the perspective automatically | ++shift+g++ |
+| Draw guides for the perspective, or stop it | ++g++ |
+| Change a guide | Drag one of its ends |
+| Delete a guide | Right-click its end, or ++delete++ for the one changed last |

@@ -46,8 +46,9 @@ impl Screen<'_> {
         self.place.to_screen(place)
     }
 
-    fn radius(&self, radius: f64) -> f32 {
-        radius as f32 * self.place.long_edge()
+    /// At a place on the screen.
+    fn radius(&self, radius: f64, at: Pos2) -> f32 {
+        radius as f32 * self.place.long_edge(at)
     }
 
     fn is_in_photo(&self, at: Pos2) -> bool {
@@ -315,7 +316,9 @@ impl Retouch {
         let place = screen.to_sensor(at);
         let is_here = |index: &usize| {
             let spot = &spots.get()[*index];
-            let reach = spot.radius.max(f64::from(GRAB / screen.place.long_edge()));
+            let reach = spot
+                .radius
+                .max(f64::from(GRAB / screen.place.long_edge(at)));
             distance_to_path(place, &spot.path()) < reach
         };
         let selected = self.selected.filter(|index| *index < spots.len());
@@ -327,7 +330,9 @@ impl Retouch {
             let way = spot.way();
             let place = screen.to_sensor(at);
             let place = [place[0] - way[0], place[1] - way[1]];
-            let reach = spot.radius.max(f64::from(GRAB / screen.place.long_edge()));
+            let reach = spot
+                .radius
+                .max(f64::from(GRAB / screen.place.long_edge(at)));
             distance_to_path(place, &spot.path()) < reach
         })
     }
@@ -488,8 +493,9 @@ impl Retouch {
             path.iter().map(|place| screen.to_screen(*place)).collect()
         };
         if let Some(Drag::Paint { points }) = &self.drag {
-            let radius = screen.radius(radius(self.brush.size));
-            paint_outline(&painter, &on_screen(points), radius, theme::ON_PHOTO, false);
+            let points = on_screen(points);
+            let radius = screen.radius(radius(self.brush.size), points[points.len() / 2]);
+            paint_outline(&painter, &points, radius, theme::ON_PHOTO, false);
             ui.ctx().set_cursor_icon(CursorIcon::None);
             return;
         }
@@ -502,7 +508,7 @@ impl Retouch {
                 continue;
             }
             let path = on_screen(&spot.path());
-            let radius = screen.radius(spot.radius);
+            let radius = screen.radius(spot.radius, path[path.len() / 2]);
             let color = theme::ON_PHOTO.gamma_multiply(0.75);
             if Rect::from_points(&path).expand(radius).intersects(area) {
                 paint_outline(&painter, &path, radius, color, false);
@@ -514,16 +520,21 @@ impl Retouch {
                 .map(|at| [at[0] + way[0], at[1] + way[1]])
                 .collect();
             let (path, source) = (on_screen(&path), on_screen(&source));
-            let (radius, color) = (screen.radius(spot.radius), theme::accent_on_photo());
             let middle = path.len() / 2;
+            let color = theme::accent_on_photo();
+            let radius = screen.radius(spot.radius, path[middle]);
+            let source_radius = screen.radius(spot.radius, source[middle]);
             let line = source[middle] - path[middle];
             if line.length() > 2.0 * radius {
-                let gap = line.normalized() * radius;
-                let ends = [path[middle] + gap, source[middle] - gap];
+                let way = line.normalized();
+                let ends = [
+                    path[middle] + way * radius,
+                    source[middle] - way * source_radius,
+                ];
                 painter.line_segment(ends, Stroke::new(1.5_f32, color));
             }
             paint_outline(&painter, &path, radius, color, false);
-            paint_outline(&painter, &source, radius, color, true);
+            paint_outline(&painter, &source, source_radius, color, true);
         }
 
         let Some(pointer) = pointer.filter(|at| area.contains(*at)) else {
@@ -542,7 +553,7 @@ impl Retouch {
         {
             CursorIcon::Grab
         } else if screen.is_in_photo(pointer) {
-            let radius = screen.radius(radius(self.brush.size));
+            let radius = screen.radius(radius(self.brush.size), pointer);
             let mut path = vec![pointer];
             if let Some(end) = self.last_end.filter(|_| modifiers.shift) {
                 path.insert(0, screen.to_screen(end));
