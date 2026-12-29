@@ -9,6 +9,7 @@ mod denoise;
 mod encode;
 mod export;
 mod export_dialog;
+mod glide;
 mod gpu;
 mod histogram;
 mod icon;

@@ -1213,6 +1213,66 @@ fn folder_is_listed_and_only_nearby_thumbnails_are_loaded() {
 }
 
 #[test]
+fn swiping_scrolls_the_photos_quickly() {
+    let folder = Folder::new("scroll");
+    for i in 0..60 {
+        fs::write(folder.0.join(format!("photo{i:03}.ARW")), "").unwrap();
+    }
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.0.clone());
+    wait_until(&mut h, |app| {
+        !app.library.is_scanning() && app.library.photo_count() == 60
+    });
+    h.run_steps(30);
+    let top = |h: &Harness<'_, App>| h.get_by_label("photo006.ARW").rect().top();
+    let pointer = h.get_by_label("photo004.ARW").rect().center();
+    h.hover_at(pointer);
+    h.step();
+    let before = top(&h);
+    for _ in 0..10 {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -5.0),
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(10);
+    let moved = before - top(&h);
+    assert!((moved - 150.0).abs() < 2.0, "{moved}");
+
+    // Swipes back up and lifts the fingers: the photos glide on to the start and stop.
+    let swipe = |h: &mut Harness<'_, App>, delta: f32| {
+        for delta in [delta, delta, delta, 0.0] {
+            h.event(Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: vec2(0.0, delta),
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+    };
+    swipe(&mut h, 7.0);
+    let lifted = top(&h);
+    h.run_steps(120);
+    if cfg!(target_os = "linux") {
+        assert!(top(&h) > lifted + 50.0);
+        assert!((top(&h) - before).abs() < 1.0);
+    }
+
+    // A click stops it.
+    swipe(&mut h, -3.0);
+    h.run_steps(3);
+    h.drag_at(pointer);
+    h.run_steps(2);
+    let stopped = top(&h);
+    h.run_steps(20);
+    assert_eq!(top(&h), stopped);
+    h.drop_at(pointer);
+}
+
+#[test]
 fn edits_are_saved_next_to_the_photo_and_restored() {
     let folder = Folder::new("sidecar");
     for name in ["a.ARW", "b.ARW"] {

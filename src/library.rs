@@ -14,7 +14,9 @@ use eframe::egui::{
 };
 
 use crate::{
-    COPY, EXPORT, PASTE, file_name, jpeg,
+    COPY, EXPORT, PASTE, file_name,
+    glide::Glide,
+    jpeg,
     sidecar::{self, MAX_STARS, Mark},
     theme,
     thumbnails::{Thumbnail, Thumbnails},
@@ -24,6 +26,9 @@ use crate::{
 const CELL_WIDTH: f32 = 130.0;
 const GAP: f32 = 8.0;
 const NAME_HEIGHT: f32 = 20.0;
+/// How much faster than the fingers on a touchpad the photos move. A notch of the mouse
+/// wheel is then about one row.
+const SCROLL_SPEED: f32 = 3.0;
 /// Uploading more at once could make scrolling stutter.
 const UPLOADS_PER_FRAME: usize = 48;
 /// How many screens around the visible one are loaded, and kept.
@@ -121,6 +126,7 @@ pub struct Library {
     /// Photo to select once the folder is read.
     select_after_scan: Option<PathBuf>,
     scroll_to_selected: bool,
+    glide: Glide,
     columns: usize,
 }
 
@@ -150,6 +156,7 @@ impl Library {
             selected: None,
             select_after_scan: None,
             scroll_to_selected: false,
+            glide: Glide::default(),
             columns: 1,
         }
     }
@@ -576,8 +583,12 @@ impl Library {
         let columns = self.columns;
         let rows = self.shown.len().div_ceil(columns);
 
-        ScrollArea::vertical()
+        if self.scroll_to_selected {
+            self.glide.stop();
+        }
+        let mut output = ScrollArea::vertical()
             .auto_shrink(false)
+            .wheel_scroll_multiplier(vec2(1.0, SCROLL_SPEED))
             .show_viewport(ui, |ui, viewport| {
                 ui.set_height(rows as f32 * row_height);
                 ui.set_width(width);
@@ -627,6 +638,19 @@ impl Library {
                     });
                 }
             });
+
+        let distance = self.glide.update(ui, output.inner_rect) * SCROLL_SPEED;
+        if distance != 0.0 {
+            let end = (output.content_size.y - output.inner_rect.height()).max(0.0);
+            let wanted = output.state.offset.y - distance;
+            output.state.offset.y = wanted.clamp(0.0, end);
+            if output.state.offset.y != wanted {
+                self.glide.stop();
+            }
+            // Shown in the next frame.
+            output.state.store(ui.ctx(), output.id);
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Requests thumbnails around the visible ones, and drops distant ones.
