@@ -1,0 +1,253 @@
+//! The icons of the toolbar. They are painted, as the font has only a few of
+//! them, in different sizes and styles.
+
+use std::f32::consts::{FRAC_PI_2, PI};
+
+use eframe::egui::{
+    Atom, Button, Color32, Id, IntoAtoms, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2,
+    Widget, WidgetInfo, WidgetType, pos2, vec2,
+};
+
+use crate::theme;
+
+/// All buttons of the toolbar have the same height.
+pub const BUTTON_HEIGHT: f32 = 32.0;
+/// Of buttons without a text.
+pub const BUTTON_WIDTH: f32 = 38.0;
+/// Of an icon without a text next to it.
+const LARGE: f32 = 22.0;
+const SMALL: f32 = 17.0;
+/// The icons are drawn on a grid with this many units in both directions.
+const GRID: f32 = 24.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Symbol {
+    Fit,
+    Export,
+    Crop,
+    /// A plaster, as it heals the photo.
+    Retouch,
+    /// A picture whose halves differ.
+    Compare,
+    /// A magic wand.
+    Auto,
+    /// An arrow up: takes the edits from the photo.
+    Copy,
+    /// The same arrow down: puts them onto the photo.
+    Paste,
+    Reset,
+}
+
+/// A button of the toolbar with an icon.
+pub struct SymbolButton {
+    symbol: Symbol,
+    name: &'static str,
+    has_text: bool,
+    selected: bool,
+}
+
+impl SymbolButton {
+    /// Only shows the icon. The name is for screen readers.
+    pub fn new(symbol: Symbol, name: &'static str) -> Self {
+        Self {
+            symbol,
+            name,
+            has_text: false,
+            selected: false,
+        }
+    }
+
+    /// Shows the icon and the name.
+    pub fn with_text(symbol: Symbol, name: &'static str) -> Self {
+        Self {
+            has_text: true,
+            ..Self::new(symbol, name)
+        }
+    }
+
+    pub fn selected(self, selected: bool) -> Self {
+        Self { selected, ..self }
+    }
+}
+
+impl Widget for SymbolButton {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let Self {
+            symbol,
+            name,
+            has_text,
+            selected,
+        } = self;
+        let id = Id::new("symbol");
+        let icon = |size: f32| Atom::custom(id, Vec2::splat(size));
+        let (atoms, width) = match has_text {
+            true => ((icon(SMALL), name).into_atoms(), 0.0),
+            false => (icon(LARGE).into_atoms(), BUTTON_WIDTH),
+        };
+        let padding = ui.spacing().button_padding;
+        if !has_text {
+            // Whole points, as buttons round it.
+            ui.spacing_mut().button_padding.x = (BUTTON_WIDTH - LARGE) / 2.0;
+        }
+        let shown = Button::new(atoms)
+            .selected(selected)
+            .min_size(vec2(width, BUTTON_HEIGHT))
+            .atom_ui(ui);
+        ui.spacing_mut().button_padding = padding;
+        if let Some(rect) = shown.rect(id) {
+            symbol.paint(ui.painter(), rect, theme::text());
+        }
+        let enabled = ui.is_enabled();
+        shown
+            .response
+            .widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, name));
+        shown.response
+    }
+}
+
+impl Symbol {
+    fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+        let pen = Pen {
+            painter,
+            rect,
+            stroke: Stroke::new(rect.width() * 1.8 / GRID, color),
+        };
+        match self {
+            Self::Fit => {
+                // The corners of a frame.
+                for (x, y) in [(3.0, 3.0), (21.0, 3.0), (21.0, 21.0), (3.0, 21.0)] {
+                    let inwards = |from: f32, by: f32| from + by * (12.0 - from).signum();
+                    pen.line(&[(x, inwards(y, 6.0)), (x, y), (inwards(x, 6.0), y)]);
+                }
+            }
+            Self::Export => {
+                pen.line(&[(12.0, 15.5), (12.0, 3.0)]);
+                pen.line(&[(7.0, 8.0), (12.0, 3.0), (17.0, 8.0)]);
+                pen.line(&[(3.0, 14.5), (3.0, 21.0), (21.0, 21.0), (21.0, 14.5)]);
+            }
+            Self::Crop => {
+                pen.line(&[(6.0, 1.5), (6.0, 18.0), (22.5, 18.0)]);
+                pen.line(&[(1.5, 6.0), (18.0, 6.0), (18.0, 22.5)]);
+            }
+            Self::Retouch => {
+                let turned = |x: f32, y: f32| {
+                    let (sin, cos) = (-PI / 4.0).sin_cos();
+                    (12.0 + x * cos - y * sin, 12.0 + x * sin + y * cos)
+                };
+                let outline = rounded((-11.5, -5.0), (11.5, 5.0), 4.5);
+                pen.closed(outline.into_iter().map(|(x, y)| turned(x, y)));
+                for x in [-4.6, 4.6] {
+                    pen.line(&[turned(x, -5.0), turned(x, 5.0)]);
+                }
+                for (x, y) in [(-1.6, -1.6), (1.6, -1.6), (-1.6, 1.6), (1.6, 1.6)] {
+                    pen.dot(turned(x, y), 0.95);
+                }
+            }
+            Self::Compare => {
+                pen.closed(rounded((2.0, 4.5), (22.0, 19.5), 2.0));
+                let half = Rect::from_min_max(pen.at((12.0, 4.5)), pen.at((22.0, 19.5)));
+                painter.rect_filled(half, 0.0, color);
+                pen.line(&[(12.0, 1.5), (12.0, 22.5)]);
+            }
+            Self::Auto => {
+                pen.line(&[(2.5, 21.5), (14.5, 9.5)]);
+                pen.sparkle((17.0, 6.5), 5.5);
+                pen.sparkle((6.0, 6.0), 3.5);
+                pen.sparkle((18.5, 18.0), 3.5);
+            }
+            Self::Copy => pen.closed(BLOCK_ARROW),
+            Self::Paste => pen.closed(BLOCK_ARROW.map(|(x, y)| (x, GRID - y))),
+            Self::Reset => {
+                // Counterclockwise, like the arrows of the sliders.
+                pen.line(&arc((12.0, 12.5), 8.5, 1.12 * PI, 2.8 * PI));
+                pen.line(&[(3.5, 3.5), (3.9, 9.6), (10.0, 9.2)]);
+            }
+        }
+    }
+}
+
+type Point = (f32, f32);
+
+/// Points up. Wide, to look different from the arrow of the export.
+const BLOCK_ARROW: [Point; 7] = [
+    (12.0, 3.0),
+    (21.0, 12.0),
+    (16.0, 12.0),
+    (16.0, 21.0),
+    (8.0, 21.0),
+    (8.0, 12.0),
+    (3.0, 12.0),
+];
+
+/// Clockwise if `to` is larger, starting at the right.
+fn arc((x, y): Point, radius: f32, from: f32, to: f32) -> Vec<Point> {
+    let steps = ((to - from).abs() / 0.2).ceil().max(1.0) as usize;
+    (0..=steps)
+        .map(|step| {
+            let (sin, cos) = (from + (to - from) * step as f32 / steps as f32).sin_cos();
+            (x + radius * cos, y + radius * sin)
+        })
+        .collect()
+}
+
+fn rounded((left, top): Point, (right, bottom): Point, radius: f32) -> Vec<Point> {
+    let corners = [
+        (right - radius, bottom - radius),
+        (left + radius, bottom - radius),
+        (left + radius, top + radius),
+        (right - radius, top + radius),
+    ];
+    let quarter = |(i, center)| {
+        let from = i as f32 * FRAC_PI_2;
+        arc(center, radius, from, from + FRAC_PI_2)
+    };
+    corners.into_iter().enumerate().flat_map(quarter).collect()
+}
+
+struct Pen<'a> {
+    painter: &'a Painter,
+    rect: Rect,
+    stroke: Stroke,
+}
+
+impl Pen<'_> {
+    fn at(&self, (x, y): Point) -> Pos2 {
+        self.rect.lerp_inside(pos2(x, y).to_vec2() / GRID)
+    }
+
+    fn line(&self, points: &[Point]) {
+        let points = points.iter().map(|point| self.at(*point)).collect();
+        self.painter.add(Shape::line(points, self.stroke));
+    }
+
+    fn closed(&self, points: impl IntoIterator<Item = Point>) {
+        let points = points.into_iter().map(|point| self.at(point)).collect();
+        self.painter.add(Shape::closed_line(points, self.stroke));
+    }
+
+    fn dot(&self, center: Point, radius: f32) {
+        let radius = radius * self.rect.width() / GRID;
+        self.painter
+            .circle_filled(self.at(center), radius, self.stroke.color);
+    }
+
+    /// A star with four points.
+    fn sparkle(&self, (x, y): Point, size: f32) {
+        let center = self.at((x, y));
+        let inner = 0.24 * size;
+        let tips = [(0.0, -size), (size, 0.0), (0.0, size), (-size, 0.0)];
+        let dents = [
+            (inner, -inner),
+            (inner, inner),
+            (-inner, inner),
+            (-inner, -inner),
+        ];
+        for ((tip, dent), before) in tips.into_iter().zip(dents).zip([3, 0, 1, 2]) {
+            // Only convex shapes can be filled.
+            let corner = |(dx, dy): Point| self.at((x + dx, y + dy));
+            let points = vec![center, corner(dents[before]), corner(tip), corner(dent)];
+            let shape = Shape::convex_polygon(points, self.stroke.color, Stroke::NONE);
+            self.painter.add(shape);
+        }
+    }
+}

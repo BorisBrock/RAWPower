@@ -1638,7 +1638,7 @@ fn edits_are_copied_to_other_photos() {
     assert_eq!(h.state().values[3], 20.0);
     assert_eq!(h.state().values[0], 0.0);
 
-    // The toolbar, which shortens the names in narrow windows.
+    // The toolbar, which leaves out some buttons in narrow windows.
     h.set_size(vec2(1440.0, SIZE.y));
     h.run_steps(3);
     h.get_by_label("Copy").click();
@@ -1694,9 +1694,9 @@ fn toolbar_buttons_never_overlap() {
         let zoom = h.get_by_label("+").rect();
         let export = h.get_by_label("Export…").rect();
         let names = [
+            "Compare",
             "Crop",
             "Retouch",
-            "Compare",
             "Auto",
             "Copy",
             "Paste",
@@ -1712,8 +1712,11 @@ fn toolbar_buttons_never_overlap() {
             let [left, right] = [pair[0].right(), pair[1].left()];
             assert!(left < right, "{left} and {right} at a width of {width}");
         }
-        // With the default size of the window, nothing is missing.
-        assert!(buttons.len() == 7 || width < 1440, "at a width of {width}");
+        for button in &row {
+            assert_eq!(button.height(), 32.0, "at a width of {width}");
+        }
+        // Nothing is missing, even if the window is a bit smaller than by default.
+        assert!(buttons.len() == 7 || width < 1360, "at a width of {width}");
         if width >= 1700 {
             let middle = (buttons[0].left() + buttons[6].right()) / 2.0;
             let toolbar = (310.0 + width as f32 - 330.0) / 2.0;
@@ -4823,6 +4826,32 @@ fn export_screenshot() {
     h.run_steps(3);
     wait_until(&mut h, |app| !app.exporter.is_running());
     save(&mut h, "failed");
+}
+
+/// Writes pictures of the toolbar to target, twice as large as on most screens.
+#[test]
+#[ignore]
+fn toolbar_screenshot() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    h.ctx.set_pixels_per_point(2.0);
+    h.run_steps(3);
+    for theme in Theme::ALL {
+        let look = Look {
+            theme,
+            ..Look::default()
+        };
+        theme::apply(&h.ctx, look);
+        for (width, compare) in [(1440, false), (1440, true), (1100, false), (960, false)] {
+            h.set_size(vec2(width as f32, 300.0));
+            h.state_mut().compare = compare;
+            h.run_steps(10);
+            let image = h.render().unwrap();
+            let bar = image::imageops::crop_imm(&image, 0, 0, image.width(), 110).to_image();
+            let name = theme.name();
+            bar.save(format!("target/toolbar-{name}-{width}-{compare}.png"))
+                .unwrap();
+        }
+    }
 }
 
 /// Exports a drawn landscape to target/export-sample.jpg and .png.

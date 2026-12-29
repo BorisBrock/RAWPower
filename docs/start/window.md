@@ -17,9 +17,8 @@
 2.  **Filter.** Shows only photos with [certain ratings](../guide/rate.md#filter).
     The number next to it counts the photos.
 3.  **Photos.** Right-click one to rate it, or to copy its edits.
-4.  **Toolbar.** Zoom at the left, [export](../guide/export.md) at the right, and in the
-    middle: crop, [retouch](../guide/retouch.md), compare, [auto adjust](../guide/light-and-color.md#let-the-app-start), copy
-    and paste edits, and reset. Narrow windows leave out some of these buttons.
+4.  **Toolbar.** Zoom at the left, [export](../guide/export.md) at the right, and the
+    [buttons for editing](#the-buttons-for-editing) in the middle.
 5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse.
 6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
 7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are.
@@ -29,6 +28,21 @@
 
 You can drag the lines between the three areas to make the side panels wider or
 narrower.
+
+## The buttons for editing
+
+| Icon | Name | What it does |
+|---|---|---|
+| :lucide-square-split-horizontal: | Compare | [Shows the photo without your edits](../guide/view.md#compare-with-the-original) |
+| :lucide-crop: | Crop | [Crops and straightens](../guide/crop.md) the photo |
+| :lucide-bandage: | Retouch | [Removes dust, pimples and scratches](../guide/retouch.md) |
+| :lucide-wand-sparkles: | Auto | [Finds a good starting point](../guide/light-and-color.md#let-the-app-start) |
+| :lucide-arrow-big-up: | Copy | [Copies the edits](../guide/copy-and-undo.md) of this photo |
+| :lucide-arrow-big-down: | Paste | Uses the copied edits for this photo |
+| :lucide-rotate-ccw: | Reset all | Removes all edits of this photo |
+
+Point at a button to see its name and its shortcut. Narrow windows leave out some of
+these buttons.
 
 ## Arrange the tools
 

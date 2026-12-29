@@ -34,6 +34,7 @@ mod retoucher;
 mod settings;
 mod sidecar;
 mod slider;
+mod symbols;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -76,6 +77,7 @@ use retouch::{Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
+use symbols::{Symbol, SymbolButton};
 use tools::{
     DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED,
     Values,
@@ -1486,16 +1488,28 @@ impl App {
     /// Zoom at the left, editing in the middle and the export at the right.
     fn toolbar(&mut self, ui: &mut Ui) {
         const GAP: f32 = 12.0;
+        /// Below this width, the zoom and the export need the space of their icons.
+        const ROOM_FOR_ICONS: f32 = 400.0;
         let full = ui.available_rect_before_wrap();
+        let has_icons = full.width() >= ROOM_FOR_ICONS;
         let cropping = self.crop_tool.is_some();
-        let zoom = ui.horizontal(|ui| self.zoom_buttons(ui)).response.rect;
+        let zoom = ui
+            .horizontal(|ui| self.zoom_buttons(ui, has_icons))
+            .response
+            .rect;
         let row = full.with_max_y(zoom.bottom());
 
         let layout = Layout::right_to_left(Align::Center);
         let mut right = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
-        let export = Button::new("Export…");
-        if right
-            .add_enabled(self.current.is_some() && !cropping, export)
+        let can_export = self.current.is_some() && !cropping;
+        let export = match has_icons {
+            true => right.add_enabled(
+                can_export,
+                SymbolButton::with_text(Symbol::Export, EXPORT_NAME),
+            ),
+            false => right.add_enabled(can_export, text_button(EXPORT_NAME)),
+        };
+        if export
             .on_hover_text(format!(
                 "Save this photo or all of them as new files ({})",
                 ui.ctx().format_shortcut(&EXPORT)
@@ -1514,25 +1528,32 @@ impl App {
         let middle = row.with_min_x(left);
         let layout = Layout::left_to_right(Align::Center);
         let mut middle = ui.new_child(UiBuilder::new().max_rect(middle).layout(layout));
+        let mut previous = None;
         for button in buttons {
+            middle.add_space(button.space_after(previous));
             self.edit_button(&mut middle, button);
+            previous = Some(button);
         }
     }
 
-    fn zoom_buttons(&mut self, ui: &mut Ui) {
+    fn zoom_buttons(&mut self, ui: &mut Ui, has_icons: bool) {
         let shortcut = |shortcut| ui.ctx().format_shortcut(shortcut);
         let (fit, actual) = (shortcut(&FIT), shortcut(&ACTUAL_SIZE));
         let (zoom_in, zoom_out) = (shortcut(&ZOOM_IN[0]), shortcut(&ZOOM_OUT));
         let enabled = self.current.is_some() && self.crop_tool.is_none();
         ui.add_enabled_ui(enabled, |ui| {
-            let button = Button::new("Fit").selected(self.view.is_fit());
-            if ui.add(button).on_hover_text(fit).clicked() {
+            let is_fit = self.view.is_fit();
+            let button = match has_icons {
+                true => ui.add(SymbolButton::with_text(Symbol::Fit, "Fit").selected(is_fit)),
+                false => ui.add(text_button("Fit").selected(is_fit)),
+            };
+            if button.on_hover_text(fit).clicked() {
                 self.view.fit();
             }
-            if ui.button("100%").on_hover_text(actual).clicked() {
+            if ui.add(text_button("100%")).on_hover_text(actual).clicked() {
                 self.view.set_zoom(1.0);
             }
-            if ui.button("−").on_hover_text(zoom_out).clicked() {
+            if ui.add(text_button("−")).on_hover_text(zoom_out).clicked() {
                 self.view.zoom_out();
             }
             let zoom = format!("{:.0}%", self.view.zoom() * 100.0);
@@ -1540,7 +1561,7 @@ impl App {
                 [42.0, 20.0],
                 egui::Label::new(RichText::new(zoom).color(theme::text_dim())),
             );
-            if ui.button("+").on_hover_text(zoom_in).clicked() {
+            if ui.add(text_button("+")).on_hover_text(zoom_in).clicked() {
                 self.view.zoom_in();
             }
         });
@@ -1558,26 +1579,26 @@ impl App {
             EditButton::Retouch => (
                 self.photo_size().is_some(),
                 format!(
-                    "Remove dust, pimples, scratches and more ({})",
+                    "Retouch: remove dust, pimples, scratches and more ({})",
                     RETOUCH.name()
                 ),
             ),
             EditButton::Compare => (
                 is_open,
                 format!(
-                    "Show the photo without edits, except for the crop ({})",
+                    "Compare: show the photo without edits, except for the crop ({})",
                     COMPARE.name()
                 ),
             ),
             EditButton::AutoAdjust => {
                 let problem = self.auto_problem();
                 let hint = format!(
-                    "Find a good starting point for the tone and color of this photo ({})",
+                    "Auto: find a good starting point for the tone and color of this photo ({})",
                     AUTO.name()
                 );
                 (
                     can_edit && problem.is_none(),
-                    problem.map_or(hint, str::to_owned),
+                    problem.map_or(hint, |problem| format!("Auto: {problem}")),
                 )
             }
             EditButton::Copy => (
@@ -1593,17 +1614,17 @@ impl App {
                 let hint = match &self.copied {
                     Some((name, _)) => {
                         format!(
-                            "Use the edits of {name}, except for the crop, layers and removed \
+                            "Paste the edits of {name}, except for the crop, layers and removed \
                              spots ({paste})"
                         )
                     }
-                    None => format!("Copy the edits of a photo first ({paste})"),
+                    None => format!("Paste: copy the edits of a photo first ({paste})"),
                 };
                 (can_edit && self.copied.is_some(), hint)
             }
             EditButton::ResetAll => (
                 can_edit && self.current_edits() != Edits::default(),
-                "Remove all edits of this photo".to_owned(),
+                "Reset all: remove all edits of this photo".to_owned(),
             ),
         };
         let selected = match button {
@@ -1613,7 +1634,10 @@ impl App {
             _ => false,
         };
         let clicked = ui
-            .add_enabled(enabled, Button::new(button.name()).selected(selected))
+            .add_enabled(
+                enabled,
+                SymbolButton::new(button.symbol(), button.name()).selected(selected),
+            )
             .on_hover_text(&hint)
             .on_disabled_hover_text(&hint)
             .clicked();
@@ -1887,12 +1911,19 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
+const EXPORT_NAME: &str = "Export…";
+
+/// A button of the toolbar without an icon.
+fn text_button(text: &str) -> Button<'_> {
+    Button::new(text).min_size(vec2(0.0, symbols::BUTTON_HEIGHT))
+}
+
 /// In the middle of the toolbar.
 #[derive(Clone, Copy, PartialEq)]
 enum EditButton {
+    Compare,
     Crop,
     Retouch,
-    Compare,
     AutoAdjust,
     Copy,
     Paste,
@@ -1901,9 +1932,9 @@ enum EditButton {
 
 impl EditButton {
     const ALL: [Self; 7] = [
+        Self::Compare,
         Self::Crop,
         Self::Retouch,
-        Self::Compare,
         Self::AutoAdjust,
         Self::Copy,
         Self::Paste,
@@ -1919,6 +1950,19 @@ impl EditButton {
         &[Self::Crop],
     ];
 
+    fn symbol(self) -> Symbol {
+        match self {
+            Self::Crop => Symbol::Crop,
+            Self::Retouch => Symbol::Retouch,
+            Self::Compare => Symbol::Compare,
+            Self::AutoAdjust => Symbol::Auto,
+            Self::Copy => Symbol::Copy,
+            Self::Paste => Symbol::Paste,
+            Self::ResetAll => Symbol::Reset,
+        }
+    }
+
+    /// For screen readers, and in the hints.
     fn name(self) -> &'static str {
         match self {
             Self::Crop => "Crop",
@@ -1931,22 +1975,36 @@ impl EditButton {
         }
     }
 
+    /// Buttons that belong together are next to each other.
+    fn group(self) -> u8 {
+        match self {
+            Self::Compare => 0,
+            Self::Crop | Self::Retouch => 1,
+            Self::AutoAdjust | Self::Copy | Self::Paste | Self::ResetAll => 2,
+        }
+    }
+
+    /// Additional space between this button and the one before it.
+    fn space_after(self, previous: Option<Self>) -> f32 {
+        const BETWEEN_GROUPS: f32 = 14.0;
+        match previous {
+            Some(previous) if previous.group() != self.group() => BETWEEN_GROUPS,
+            _ => 0.0,
+        }
+    }
+
     /// The buttons there is room for, and how wide they are together.
     fn fitting(ui: &Ui, room: f32) -> (Vec<Self>, f32) {
-        let spacing = ui.spacing();
-        let (padding, gap) = (spacing.button_padding.x, spacing.item_spacing.x);
-        let font = egui::TextStyle::Button.resolve(ui.style());
-        let width = |button: &Self| {
-            let name = button.name().to_owned();
-            let text = ui
-                .painter()
-                .layout_no_wrap(name, font.clone(), Color32::WHITE);
-            text.size().x + 2.0 * padding + gap
-        };
+        let gap = ui.spacing().item_spacing.x;
         let mut buttons = Self::ALL.to_vec();
         let mut less = Self::LEAST_IMPORTANT.iter();
         loop {
-            let total = (buttons.iter().map(width).sum::<f32>() - gap).max(0.0);
+            let spaces = buttons
+                .windows(2)
+                .map(|pair| pair[1].space_after(Some(pair[0])))
+                .sum::<f32>();
+            let widths = buttons.len() as f32 * (symbols::BUTTON_WIDTH + gap) - gap;
+            let total = (widths + spaces).max(0.0);
             if total <= room {
                 return (buttons, total);
             }
