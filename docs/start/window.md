@@ -5,12 +5,12 @@
 <span style="left:14.5%;top:3.4%">1</span>
 <span style="left:9%;top:12.9%">2</span>
 <span style="left:16%;top:39%">3</span>
-<span style="left:69%;top:3%">4</span>
+<span style="left:61.2%;top:3%">4</span>
 <span style="left:50%;top:65%">5</span>
 <span style="left:92%;top:3.4%">6</span>
-<span style="left:92%;top:9.2%">7</span>
-<span style="left:92%;top:31%">8</span>
-<span style="left:79.3%;top:66.5%">9</span>
+<span style="left:83%;top:9%">7</span>
+<span style="left:84.8%;top:24.5%">8</span>
+<span style="left:97.8%;top:45%">9</span>
 </div>
 
 1.  **Open folder, import and settings.** "Import…" [copies photos](../guide/import.md) from a
@@ -26,9 +26,13 @@
 6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
 7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are,
     [what is lost](../guide/view.md#find-lost-highlights-and-shadows), and the camera settings.
-8.  **Navigator.** Shows which part of the photo you see.
-9.  **Tabs with tools.** They change the whole photo, or the selected
-    [layer](../guide/layers.md) in the list above. A dot marks tabs and tools you have used on this photo.
+8.  **What you edit.** The whole photo, or one of its [layers](../guide/layers.md). Click it to
+    see the list of layers.
+9.  **Tabs.** Each one has other tools, which appear to its left. A dot marks tabs and tools you
+    have used on this photo.
+
+When you zoom in, the [navigator](../guide/view.md#zoom-and-move) appears in a corner of the
+photo. It shows which part you see.
 
 Press ++f1++ at any time to open this help.
 
@@ -52,13 +56,9 @@ these buttons.
 
 ## Arrange the tools
 
-![The tab Light with the tool Tone](../images/light-tab.png){ .rp-shot .rp-side width="329" }
+![The tab Light with the tool Tone](../images/light-tab.png){ .rp-shot .rp-side width="379" }
 
 - **Collapse or expand** a tool by clicking its name.
-- **Make room for the tools** by collapsing the histogram, the navigator or the
-  [layers](../guide/layers.md) in the same way. They then share a single row below the
-  search. Click a name there to open it again. If the tools change a layer, the row shows
-  the name of that layer instead of "Layers".
 - **Add it to your favorites** with its star. They are in the first tab.
 - **Reset the whole tool** with the round arrow next to the star. It appears
   once you have changed something.

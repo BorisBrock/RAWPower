@@ -1,4 +1,4 @@
-//! The icons of the toolbar and the start screen. They are painted, as the font has only a few of
+//! The icons of the toolbar, the tabs and the start screen. They are painted, as the font has only a few of
 //! them, in different sizes and styles.
 
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -38,6 +38,18 @@ pub enum Symbol {
     Reset,
     Folder,
     MemoryCard,
+    Star,
+    /// The sun.
+    Light,
+    /// Three circles that overlap, like when mixing colors.
+    Color,
+    /// A triangle, as other apps use it for sharpness.
+    Detail,
+    /// A square seen from below.
+    Shape,
+    Info,
+    /// A frame inside of a photo.
+    Navigator,
 }
 
 /// A button of the toolbar with an icon.
@@ -186,6 +198,44 @@ impl Symbol {
                     pen.line(&[(x, 5.5), (x, 9.0)]);
                 }
             }
+            Self::Star => pen.closed((0..10).map(|i| {
+                let radius = if i % 2 == 0 { 10.5 } else { 4.6 };
+                let (sin, cos) = (i as f32 * PI / 5.0 - FRAC_PI_2).sin_cos();
+                (12.0 + radius * cos, 12.8 + radius * sin)
+            })),
+            Self::Light => {
+                pen.closed(circle((12.0, 12.0), 4.5));
+                for i in 0..8 {
+                    let (sin, cos) = (i as f32 * PI / 4.0).sin_cos();
+                    let at = |radius: f32| (12.0 + radius * cos, 12.0 + radius * sin);
+                    pen.line(&[at(7.8), at(10.8)]);
+                }
+            }
+            Self::Color => {
+                for center in [(12.0, 8.2), (7.8, 15.4), (16.2, 15.4)] {
+                    pen.closed(circle(center, 6.2));
+                }
+            }
+            Self::Detail => {
+                pen.closed([(12.0, 3.0), (22.0, 20.5), (2.0, 20.5)]);
+                let half = [(12.0, 3.0), (22.0, 20.5), (12.0, 20.5)].map(|point| pen.at(point));
+                let half = Shape::convex_polygon(half.to_vec(), color, Stroke::NONE);
+                painter.add(half);
+            }
+            Self::Shape => {
+                pen.closed([(7.0, 4.0), (17.0, 4.0), (22.0, 20.0), (2.0, 20.0)]);
+                pen.line(&[(12.0, 4.0), (12.0, 20.0)]);
+                pen.line(&[(5.0, 10.5), (19.0, 10.5)]);
+            }
+            Self::Info => {
+                pen.closed(circle((12.0, 12.0), 9.8));
+                pen.dot((12.0, 7.4), 1.4);
+                pen.line(&[(12.0, 11.0), (12.0, 17.2)]);
+            }
+            Self::Navigator => {
+                pen.closed(rounded((2.0, 4.0), (22.0, 20.0), 2.0));
+                pen.closed(rounded((10.5, 10.5), (18.5, 16.5), 0.5));
+            }
         }
     }
 }
@@ -212,6 +262,13 @@ fn arc((x, y): Point, radius: f32, from: f32, to: f32) -> Vec<Point> {
             (x + radius * cos, y + radius * sin)
         })
         .collect()
+}
+
+fn circle(center: Point, radius: f32) -> Vec<Point> {
+    let mut points = arc(center, radius, 0.0, 2.0 * PI);
+    // The same as the first one.
+    points.pop();
+    points
 }
 
 fn rounded((left, top): Point, (right, bottom): Point, radius: f32) -> Vec<Point> {

@@ -1,65 +1,100 @@
-//! A small picture of the whole photo, which shows and moves the visible part.
+//! A small picture of the whole photo in a corner of the main view, which shows and moves the
+//! visible part. It only appears while a part of the photo is not visible.
 //!
 //! - Drag the frame to move the main view, or click anywhere to go there
-//! - Mouse wheel, touchpad and the slider zoom; double-click for fit or 100%
+//! - Mouse wheel and touchpad zoom; double-click for the whole photo
 
 use eframe::egui::{
-    Color32, CursorIcon, PointerButton, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
-    WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CursorIcon, PointerButton, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo, WidgetType, vec2,
 };
 
 use crate::{
     crop::Crop,
     gpu::GpuPhoto,
     layers::Stack,
-    slider::SettingSlider,
+    symbols::Symbol,
     theme,
+    tools::icon_area,
     viewer::{View, zoom_input},
 };
 
-/// The same for all photos, so that the tools below do not move.
-const HEIGHT: f32 = 144.0;
+/// Largest size of the picture. In small windows, it also takes up at most this part.
+const SIZE: Vec2 = vec2(180.0, 130.0);
+const PART: f32 = 0.35;
+/// Between the picture and the edge of its card.
+const MARGIN: f32 = 6.0;
+/// Between the card and the edges of the main view.
+const GAP: f32 = 12.0;
+/// Of the button that brings it back.
+const BUTTON: f32 = 30.0;
 /// Smallest side of the frame in points, to find it at high zoom levels.
 const MIN_FRAME: f32 = 6.0;
 const NAME: &str = "Visible part of the photo";
-const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
-pub enum Picture<'a> {
-    Photo(&'a GpuPhoto),
-    /// Stands in until the photo is ready.
-    Thumbnail(&'a TextureHandle),
-    Nothing,
-}
-
-pub fn show(ui: &mut Ui, view: &mut View, picture: &Picture, crop: Option<Crop>, stack: &Stack) {
-    let size = vec2(ui.available_width(), HEIGHT);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, 5.0, theme::field());
-    match picture {
-        Picture::Photo(photo) => {
-            let crop = crop.unwrap_or(Crop::WHOLE);
-            let image = fit_inside(rect, crop.size(photo.size()));
-            let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
-                .map(|corner| crop.to_shader(corner, photo.size()));
-            navigate(ui, view, rect, image, |ui| {
-                ui.painter()
-                    .add(photo.paint_small(image, corners, image, stack));
-            });
-        }
-        Picture::Thumbnail(thumbnail) => {
-            let image = fit_inside(rect, thumbnail.size_vec2());
-            ui.painter()
-                .image(thumbnail.id(), image, WHOLE, Color32::from_gray(200));
-        }
-        Picture::Nothing => {}
+/// `area` is the main view. Returns true if the user wants to hide or show it.
+pub fn show(
+    ui: &mut Ui,
+    area: Rect,
+    view: &mut View,
+    photo: &GpuPhoto,
+    crop: Option<Crop>,
+    stack: &Stack,
+    is_open: bool,
+) -> bool {
+    if view.shows_all() {
+        return false;
     }
-    let loaded = matches!(picture, Picture::Photo(_));
-    ui.add_enabled_ui(loaded, |ui| zoom_slider(ui, view));
+    let crop = crop.unwrap_or(Crop::WHOLE);
+    let size = match is_open {
+        true => {
+            let room = SIZE.min(area.size() * PART);
+            fit_inside(room, crop.size(photo.size())) + Vec2::splat(2.0 * MARGIN)
+        }
+        false => Vec2::splat(BUTTON),
+    };
+    let card = Align2::LEFT_BOTTOM.align_size_within_rect(size, area.shrink(GAP));
+    let painter = ui.painter();
+    painter.rect_filled(card, 7.0, theme::panel());
+    let outline = Stroke::new(1.0_f32, theme::outline());
+    painter.rect_stroke(card, 7.0, outline, StrokeKind::Inside);
+    if !is_open {
+        let name = "Show the navigator";
+        let (response, color) = icon_area(ui, card.center(), name, name, false);
+        let icon = Rect::from_center_size(card.center(), Vec2::splat(18.0));
+        Symbol::Navigator.paint(ui.painter(), icon, color);
+        return response.clicked();
+    }
+
+    let image = card.shrink(MARGIN);
+    let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
+        .map(|corner| crop.to_shader(corner, photo.size()));
+    navigate(ui, view, card, image, |ui| {
+        ui.painter()
+            .add(photo.paint_small(image, corners, image, stack));
+    });
+
+    if !ui.rect_contains_pointer(card) {
+        return false;
+    }
+    let center = card.right_top() + vec2(-15.0, 15.0);
+    let name = "Hide the navigator";
+    let (response, color) = icon_area(ui, center, name, name, false);
+    let painter = ui.painter();
+    painter.circle_filled(center, 9.0, theme::panel());
+    for side in [-1.0, 1.0] {
+        let reach = vec2(3.5, 3.5 * side);
+        painter.line_segment(
+            [center - reach, center + reach],
+            Stroke::new(1.5_f32, color),
+        );
+    }
+    response.clicked()
 }
 
-fn fit_inside(area: Rect, size: Vec2) -> Rect {
-    let scale = (area.width() / size.x).min(area.height() / size.y);
-    Rect::from_center_size(area.center(), size * scale)
+/// The size of a photo in points, if it should be as large as possible.
+fn fit_inside(room: Vec2, size: Vec2) -> Vec2 {
+    size * (room.x / size.x).min(room.y / size.y)
 }
 
 /// `image` is the place of the photo inside of `area`.
@@ -75,12 +110,7 @@ fn navigate(ui: &mut Ui, view: &mut View, area: Rect, image: Rect, paint: impl F
             view.zoom_around(place, view.zoom() * factor);
         }
         if response.double_clicked() {
-            if view.is_fit() {
-                view.set_zoom(1.0);
-                view.move_to(place);
-            } else {
-                view.fit();
-            }
+            view.fit();
         }
     }
 
@@ -152,36 +182,16 @@ fn frame(view: &View, image: Rect) -> Rect {
     Rect::from_center_size(center, size)
 }
 
-/// Each doubling of the zoom has the same length. The mark is at 100%.
-fn zoom_slider(ui: &mut Ui, view: &mut View) {
-    let range = view.zoom_range();
-    let (min, max) = (f64::from(*range.start()), f64::from(*range.end()));
-    let mut level = f64::from(view.zoom()).log2();
-    let slider = SettingSlider::new(&mut level, min.log2()..=max.log2(), "Zoom")
-        .step(0.25)
-        .decimals(3);
-    let response = slider.track_only(ui);
-    if response.changed() {
-        view.set_zoom(level.exp2() as f32);
-        view.snap_to_fit();
-    }
-    // The arrow keys should still switch photos after zooming with the mouse.
-    if response.drag_stopped() || response.clicked() {
-        response.surrender_focus();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn photos_fit_into_the_box() {
-        let area = Rect::from_min_size(pos2(10.0, 20.0), vec2(280.0, 140.0));
-        let wide = fit_inside(area, vec2(6000.0, 1000.0));
-        assert!((wide.width() - 280.0).abs() < 0.01 && wide.height() < 50.0);
-        let tall = fit_inside(area, vec2(4000.0, 6000.0));
-        assert!((tall.height() - 140.0).abs() < 0.01 && tall.width() < 100.0);
-        assert!((tall.center() - area.center()).length() < 0.01);
+        let room = vec2(280.0, 140.0);
+        let wide = fit_inside(room, vec2(6000.0, 1000.0));
+        assert!((wide.x - 280.0).abs() < 0.01 && wide.y < 50.0);
+        let tall = fit_inside(room, vec2(4000.0, 6000.0));
+        assert!((tall.y - 140.0).abs() < 0.01 && tall.x < 100.0);
     }
 }

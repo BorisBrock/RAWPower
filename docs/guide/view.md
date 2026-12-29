@@ -2,7 +2,7 @@
 
 ## Zoom and move
 
-![The histogram and the navigator](../images/navigator.png){ .rp-shot .rp-side width="329" }
+![The navigator in a corner of the photo](../images/navigator.png){ .rp-shot .rp-side width="329" }
 
 | To | Do this |
 |---|---|
@@ -15,9 +15,12 @@
 At 100%, one pixel of the photo is one pixel of your screen. Use this to judge
 sharpness and noise.
 
-The **navigator** on the right shows which part you see. Drag its frame, or click
-a place to go there. To zoom, turn the mouse wheel over it, double-click it,
-or use the slider below it, which has a mark at 100%.
+While you see only a part of the photo, the **navigator** in the lower left corner shows
+which one. Drag its frame, or click a place to go there. Turn the mouse wheel over it to
+zoom, or double-click it to see the whole photo.
+
+If it is in the way, point at it and click its ✕. A small button in the same corner brings
+it back.
 
 When you switch to another photo, the zoom and the place stay.
 

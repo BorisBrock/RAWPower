@@ -14,9 +14,7 @@ use std::{
 use eframe::egui::{
     Align, Align2, Button, Color32, CursorIcon, FontId, Frame, Grid, Id, Key, KeyboardShortcut,
     Label, Layout, Margin, Modifiers, Pos2, ProgressBar, Rect, Response, RichText, ScrollArea,
-    Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2,
-    text::{LayoutJob, TextWrapping},
-    vec2,
+    Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use serde_json::{Value, json};
 
@@ -26,22 +24,30 @@ use crate::{
     crop::{Crop, CropTool},
     curve::{self, Curve, Curves},
     denoise::Status,
+    gpu::GpuPhoto,
     grading,
     heal::Spots,
     histogram::{self, Clipping, Counts},
     info::{Info, Row},
     layers::{self, Added, BACKGROUND, LayerId, Layers, List, Stack},
     lens::Source,
-    navigator::{self, Picture},
     picker::Picking,
     slider::SettingSlider,
     smart::{self, Smart},
+    symbols::Symbol,
     theme,
-    viewer::View,
 };
 
 const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const HEADER_HEIGHT: f32 = 24.0;
+/// Of the whole panel, with the rail.
+pub const WIDTH: f32 = 380.0;
+pub const MIN_WIDTH: f32 = 326.0;
+/// Between the contents and the edges of the panel.
+pub const MARGIN: f32 = 12.0;
+/// Of the tabs at the edge of the window.
+pub const RAIL_WIDTH: f32 = 56.0;
+const TAB_HEIGHT: f32 = 52.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -65,12 +71,23 @@ impl Tab {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Favorites => "★",
+            Self::Favorites => "Favorites",
             Self::Light => "Light",
             Self::Color => "Color",
             Self::Detail => "Detail",
             Self::Shape => "Shape",
             Self::Info => "Info",
+        }
+    }
+
+    fn symbol(self) -> Symbol {
+        match self {
+            Self::Favorites => Symbol::Star,
+            Self::Light => Symbol::Light,
+            Self::Color => Symbol::Color,
+            Self::Detail => Symbol::Detail,
+            Self::Shape => Symbol::Shape,
+            Self::Info => Symbol::Info,
         }
     }
 }
@@ -993,6 +1010,13 @@ pub fn describe() -> String {
     text
 }
 
+/// The photo itself.
+pub enum Picture<'a> {
+    Photo(&'a GpuPhoto),
+    Loading,
+    Nothing,
+}
+
 /// The current photo, as far as the panel needs it.
 pub struct PanelPhoto<'a> {
     /// Those of the selected layer.
@@ -1021,7 +1045,6 @@ pub struct PanelPhoto<'a> {
     /// The same, and what the user points at. Set by the panel.
     pub shown_clipping: &'a mut Clipping,
     pub picture: Picture<'a>,
-    pub view: &'a mut View,
     /// Whether the photo is shown without edits.
     pub compare: &'a mut bool,
     pub hidden: &'a mut Hidden,
@@ -1123,6 +1146,8 @@ pub struct ToolsPanel {
     /// Name of the tool to scroll to.
     reveal: Option<&'static str>,
     layers: List,
+    /// Whether the list of layers and the settings of the mask are shown.
+    pub layers_open: bool,
     layout: PanelLayout,
     /// Where the layout is saved.
     file: Option<PathBuf>,
@@ -1134,9 +1159,8 @@ struct PanelLayout {
     /// Tools the user has expanded or collapsed.
     open: BTreeMap<String, bool>,
     favorites: BTreeSet<String>,
-    histogram: bool,
+    /// Whether to show the small picture of the photo when zoomed in.
     navigator: bool,
-    layers: bool,
 }
 
 impl Default for PanelLayout {
@@ -1144,9 +1168,7 @@ impl Default for PanelLayout {
         Self {
             open: BTreeMap::new(),
             favorites: BTreeSet::new(),
-            histogram: true,
             navigator: true,
-            layers: true,
         }
     }
 }
@@ -1170,9 +1192,7 @@ impl PanelLayout {
                 .flatten()
                 .filter_map(|name| Some(current(name.as_str()?)))
                 .collect(),
-            histogram: json.get("histogram").and_then(Value::as_bool) != Some(false),
             navigator: json.get("navigator").and_then(Value::as_bool) != Some(false),
-            layers: json.get("layers").and_then(Value::as_bool) != Some(false),
         }
     }
 
@@ -1180,9 +1200,7 @@ impl PanelLayout {
         json!({
             "open": self.open,
             "favorites": self.favorites,
-            "histogram": self.histogram,
             "navigator": self.navigator,
-            "layers": self.layers,
         })
     }
 
@@ -1202,6 +1220,7 @@ impl Default for ToolsPanel {
             show_selection: false,
             reveal: None,
             layers: List::default(),
+            layers_open: false,
             layout: PanelLayout::default(),
             file: None,
         }
@@ -1265,42 +1284,44 @@ impl ToolsPanel {
     /// What the user wants, or why the layout could not be saved.
     pub fn ui(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Result<Option<Request>, String> {
         let before = self.layout.clone();
-        let request = self.contents(ui, photo);
+        let whole = ui.max_rect();
+        let inner = whole.with_max_x(whole.right() - RAIL_WIDTH);
+        let request = ui
+            .scope_builder(UiBuilder::new().max_rect(inner), |ui| {
+                self.contents(ui, photo)
+            })
+            .inner;
+        // Up to the edges of the window.
+        let edge = whole.expand(MARGIN);
+        self.rail(ui, edge.with_min_x(edge.right() - RAIL_WIDTH), photo);
+        ui.expand_to_include_rect(whole);
         if self.layout != before {
-            let failed = |error| format!("Could not save the layout of the tools: {error}");
-            self.save().map_err(failed)?;
+            self.try_save()?;
         }
         Ok(request)
+    }
+
+    fn try_save(&self) -> Result<(), String> {
+        let failed = |error| format!("Could not save the layout of the tools: {error}");
+        self.save().map_err(failed)
+    }
+
+    pub fn shows_navigator(&self) -> bool {
+        self.layout.navigator
+    }
+
+    pub fn toggle_navigator(&mut self) -> Result<(), String> {
+        self.layout.navigator ^= true;
+        self.try_save()
     }
 
     fn contents(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         ui.spacing_mut().item_spacing.y = 10.0;
         search_field(ui, &mut self.search, Id::new("tool search"), "Search tools");
-        self.collapsed_sections(ui, photo);
-        if self.layout.histogram {
-            section(ui, "Histogram", "", &mut self.layout.histogram, |ui| {
-                *photo.shown_clipping =
-                    histogram::show(ui, photo.histogram, photo.info, photo.color, photo.clipping);
-            });
-        }
-        let zoom = match &photo.picture {
-            Picture::Photo(_) if photo.view.is_fit() => "Fit".to_owned(),
-            Picture::Photo(_) => format!("{:.0}%", photo.view.zoom() * 100.0),
-            _ => String::new(),
-        };
-        if self.layout.navigator {
-            section(ui, "Navigator", &zoom, &mut self.layout.navigator, |ui| {
-                navigator::show(ui, photo.view, &photo.picture, *photo.crop, &photo.shown);
-            });
-        }
-        let mut request = None;
-        if self.layout.layers {
-            request = self.layers_section(ui, photo);
-        }
+        *photo.shown_clipping =
+            histogram::show(ui, photo.histogram, photo.info, photo.color, photo.clipping);
+        let mut request = self.layers_section(ui, photo);
         let searching = !self.search.trim().is_empty();
-        if !searching {
-            self.tabs(ui, photo);
-        }
 
         // Only while there is a button to turn it off.
         let show_selection = std::mem::take(&mut self.show_selection);
@@ -1353,157 +1374,148 @@ impl ToolsPanel {
         request
     }
 
-    /// The sections that are collapsed share a single row, to leave more space for the tools.
-    fn collapsed_sections(&mut self, ui: &mut Ui, photo: &PanelPhoto) {
-        let layout = &mut self.layout;
-        if layout.histogram && layout.navigator && layout.layers {
-            return;
-        }
-        // It must always be clear what the tools change.
-        let layer = photo.layers.find(photo.layer);
-        let layer = layer.filter(|layer| layer.id != BACKGROUND);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                // All three names fit even if the panel is as narrow as possible.
-                let (gap, size) = match ui.available_width() {
-                    ..260.0 => (8.0, 12.0),
-                    _ => (12.0, 14.0),
-                };
-                ui.spacing_mut().item_spacing.x = gap;
-                for (name, open, layer) in [
-                    ("Histogram", &mut layout.histogram, None),
-                    ("Navigator", &mut layout.navigator, None),
-                    ("Layers", &mut layout.layers, layer),
-                ] {
-                    if *open {
-                        continue;
-                    }
-                    let (text, color) = match layer {
-                        Some(layer) => (layer.name.as_str(), theme::accent()),
-                        None => (name, theme::text()),
-                    };
-                    let font = FontId::proportional(size);
-                    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-                    job.wrap = TextWrapping::truncate_at_width(ui.available_width() - 18.0);
-                    let text = ui.painter().layout_job(job);
-                    let width = 18.0 + text.size().x;
-                    let (rect, mut response) = header(ui, width, name, Some(false));
-                    let corner = rect.left_center() + vec2(18.0, -text.size().y / 2.0);
-                    ui.painter().galley(corner, text, color);
-                    if let Some(layer) = layer {
-                        let hint = format!("The tools change the layer \"{}\"", layer.name);
-                        response = response.on_hover_text(hint);
-                    }
-                    *open = response.clicked();
-                }
-            });
-        });
-    }
-
-    /// Like the other sections, but with buttons at the right.
+    /// Shows what the tools change, and expands to the list of layers.
     fn layers_section(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         let mut request = None;
-        card(ui, |ui| {
-            let open = &mut self.layout.layers;
-            let (rect, response) = header(ui, ui.available_width(), "Layers", Some(*open));
-            let left = rect.left_center() + vec2(18.0, 0.0);
-            let font = FontId::proportional(14.0);
-            ui.painter()
-                .text(left, Align2::LEFT_CENTER, "Layers", font, theme::text());
+        let is_layer = photo.layers.find(photo.layer).is_some();
+        // It must always be clear that the tools do not change the whole photo.
+        let outline = match is_layer {
+            true => theme::accent(),
+            false => theme::outline(),
+        };
+        outlined_card(ui, outline, |ui| {
+            // Without layers, there is nothing to expand.
+            let can_open = !photo.layers.is_empty();
+            let open = can_open.then_some(self.layers_open);
+            let (rect, response) = header(ui, ui.available_width(), "Layers", open);
             if response.clicked() {
-                *open = !*open;
+                self.layers_open ^= true;
             }
+
             let layout = Layout::right_to_left(Align::Center);
             let mut right = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
-            if *open {
-                let crop = photo.crop.unwrap_or(Crop::WHOLE);
-                let problem = photo.smart_problem;
-                match layers::add_button(&mut right, photo.layers, photo.size, crop, problem) {
-                    Some(Added::Layer(id)) => {
-                        *photo.selected = id;
-                        photo.brush.click = false;
+            let crop = photo.crop.unwrap_or(Crop::WHOLE);
+            let problem = photo.smart_problem;
+            let (layers, size) = (&mut *photo.layers, photo.size);
+            let added = layers::add_button(&mut right, layers, size, crop, problem, can_open);
+            if added.is_some() {
+                self.layers_open = true;
+            }
+            match added {
+                Some(Added::Layer(id)) => {
+                    *photo.selected = id;
+                    photo.brush.click = false;
+                }
+                Some(Added::Smart(smart)) => request = Some(Request::Smart(smart)),
+                None => {}
+            }
+
+            let mut left = rect.left_center();
+            if can_open {
+                left.x += 18.0;
+                let picture = Align2::LEFT_CENTER.anchor_size(left, layers::PICTURE);
+                (self.layers).picture(ui, picture, photo.layers, photo.layer, photo.size);
+                left.x = picture.right() + 10.0;
+            }
+            if ui.available_width() >= 250.0 {
+                let font = FontId::proportional(14.0);
+                let text = "Editing";
+                let text =
+                    ui.painter()
+                        .text(left, Align2::LEFT_CENTER, text, font, theme::text_dim());
+                left.x = text.right() + 6.0;
+            }
+            let layer = photo.layers.find(photo.layer);
+            let (name, color) = match layer {
+                Some(layer) => (layer.name.as_str(), theme::accent()),
+                None => ("Whole photo", theme::text()),
+            };
+            let room = right.min_rect().left() - 8.0 - left.x;
+            let name = layers::egui_label(ui, name, 14.0, color, room);
+            let corner = left - vec2(0.0, name.size().y / 2.0);
+            ui.painter().galley(corner, name, color);
+
+            // Also while there is no layer yet.
+            if layers::smart_status(ui, photo.smart) {
+                request = Some(Request::CancelSmart);
+            }
+            if !self.layers_open {
+                return;
+            }
+            self.layers.ui(ui, photo.layers, photo.selected, photo.size);
+            // Not yet those of a layer that was just selected, as a value may still
+            // be typed for this one.
+            if photo.layers.find(photo.layer).is_some() {
+                // Without the state of the sliders of another layer.
+                ui.push_id(("layer", photo.layer), |ui| {
+                    let wants_click = layers::settings(
+                        ui,
+                        photo.layers,
+                        photo.layer,
+                        photo.size.map(|size| (size, crop)),
+                        photo.show_mask,
+                        photo.brush,
+                        problem,
+                    );
+                    if wants_click {
+                        request = Some(Request::Smart(Smart::Click));
                     }
-                    Some(Added::Smart(smart)) => request = Some(Request::Smart(smart)),
-                    None => {}
-                }
-                self.layers.ui(ui, photo.layers, photo.selected, photo.size);
-                if layers::smart_status(ui, photo.smart) {
-                    request = Some(Request::CancelSmart);
-                }
-                // Not yet those of a layer that was just selected, as a value may still
-                // be typed for this one.
-                if photo.layers.find(photo.layer).is_some() {
-                    // Without the state of the sliders of another layer.
-                    ui.push_id(("layer", photo.layer), |ui| {
-                        let wants_click = layers::settings(
-                            ui,
-                            photo.layers,
-                            photo.layer,
-                            photo.size.map(|size| (size, crop)),
-                            photo.show_mask,
-                            photo.brush,
-                            problem,
-                        );
-                        if wants_click {
-                            request = Some(Request::Smart(Smart::Click));
-                        }
-                    });
-                }
+                });
             }
         });
         request
     }
 
-    /// The tabs share the whole width of the panel.
-    fn tabs(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) {
-        const GAP: f32 = 2.0;
-        let font = FontId::proportional(13.5);
-        let texts = Tab::ALL.map(|tab| {
-            let text = tab.name().to_owned();
-            ui.painter()
-                .layout_no_wrap(text, font.clone(), theme::text())
-        });
-        let count = Tab::ALL.len() as f32;
-        let used = texts.iter().map(|text| text.size().x).sum::<f32>() + (count - 1.0) * GAP;
-        let padding = ((ui.available_width() - used) / count).clamp(6.0, 24.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            for (tab, text) in Tab::ALL.into_iter().zip(texts) {
-                let size = vec2(text.size().x + padding, 26.0);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                let name = match tab {
-                    Tab::Favorites => "Favorites",
-                    _ => tab.name(),
-                };
-                let selected = self.tab == tab;
-                response.widget_info(|| {
-                    WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name)
-                });
-                let fill = if selected {
-                    ui.visuals().selection.bg_fill
-                } else if response.hovered() || response.has_focus() {
-                    theme::outline()
-                } else {
-                    Color32::TRANSPARENT
-                };
-                ui.painter().rect_filled(rect, 5.0, fill);
-                let corner = rect.center() - text.size() / 2.0;
-                ui.painter().galley(corner, text, theme::text());
-                let mut edited = |tool: &Tool| {
-                    tool.tab == tab && photo.with_tool(tool, |photo| tool.is_edited(photo))
-                };
-                if TOOLS.iter().any(&mut edited) {
-                    let dot = rect.right_top() + vec2(-4.0, 5.0);
-                    ui.painter().circle_filled(dot, 2.0, theme::accent());
-                }
-                if response.clicked() {
-                    self.tab = tab;
-                }
-                if tab == Tab::Favorites {
-                    response.on_hover_text("Favorites");
-                }
+    /// The tabs, one below the other at the edge of the window.
+    fn rail(&mut self, ui: &mut Ui, area: Rect, photo: &mut PanelPhoto) {
+        ui.painter().rect_filled(area, 0.0, theme::canvas());
+        let searching = !self.search.trim().is_empty();
+        let mut top = area.top() + 8.0;
+        for tab in Tab::ALL {
+            // It has no tools, and is apart from them if there is enough space.
+            if tab == Tab::Info {
+                top = top.max(area.bottom() - 8.0 - TAB_HEIGHT);
             }
-        });
+            let size = vec2(area.width() - 8.0, TAB_HEIGHT);
+            let rect = Rect::from_min_size(pos2(area.left() + 4.0, top), size);
+            top = rect.bottom() + 4.0;
+            let response = ui.interact(rect, ui.id().with(("tab", tab.name())), Sense::click());
+            // The search finds tools of all tabs.
+            let selected = self.tab == tab && !searching;
+            response.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, tab.name())
+            });
+            let fill = if selected {
+                ui.visuals().selection.bg_fill
+            } else if response.hovered() || response.has_focus() {
+                theme::outline()
+            } else {
+                Color32::TRANSPARENT
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, 6.0, fill);
+            let icon = rect.center_top() + vec2(0.0, 20.0);
+            let icon = Rect::from_center_size(icon, Vec2::splat(20.0));
+            tab.symbol().paint(painter, icon, theme::text());
+            painter.text(
+                rect.center_bottom() - vec2(0.0, 10.0),
+                Align2::CENTER_CENTER,
+                tab.name(),
+                FontId::proportional(10.5),
+                theme::text(),
+            );
+            let mut edited = |tool: &Tool| {
+                tool.tab == tab && photo.with_tool(tool, |photo| tool.is_edited(photo))
+            };
+            if TOOLS.iter().any(&mut edited) {
+                let dot = rect.right_top() + vec2(-7.0, 7.0);
+                painter.circle_filled(dot, 2.5, theme::accent());
+            }
+            if response.clicked() {
+                self.tab = tab;
+                self.search.clear();
+            }
+        }
     }
 
     fn tool(
@@ -1737,35 +1749,19 @@ pub fn matches(text: &str, search: &str) -> bool {
 }
 
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) {
+    outlined_card(ui, theme::outline(), add);
+}
+
+fn outlined_card<R>(ui: &mut Ui, outline: Color32, add: impl FnOnce(&mut Ui) -> R) {
     Frame::new()
         .fill(theme::panel())
-        .stroke(Stroke::new(1.0_f32, theme::outline()))
+        .stroke(Stroke::new(1.0_f32, outline))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(14, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(ui);
         });
-}
-
-/// An open card above the tabs, which can be collapsed. `note` is at the right.
-fn section(ui: &mut Ui, name: &str, note: &str, open: &mut bool, add: impl FnOnce(&mut Ui)) {
-    card(ui, |ui| {
-        let (rect, response) = header(ui, ui.available_width(), name, Some(*open));
-        let left = rect.left_center() + vec2(18.0, 0.0);
-        let font = FontId::proportional(14.0);
-        ui.painter()
-            .text(left, Align2::LEFT_CENTER, name, font, theme::text());
-        let (right, font) = (rect.right_center(), FontId::proportional(12.0));
-        ui.painter()
-            .text(right, Align2::RIGHT_CENTER, note, font, theme::text_dim());
-        if response.clicked() {
-            *open = !*open;
-        }
-        if *open {
-            add(ui);
-        }
-    });
 }
 
 /// A row that expands or collapses what is below it. `open` is `None` if it
@@ -1868,7 +1864,7 @@ fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {
     let dim = |text: &str| RichText::new(text).color(theme::text_dim());
     let lens = match &photo.picture {
         Picture::Photo(photo) => photo.lens(),
-        Picture::Thumbnail(_) => Err("Loading…"),
+        Picture::Loading => Err("Loading…"),
         Picture::Nothing => Err("No photo"),
     };
     let lens = match lens {

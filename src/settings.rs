@@ -713,6 +713,9 @@ mod tests {
         let read = Settings::from_json(&odd).workspace;
         assert_eq!(read.window, [900.0, 900.0]);
         assert_eq!(read.brush, brush::Brush::default());
+        // From before the tabs were next to the tools, which keep their width.
+        let old = json!({"workspace": {"window": {"tools": 330.0}}});
+        assert_eq!(Settings::from_json(&old).workspace.tools, 386.0);
     }
 
     #[test]

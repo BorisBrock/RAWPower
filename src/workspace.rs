@@ -5,7 +5,12 @@
 use eframe::egui::{Context, Id, containers::panel::PanelState};
 use serde_json::{Value, json};
 
-use crate::{brush, heal::Method, retouch};
+use crate::{
+    brush,
+    heal::Method,
+    retouch,
+    tools::{self, RAIL_WIDTH},
+};
 
 /// Names of the panels, which egui also knows them by.
 pub const LIBRARY: &str = "library";
@@ -35,7 +40,7 @@ impl Default for Workspace {
             window: [1440.0, 900.0],
             maximized: false,
             library: 310.0,
-            tools: 330.0,
+            tools: tools::WIDTH,
             brush: brush::Brush::default(),
             retouch: retouch::USUAL,
             sensitivity: retouch::USUAL_SENSITIVITY,
@@ -87,7 +92,7 @@ impl Workspace {
             ],
             maximized: maximized.unwrap_or(usual.maximized),
             library: size("/window/library", 0.0, usual.library),
-            tools: size("/window/tools", 0.0, usual.tools),
+            tools: size("/window/tools", 0.0, usual.tools - RAIL_WIDTH) + RAIL_WIDTH,
             brush: brush::Brush {
                 size: percent("/brush/size", usual.brush.size),
                 softness: percent("/brush/softness", usual.brush.softness),
@@ -114,7 +119,8 @@ impl Workspace {
                 "height": self.window[1],
                 "maximized": self.maximized,
                 "library": self.library,
-                "tools": self.tools,
+                // Without the tabs, as they were not next to the tools in older versions.
+                "tools": self.tools - RAIL_WIDTH,
             },
             "brush": {
                 "size": self.brush.size,

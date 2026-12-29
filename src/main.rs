@@ -86,7 +86,6 @@ use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_S
 use library::{EditsRequest, Library};
 use lines::LineFinder;
 use loader::Loader;
-use navigator::Picture;
 use network::{Engine, Model};
 use picker::{Area, Picker, Picking};
 use retouch::{Retouch, Screen};
@@ -96,12 +95,14 @@ use sidecar::{Done, Edits, Saver};
 use smart::{MaskFinder, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
-    DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED,
-    Values,
+    DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, PanelPhoto, Picture, Request, ToolsPanel,
+    UNEDITED, Values,
 };
 use viewer::{Controls, View};
 
 const TITLE: &str = "Raw Power";
+/// Width of the main view that the tools leave free if possible.
+const MIN_VIEW: f32 = 320.0;
 /// Opens the help in the browser.
 const SHOW_HELP: Key = Key::F1;
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -468,7 +469,7 @@ impl App {
         let can_open = self.dialog.is_none();
         let panel = Frame::new()
             .fill(theme::background())
-            .inner_margin(Margin::same(12));
+            .inner_margin(Margin::same(tools::MARGIN as i8));
         // Always leaves some room for the photo.
         let max_width = ctx.content_rect().width() * 0.4;
 
@@ -544,10 +545,18 @@ impl App {
         let (compare, hidden) = (self.compare, self.hidden.clone());
         let (selected, show_mask) = (self.selected, self.show_mask);
         let mut clipping = self.clipping;
-        SidePanel::right(workspace::TOOLS)
+        // The buttons of the toolbar need some space, too.
+        let room = ctx.available_rect().width() - MIN_VIEW;
+        let max_width = max_width.min(room);
+        // With its own width, so that the usual one is back once there is enough room.
+        let panel_id = match room < widths.tools {
+            true => "narrow tools",
+            false => workspace::TOOLS,
+        };
+        SidePanel::right(panel_id)
             .resizable(true)
             .default_width(widths.tools)
-            .width_range(270.0..=max_width.max(270.0))
+            .width_range(tools::MIN_WIDTH..=max_width.max(tools::MIN_WIDTH))
             .frame(panel)
             .show(ctx, |ui| match &mut self.crop_tool {
                 Some(tool) => {
@@ -583,7 +592,7 @@ impl App {
             self.picking = None;
             self.tools.reset_selection();
         }
-        // The navigator was drawn before these changes.
+        // The panel and the toolbar were drawn before these changes.
         if self.current_edits() != edits
             || self.compare != compare
             || self.hidden != hidden
@@ -728,11 +737,8 @@ impl App {
             .and_then(|path| self.loader.as_ref()?.get(path));
         let picture = match loaded {
             Some(Ok(photo)) => Picture::Photo(photo),
-            Some(Err(_)) => Picture::Nothing,
-            None => match self.library.selected_thumbnail() {
-                Some(thumbnail) => Picture::Thumbnail(thumbnail),
-                None => Picture::Nothing,
-            },
+            None if self.library.selected_thumbnail().is_some() => Picture::Loading,
+            Some(Err(_)) | None => Picture::Nothing,
         };
         let pick_problem = self.pick_problem(Picking::Color);
         let gray_problem = self.pick_problem(Picking::Gray);
@@ -764,7 +770,6 @@ impl App {
             clipping: &mut self.clipping,
             shown_clipping: clipping,
             picture,
-            view: &mut self.view,
             compare: &mut self.compare,
             hidden: &mut self.hidden,
             is_open: self.current.is_some(),
@@ -2272,6 +2277,15 @@ impl App {
                             let color = picker.color.map(color_editor::swatch);
                             color_editor::paint_picker(ui, at, color);
                         }
+                    }
+                }
+                if self.crop_tool.is_none() && !retouching {
+                    let is_open = self.tools.shows_navigator();
+                    let view = &mut self.view;
+                    if navigator::show(ui, area, view, photo, self.crop, &stack, is_open)
+                        && let Err(error) = self.tools.toggle_navigator()
+                    {
+                        self.warning = Some(error);
                     }
                 }
                 let message = if self.compare {

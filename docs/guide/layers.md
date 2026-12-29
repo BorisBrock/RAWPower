@@ -5,7 +5,8 @@ and leave the rest as it is.
 
 ## Add a layer
 
-1.  In the section "Layers" at the right, click "+ Add layer" and choose a mask.
+1.  Below the histogram, click "+ Add layer" and choose a mask. If the photo already has layers,
+    the button is only a "+".
 2.  Make the layer cover the right part:
     - "Subject auto-detection" and "Surroundings auto-detection"
       [find it on their own](#let-the-app-find-the-mask).
@@ -37,7 +38,7 @@ The app decides itself what the subject is. If it is wrong, correct the mask
 
 ### Select an object
 
-1.  Click "+ Add layer" and choose "Assisted object selection".
+1.  Add a layer and choose "Assisted object selection".
 2.  Click the object in the photo. If it is large or has many parts, drag a rectangle
     around it instead. This is more reliable.
 3.  Click more objects to add them. Hold ++ctrl++ to take one away.
@@ -68,8 +69,12 @@ networks.
 
 ## Choose what you edit
 
-Click a layer in the list to edit it, or "Background" to edit the whole photo again.
-The highlighted one is the one that the tools change.
+The line below the histogram always shows what the tools change: "Editing Whole photo", or the
+name of a layer. For a layer, it has a colored frame.
+
+Click this line to see the list of layers and the settings of the mask. Click a layer in the
+list to edit it, or "Background" to edit the whole photo again. Click the line again to hide
+the list, which leaves more space for the tools.
 
 Every layer builds on what is below it: if you make the background brighter, the
 part with the layer gets brighter as well.

@@ -892,6 +892,11 @@ pub fn moves_photo(input: &InputState) -> bool {
 /// How much the size of the brush changes with one step of the wheel or a key.
 pub const WHEEL_STEP: f64 = 4.0;
 
+/// Until the one of the photo is known.
+const USUAL_SIZE: Vec2 = vec2(3.0, 2.0);
+/// Of the small pictures of the masks.
+pub const PICTURE: Vec2 = vec2(30.0, 20.0);
+
 /// The list of layers, as far as it is not saved.
 #[derive(Default)]
 pub struct List {
@@ -920,11 +925,12 @@ impl List {
         size: Option<Vec2>,
     ) {
         if !layers.is_empty() {
-            self.rows(ui, layers, selected, size.unwrap_or(vec2(3.0, 2.0)));
+            self.rows(ui, layers, selected, size.unwrap_or(USUAL_SIZE));
         }
     }
 
-    fn rows(&mut self, ui: &mut Ui, layers: &mut Layers, selected: &mut LayerId, size: Vec2) {
+    /// Keeps the pictures of the painted masks up to date.
+    fn update_pictures(&mut self, layers: &Layers, size: Vec2) {
         if self.size != size {
             self.size = size;
             self.pictures.clear();
@@ -939,6 +945,24 @@ impl List {
                     .update(strokes);
             }
         }
+    }
+
+    /// The small picture of a mask; `None` is the background.
+    pub fn picture(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        layers: &Layers,
+        id: LayerId,
+        size: Option<Vec2>,
+    ) {
+        let size = size.unwrap_or(USUAL_SIZE);
+        self.update_pictures(layers, size);
+        paint_picture(ui, rect, layers.find(id), size, self.pictures.get(&id));
+    }
+
+    fn rows(&mut self, ui: &mut Ui, layers: &mut Layers, selected: &mut LayerId, size: Vec2) {
+        self.update_pictures(layers, size);
         let mut action = None;
         let area = ScrollArea::vertical()
             .id_salt("layers")
@@ -1013,14 +1037,17 @@ pub enum Added {
     Smart(Smart),
 }
 
-/// The button to add a layer. `smart_problem` is why there can be no smart masks.
+/// The button to add a layer, only with a plus if it `is_small`. `smart_problem` is why
+/// there can be no smart masks.
 pub fn add_button(
     ui: &mut Ui,
     layers: &mut Layers,
     size: Option<Vec2>,
     crop: Crop,
     smart_problem: Option<&str>,
+    is_small: bool,
 ) -> Option<Added> {
+    const NAME: &str = "+ Add layer";
     let problem = match size {
         None => "No photo",
         Some(_) => "There is no space for more layers",
@@ -1028,7 +1055,7 @@ pub fn add_button(
     let is_possible = size.is_some() && !layers.is_full();
     let mut added = None;
     let button = ui.add_enabled_ui(is_possible, |ui| {
-        ui.menu_button("+ Add layer", |ui| {
+        ui.menu_button(if is_small { "+" } else { NAME }, |ui| {
             for smart in Smart::LAYERS {
                 if smart == Smart::Object {
                     ui.separator();
@@ -1055,8 +1082,12 @@ pub fn add_button(
             }
         })
     });
+    let button = button.inner.response;
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, is_possible, NAME));
     if !is_possible {
-        button.inner.response.on_disabled_hover_text(problem);
+        button.on_disabled_hover_text(problem);
+    } else if is_small {
+        button.on_hover_text("Add layer");
     }
     added
 }
@@ -1271,18 +1302,9 @@ fn row(
     }
     let mut action = response.clicked().then_some(Action::Select(id));
 
-    let picture = Rect::from_min_size(rect.min + vec2(32.0, 4.0), vec2(30.0, 20.0));
+    let picture = Rect::from_min_size(rect.min + vec2(32.0, 4.0), PICTURE);
     let is_visible = layer.is_none_or(|layer| layer.visible);
-    match layer {
-        Some(layer) => paint_mask(ui, picture, &layer.mask, size, painted),
-        None => {
-            let color = Color32::WHITE;
-            ui.painter().rect_filled(picture, 2.0, color);
-        }
-    }
-    let border = Stroke::new(1.0_f32, theme::outline());
-    ui.painter()
-        .rect_stroke(picture, 2.0, border, StrokeKind::Outside);
+    paint_picture(ui, picture, layer, size, painted);
 
     let color = if is_visible {
         theme::text()
@@ -1337,8 +1359,20 @@ fn row(
     (response, action)
 }
 
+fn paint_picture(ui: &Ui, rect: Rect, layer: Option<&Layer>, size: Vec2, painted: Option<&Raster>) {
+    match layer {
+        Some(layer) => paint_mask(ui, rect, &layer.mask, size, painted),
+        None => {
+            ui.painter().rect_filled(rect, 2.0, Color32::WHITE);
+        }
+    }
+    let border = Stroke::new(1.0_f32, theme::outline());
+    ui.painter()
+        .rect_stroke(rect, 2.0, border, StrokeKind::Outside);
+}
+
 /// One line that ends with … if there is not enough room.
-fn egui_label(
+pub fn egui_label(
     ui: &Ui,
     text: &str,
     size: f32,

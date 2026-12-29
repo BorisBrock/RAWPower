@@ -41,7 +41,7 @@ use crate::{
     theme::{self, Accent, Look, Theme},
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING, Kind,
-        MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
+        MIXER, RAIL_WIDTH, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
     },
     workspace::{LIBRARY, TOOLS},
 };
@@ -640,7 +640,7 @@ fn sizes_and_brushes_are_kept() {
     let mut h = start();
     assert!(!file.exists(), "nothing changed yet");
     let (library, tools) = (width(&h, LIBRARY), width(&h, TOOLS));
-    assert_eq!((library, tools), (310.0, 330.0));
+    assert_eq!((library, tools), (310.0, WIDTH));
 
     let edge = pos2(library, 400.0);
     h.drag_at(edge);
@@ -1220,7 +1220,7 @@ fn splitters_resize_the_side_panels() {
         "{left} {}",
         button(&h)
     );
-    let splitter = SIZE.x - 330.0;
+    let splitter = SIZE.x - WIDTH;
     drag(
         &mut h,
         pos2(splitter, 500.0),
@@ -1838,10 +1838,10 @@ fn toolbar_buttons_never_overlap() {
             assert_eq!(button.height(), 32.0, "at a width of {width}");
         }
         // Nothing is missing, even if the window is a bit smaller than by default.
-        assert!(buttons.len() == 7 || width < 1360, "at a width of {width}");
+        assert!(buttons.len() == 7 || width < 1410, "at a width of {width}");
         if width >= 1700 {
             let middle = (buttons[0].left() + buttons[6].right()) / 2.0;
-            let toolbar = (310.0 + width as f32 - 330.0) / 2.0;
+            let toolbar = (310.0 + width as f32 - WIDTH) / 2.0;
             assert!((middle - toolbar).abs() < 1.5, "{middle} and {toolbar}");
         }
     }
@@ -2194,7 +2194,7 @@ fn gpu_app(photo: &Photo) -> Harness<'static, App> {
 /// The main view, below the toolbar.
 fn canvas(h: &Harness<'_, App>) -> Rect {
     let top = h.get_by_label("Compare").rect().bottom() + 9.0;
-    let right = track(h, "Exposure").right() + 14.0 + 12.0 + 1.0 - 330.0;
+    let right = track(h, "Exposure").right() + 14.0 + 12.0 + 1.0 + RAIL_WIDTH - WIDTH;
     Rect::from_min_max(pos2(312.0, top), pos2(right - 2.0, SIZE.y))
 }
 
@@ -2363,7 +2363,9 @@ fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
 #[ignore]
 fn sliders_affect_the_right_tones() {
     let base = ramp(|_| {});
-    let (dark, middle, bright) = (100, 300, 500);
+    // The same tones, however wide the photo is.
+    let at = |part: usize| base.len() * part / 6;
+    let (dark, middle, bright) = (at(1), at(3), at(5));
 
     let exposed = ramp(|a| a.values[0] = 1.0);
     assert!(exposed[dark] > base[dark] && exposed[middle] > base[middle]);
@@ -3961,21 +3963,17 @@ fn two_fingers_zoom_at_the_pointer() {
 #[ignore]
 fn navigator_moves_and_zooms_the_view() {
     let mut h = gpu_app(&test_photo(Orientation::Normal));
+    // The whole photo is visible, so there is nothing to move.
+    assert!(h.query_by_label("Visible part of the photo").is_none());
+    h.state_mut().view.set_zoom(4.0);
+    h.run();
     let area = h.get_by_label("Visible part of the photo").rect();
-    // The photo is 3:2, and as high as the navigator.
-    let image = Rect::from_center_size(area.center(), vec2(1.5, 1.0) * area.height());
+    let image = area.shrink(6.0);
     let at = |x, y| image.lerp_inside(vec2(x, y));
     let color = |h: &mut Harness<'_, App>, pos: Pos2| {
         let image = h.render().unwrap();
         image.get_pixel(pos.x as u32, pos.y as u32).0
     };
-    // The whole photo is visible, so there is nothing to move.
-    drag(&mut h, at(0.5, 0.5), at(0.2, 0.2), Modifiers::NONE);
-    assert!(h.state().view.is_fit());
-    assert!(color(&mut h, at(0.25, 0.25))[0] > 150);
-
-    h.state_mut().view.set_zoom(4.0);
-    h.run();
     // The main view and the navigator do not disturb each other.
     let [r, g, b, _] = color(&mut h, at(0.03, 0.03));
     assert!(r > 50 && r < 150 && g < 50 && b < 50, "shaded: {r} {g} {b}");
@@ -4001,12 +3999,9 @@ fn navigator_moves_and_zooms_the_view() {
     let max = h.state().view.visible().max;
     assert!((max - pos2(1.0, 1.0)).length() < 1e-3);
 
-    // Double-click for the whole photo, and for 100% at a place.
-    click(&mut h, at(0.9, 0.9));
-    click(&mut h, at(0.9, 0.9));
-    h.run_steps(30);
-    assert!(h.state().view.is_fit());
     // The wheel zooms towards the pointer.
+    h.state_mut().view.set_zoom(2.0);
+    h.run();
     h.hover_at(at(0.25, 0.25));
     h.step();
     for _ in 0..12 {
@@ -4017,64 +4012,69 @@ fn navigator_moves_and_zooms_the_view() {
         });
     }
     h.run();
-    let visible = h.state().view.visible();
-    assert!(!h.state().view.shows_all() && visible.contains(pos2(0.25, 0.25)));
-    assert!(pixel(&mut h, 0.5, 0.5)[0] > 150);
-
-    // The slider goes from the whole photo to 800%, and frees the arrow keys.
-    let zoom = track(&h, "Zoom");
-    click(&mut h, zoom.right_center() - vec2(2.0, 0.0));
-    h.run();
     assert_eq!(h.state().view.zoom(), 8.0);
-    assert!(h.ctx.memory(|m| m.focused()).is_none());
+
+    // Double-click for the whole photo, which needs no navigator.
+    click(&mut h, at(0.9, 0.9));
+    click(&mut h, at(0.9, 0.9));
+    h.run_steps(30);
+    assert!(h.state().view.is_fit());
+    assert!(h.query_by_label("Visible part of the photo").is_none());
 }
 
-/// Needs no GPU, unlike the picture.
 #[test]
-fn navigator_can_be_collapsed() {
+#[ignore]
+fn navigator_can_be_hidden() {
     let folder = Folder::new("navigator");
     let file = folder.0.join("tools.json");
-    let mut h = app(0.0);
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
     h.state_mut().tools = ToolsPanel::load(file.clone());
+    h.state_mut().view.set_zoom(4.0);
     h.run();
-    assert!(has_slider(&h, "Zoom"));
-    h.get_by_label("Navigator").click();
+    let is_shown = |h: &Harness<'_, App>| h.query_by_label("Visible part of the photo").is_some();
+    assert!(is_shown(&h));
+    let card = h.get_by_label("Visible part of the photo").rect();
+    h.hover_at(card.center());
     h.run();
-    assert!(!has_slider(&h, "Zoom"));
+    h.get_by_label("Hide the navigator").click();
+    h.run();
+    assert!(!is_shown(&h));
     h.state_mut().tools = ToolsPanel::load(file);
     h.run();
-    assert!(!has_slider(&h, "Zoom"));
+    assert!(!is_shown(&h));
+    h.get_by_label("Show the navigator").click();
+    h.run();
+    assert!(is_shown(&h));
 }
 
 #[test]
-fn collapsed_sections_share_a_row() {
+fn layers_expand_below_what_is_edited() {
     let mut h = app(0.0);
-    let height = |h: &Harness<'_, App>, name| h.get_by_label(name).rect().top();
-    let tabs = height(&h, "Favorites");
-    for name in ["Navigator", "Layers", "Histogram"] {
-        h.get_by_label(name).click();
-        h.run();
-    }
-    let row = height(&h, "Histogram");
-    assert_eq!(height(&h, "Navigator"), row);
-    assert_eq!(height(&h, "Layers"), row);
-    let collapsed = height(&h, "Favorites");
-    assert!(collapsed < row + 60.0 && collapsed < tabs);
-
-    // An open one moves below the others.
-    h.get_by_label("Navigator").click();
+    let top = |h: &Harness<'_, App>, name| h.get_by_label(name).rect().top();
+    let before = top(&h, "Tone");
+    // There is nothing to expand yet.
+    h.get_by_label("Layers").click();
     h.run();
-    assert!(has_slider(&h, "Zoom"));
-    assert_eq!(height(&h, "Histogram"), row);
-    assert_eq!(height(&h, "Layers"), row);
-    assert!(height(&h, "Navigator") > row);
+    assert_eq!(top(&h, "Tone"), before);
 
-    // Without a row if all are open.
-    for name in ["Histogram", "Layers"] {
-        h.get_by_label(name).click();
-        h.run();
-    }
-    assert_eq!(height(&h, "Favorites"), tabs);
+    add_layer(&mut h, EVERYWHERE);
+    assert!(h.query_by_label("Layer: Layer 1").is_some());
+    assert!(top(&h, "Tone") > before);
+    let at = h.get_by_label("Layers").rect().left_center() + vec2(30.0, 0.0);
+    click(&mut h, at);
+    h.run();
+    assert!(h.query_by_label("Layer: Layer 1").is_none());
+    assert_eq!(top(&h, "Tone"), before);
+}
+
+#[test]
+fn tabs_end_the_search() {
+    let mut h = app(0.0);
+    h.state_mut().tools.search = "yellow".to_owned();
+    h.run();
+    assert!(!has_slider(&h, "Exposure"));
+    open_tab(&mut h, "Light");
+    assert!(h.state().tools.search.is_empty() && has_slider(&h, "Exposure"));
 }
 
 /// The frame on the screen. The crop tool must be active.
@@ -4085,10 +4085,10 @@ fn frame(h: &Harness<'_, App>) -> Rect {
 
 fn canvas_while_cropping(h: &Harness<'_, App>) -> Rect {
     let top = h.get_by_role_and_label(Role::Button, "Compare").rect();
-    // Panels are 310 and 330 wide, and the toolbar has a margin of 8.
+    // Panels are 310 and `WIDTH` wide, and the toolbar has a margin of 8.
     Rect::from_min_max(
         pos2(310.0, top.bottom() + 8.0),
-        pos2(SIZE.x - 330.0, SIZE.y),
+        pos2(SIZE.x - WIDTH, SIZE.y),
     )
 }
 
@@ -5619,6 +5619,7 @@ const EVERYWHERE: Shape = Shape::Linear {
 
 fn add_layer(h: &mut Harness<'_, App>, shape: Shape) -> LayerId {
     let id = h.state_mut().layers.add(shape).unwrap();
+    h.state_mut().tools.layers_open = true;
     // Not `run`, which waits forever for a loading spinner.
     h.run_steps(5);
     id
@@ -6212,23 +6213,16 @@ fn layers_screenshot() {
     drag(&mut h, at, at + vec2(30.0, 10.0), Modifiers::NONE);
     h.run();
     h.render().unwrap().save("target/layers.png").unwrap();
-    for name in ["Histogram", "Navigator", "Layers"] {
-        // Not in the middle, where the buttons of the layers are.
-        let at = h.get_by_label(name).rect().left_center() + vec2(30.0, 0.0);
-        click(&mut h, at);
-        h.run();
-    }
-    let file = "target/sections-collapsed.png";
+    h.state_mut().tools.layers_open = false;
+    h.state_mut().view.set_zoom(3.0);
+    h.run();
+    let file = "target/layers-collapsed.png";
     h.render().unwrap().save(file).unwrap();
-    let edge = pos2(SIZE.x - 330.0, 600.0);
+    let edge = pos2(SIZE.x - WIDTH, 600.0);
     drag(&mut h, edge, edge + vec2(100.0, 0.0), Modifiers::NONE);
-    h.state_mut().selected = BACKGROUND;
+    h.state_mut().tools.layers_open = true;
     h.run();
-    let file = "target/sections-collapsed-narrow.png";
-    h.render().unwrap().save(file).unwrap();
-    h.get_by_label("Navigator").click();
-    h.run();
-    let file = "target/sections-one-open.png";
+    let file = "target/layers-narrow.png";
     h.render().unwrap().save(file).unwrap();
 }
 
@@ -6811,7 +6805,7 @@ fn brush_screenshot() {
     }
     h.render().unwrap().save("target/brush.png").unwrap();
     // The panel is as narrow as possible.
-    let at = pos2(SIZE.x - 330.0, 500.0);
+    let at = pos2(SIZE.x - WIDTH, 500.0);
     drag(&mut h, at, at + vec2(300.0, 0.0), Modifiers::NONE);
     h.run();
     h.render().unwrap().save("target/brush-narrow.png").unwrap();
@@ -7012,7 +7006,7 @@ fn on_screen(h: &Harness<'_, App>, [x, y]: [f32; 2]) -> Pos2 {
         .rect()
         .bottom()
         + 9.0;
-    let area = Rect::from_min_max(pos2(311.0, left), pos2(SIZE.x - 331.0, SIZE.y));
+    let area = Rect::from_min_max(pos2(311.0, left), pos2(SIZE.x - WIDTH - 1.0, SIZE.y));
     Rect::from_center_size(area.center(), size).lerp_inside(vec2(place[0] as f32, place[1] as f32))
 }
 
@@ -7556,15 +7550,6 @@ fn showcase() {
         click(h, at);
         h.run_steps(20);
     };
-    let toggle = |h: &mut Harness<'_, App>, names: &[&str]| {
-        for name in names {
-            // Not in the middle, where the buttons of the layers are.
-            let at = h.get_by_label(name).rect().left_center() / 2.0 + vec2(30.0, 0.0);
-            click(h, at);
-            h.run_steps(20);
-        }
-    };
-
     open(&mut h, "grand-canyon.jpg");
     h.state_mut().values[..8].copy_from_slice(&[0.2, 0.0, 15.0, -30.0, 35.0, 0.0, 0.0, 20.0]);
     save(&render(&mut h), "screenshot");
@@ -7578,7 +7563,6 @@ fn showcase() {
     save(&render(&mut h), "interface");
     theme::apply(&ctx, Look::default());
 
-    toggle(&mut h, &["Navigator", "Layers"]);
     h.set_size(small);
     open(&mut h, "grand-canyon.jpg");
     h.state_mut().tools.search = "tone curve".to_owned();
@@ -7587,7 +7571,6 @@ fn showcase() {
     look_at(&mut h, 0.15, [0.65, 0.5]);
     save(&render(&mut h), "editing");
 
-    toggle(&mut h, &["Histogram"]);
     open(&mut h, "beech-forest.jpg");
     for (wheel, values) in [[215.0, 40.0, -10.0], [40.0, 15.0, 0.0], [50.0, 45.0, 5.0]]
         .into_iter()
@@ -7626,7 +7609,6 @@ fn showcase() {
     h.state_mut().tools.search.clear();
     h.run_steps(5);
 
-    toggle(&mut h, &["Layers"]);
     open(&mut h, "squirrel.jpg");
     press(&mut h, "+ Add layer");
     press(&mut h, "Subject auto-detection");

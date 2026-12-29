@@ -77,12 +77,12 @@ impl View {
         self.zoom = Some(zoom.clamp(*range.start(), *range.end()));
     }
 
-    pub fn zoom_range(&self) -> RangeInclusive<f32> {
+    fn zoom_range(&self) -> RangeInclusive<f32> {
         self.fit_zoom.min(1.0)..=MAX_ZOOM
     }
 
     /// Fits the photo to the window if it was zoomed out that far.
-    pub fn snap_to_fit(&mut self) {
+    fn snap_to_fit(&mut self) {
         // Small photos may be shown at 100%, although there is more room.
         if self.fit_zoom <= 1.0 && self.zoom() <= self.fit_zoom * 1.001 {
             self.fit();
