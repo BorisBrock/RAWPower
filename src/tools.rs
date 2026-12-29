@@ -821,6 +821,13 @@ const TOOLS: [Tool; 19] = [
         "gradation contrast s-curve points channels matte faded",
         Content::Curve,
     ),
+    Tool::new(
+        "Vignette",
+        Tab::Light,
+        false,
+        "dark corners edges effect",
+        Content::Settings(&[VIGNETTE]),
+    ),
     // First what is wrong with all colors, then with some of them, and then the look.
     Tool::new(
         WHITE_BALANCE,
@@ -899,13 +906,6 @@ const TOOLS: [Tool; 19] = [
         "dust spots pimple freckle blemish skin scratch hair remove delete erase object stamp \
          heal healing clone copy sensor dirt",
         Content::Retouch,
-    ),
-    Tool::new(
-        "Vignette",
-        Tab::Detail,
-        false,
-        "dark corners edges effect",
-        Content::Settings(&[VIGNETTE]),
     ),
     Tool::new(
         "Crop & straighten",

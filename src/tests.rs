@@ -236,7 +236,7 @@ fn each_slider_changes_only_its_own_value() {
         h.run();
         let tab = match i {
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
-            11 | 15 | SHARPENING..=DEHAZE => "Detail",
+            15 | SHARPENING..=DEHAZE => "Detail",
             _ => "Light",
         };
         h.get_by_label(tab).click();
@@ -5594,12 +5594,11 @@ fn tools_change_only_the_selected_layer() {
     assert!(h.state().shown_stack() == h.state().stack());
 
     // The vignette belongs to the photo.
-    open_tab(&mut h, "Detail");
+    open_tab(&mut h, "Light");
     let header = h.get_by_label("Vignette").rect().center();
     slow_click(&mut h, header);
     h.run();
-    // The one above is for removing spots.
-    assert_eq!(h.get_all_by_label("For the whole photo").count(), 2);
+    assert_eq!(h.get_all_by_label("For the whole photo").count(), 1);
     let corners = track(&h, "Corners");
     slow_click(&mut h, corners.lerp_inside(vec2(0.25, 0.5)));
     h.run();

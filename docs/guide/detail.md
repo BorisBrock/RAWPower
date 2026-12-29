@@ -1,4 +1,4 @@
-# Clarity, noise and vignette
+# Clarity, haze and noise
 
 You find all of them in the tab "Detail".
 
@@ -72,12 +72,3 @@ adds haze.
 - High values can make a blue sky look unnatural, or uneven next to trees.
 - Dust on the sensor becomes more visible in the sky.
 - It always considers the whole photo, so cropping does not change the effect.
-
-## Add a vignette
-
-Expand "Vignette" and drag "Corners" to the left to darken the corners, which
-draws attention to the middle. To the right, they become brighter. The effect
-follows your crop.
-
-To remove dark corners caused by the lens, use the
-[lens correction](lens.md) instead.

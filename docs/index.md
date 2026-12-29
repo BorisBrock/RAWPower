@@ -53,7 +53,7 @@ Your originals are never changed.
 
     One button cleans up photos taken at high ISO, on your own computer.
 
-    [Clarity, noise and vignette](guide/detail.md)
+    [Clarity, haze and noise](guide/detail.md)
 
 -   :lucide-bandage:{ .lg .middle } __Remove spots__
 
