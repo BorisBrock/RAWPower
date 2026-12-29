@@ -24,6 +24,7 @@ nav = [
     { "Zoom and compare" = "guide/view.md" },
     { "Light and color" = "guide/light-and-color.md" },
     { "Clarity, noise and vignette" = "guide/detail.md" },
+    { "Remove spots" = "guide/retouch.md" },
     { "Layers" = "guide/layers.md" },
     { "Crop and straighten" = "guide/crop.md" },
     { "Lens correction" = "guide/lens.md" },

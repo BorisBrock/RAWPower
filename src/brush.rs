@@ -31,6 +31,37 @@ pub struct Stroke {
     pub erase: bool,
 }
 
+/// The first point, and the way from each one to the next. Much shorter than JSON.
+pub fn points_to_text(points: &[[i32; 2]]) -> String {
+    let mut last = [0; 2];
+    let mut text = String::new();
+    for point in points {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text += &format!("{} {}", point[0] - last[0], point[1] - last[1]);
+        last = *point;
+    }
+    text
+}
+
+/// The other way round. Numbers stay within `limit`; `None` if it is not such a text.
+pub fn points_from_text(text: &str, limit: i32) -> Option<Vec<[i32; 2]>> {
+    let numbers: Option<Vec<i32>> = text
+        .split_ascii_whitespace()
+        .map(|number| number.parse().ok())
+        .collect();
+    let mut last = [0_i32; 2];
+    let (pairs, rest) = numbers.as_deref()?.as_chunks::<2>();
+    let points = pairs.iter().map(|change| {
+        for (last, change) in last.iter_mut().zip(change) {
+            *last = last.saturating_add(*change).clamp(-limit, limit);
+        }
+        last
+    });
+    rest.is_empty().then(|| points.collect())
+}
+
 fn to_units(place: [f64; 2]) -> [i32; 2] {
     place.map(|v| (v.clamp(-FARTHEST, FARTHEST) * UNITS).round() as i32)
 }
@@ -55,41 +86,18 @@ impl Stroke {
         strength: f64,
         erase: bool,
     ) -> Option<Self> {
-        let limit = (FARTHEST * UNITS) as i32;
-        let numbers: Option<Vec<i32>> = points
-            .split_ascii_whitespace()
-            .map(|number| number.parse().ok())
-            .collect();
-        let mut last = [0_i32; 2];
-        let (pairs, rest) = numbers.as_deref()?.as_chunks::<2>();
-        let points = pairs.iter().map(|change| {
-            for (last, change) in last.iter_mut().zip(change) {
-                *last = last.saturating_add(*change).clamp(-limit, limit);
-            }
-            last
-        });
         let stroke = Self {
-            points: points.collect(),
+            points: points_from_text(points, (FARTHEST * UNITS) as i32)?,
             radius,
             softness,
             strength,
             erase,
         };
-        rest.is_empty().then(|| stroke.limited())?
+        stroke.limited()
     }
 
-    /// The first point, and the way from each one to the next. Much shorter than JSON.
     pub fn points_text(&self) -> String {
-        let mut last = [0; 2];
-        let mut text = String::new();
-        for point in &self.points {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text += &format!("{} {}", point[0] - last[0], point[1] - last[1]);
-            last = *point;
-        }
-        text
+        points_to_text(&self.points)
     }
 
     /// Whether this is `old` with more points at the end.

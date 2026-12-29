@@ -27,6 +27,7 @@ use crate::{
     export::{Existing, Metadata, Options, Sharpening},
     export_dialog::ExportDialog,
     gpu::{GpuPhoto, Renderer},
+    heal::{Method, Spot, Spots, to_units},
     layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
     profile::DEFAULT_CURVE,
@@ -34,8 +35,8 @@ use crate::{
     settings::SettingsDialog,
     theme::{self, Accent, Look, Theme},
     tools::{
-        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, FILTER, Kind, MIXER, SETTINGS,
-        SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, Kind, MIXER,
+        SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
     },
 };
 
@@ -1312,6 +1313,8 @@ fn edits_are_saved_next_to_the_photo_and_restored() {
     assert_eq!(h.state().values[7], -20.0);
 
     // Without edits there is no file.
+    h.set_size(vec2(1440.0, SIZE.y));
+    h.run_steps(3);
     h.get_by_label("Reset all").click();
     wait_until(&mut h, |_| !folder.0.join("b.ARW.rawpower.json").exists());
     assert!(file.exists() && h.state().warning.is_none());
@@ -1542,8 +1545,9 @@ fn toolbar_buttons_never_overlap() {
         let export = h.get_by_label("Export…").rect();
         let names = [
             "Crop",
+            "Retouch",
             "Compare",
-            "Auto adjust",
+            "Auto",
             "Copy",
             "Paste",
             "Reset all",
@@ -1559,9 +1563,9 @@ fn toolbar_buttons_never_overlap() {
             assert!(left < right, "{left} and {right} at a width of {width}");
         }
         // With the default size of the window, nothing is missing.
-        assert!(buttons.len() == 6 || width < 1440, "at a width of {width}");
+        assert!(buttons.len() == 7 || width < 1440, "at a width of {width}");
         if width >= 1700 {
-            let middle = (buttons[0].left() + buttons[5].right()) / 2.0;
+            let middle = (buttons[0].left() + buttons[6].right()) / 2.0;
             let toolbar = (310.0 + width as f32 - 330.0) / 2.0;
             assert!((middle - toolbar).abs() < 1.5, "{middle} and {toolbar}");
         }
@@ -3030,7 +3034,8 @@ fn compare_shows_the_original() {
     h.get_by_label("Compare").click();
     h.run();
     assert!(pixel(&mut h, 0.6, 0.6)[0] > shown_grey() + 20);
-    h.get_by_label("Reset all").click();
+    // There is no space for the button in this window.
+    h.state_mut().reset_edits();
     h.run();
     assert_eq!(h.state().values, UNEDITED);
 }
@@ -3423,7 +3428,8 @@ fn cropping_with_the_mouse() {
     assert_eq!(h.state().crop, Some(crop));
 
     // Reset all also removes the crop.
-    h.get_by_label("Reset all").click();
+    // There is no space for the button in this window.
+    h.state_mut().reset_edits();
     h.run();
     assert_eq!(h.state().crop, None);
     assert!(pixel(&mut h, 0.4, 0.4)[0] > 150);
@@ -4597,7 +4603,7 @@ fn layer_values(h: &Harness<'_, App>, id: LayerId) -> Values {
 #[test]
 fn tools_change_only_the_selected_layer() {
     let mut h = app(1.0);
-    h.set_size(vec2(SIZE.x, 1300.0));
+    h.set_size(vec2(SIZE.x, 1450.0));
     let id = add_layer(&mut h, EVERYWHERE);
     let row = |h: &Harness<'_, App>, name: &str| h.get_by_label(name).rect().center();
     let at = row(&h, "Layer: Layer 1");
@@ -4628,7 +4634,8 @@ fn tools_change_only_the_selected_layer() {
     let header = h.get_by_label("Vignette").rect().center();
     slow_click(&mut h, header);
     h.run();
-    h.get_by_label("For the whole photo");
+    // The one above is for removing spots.
+    assert_eq!(h.get_all_by_label("For the whole photo").count(), 2);
     let corners = track(&h, "Corners");
     slow_click(&mut h, corners.lerp_inside(vec2(0.25, 0.5)));
     h.run();
@@ -5473,7 +5480,7 @@ fn auto_adjust_corrects_the_exposure_in_one_step() {
         h.run_steps(3);
         assert_eq!(h.state().values, before);
 
-        h.get_by_label("Auto adjust").click();
+        h.get_by_label("Auto").click();
         auto_adjust(&mut h);
         assert_eq!(h.state().values, adjusted);
     }
@@ -5579,4 +5586,516 @@ fn auto_adjust_of_a_real_photo() {
         }
     }
     h.render().unwrap().save("target/auto-adjust.png").unwrap();
+}
+
+/// Brighter towards the right and warmer towards the bottom, with some grain, and with dark
+/// discs at these places, in pixels.
+fn sky_with_dust(dust: &[[f32; 2]], radius: f32) -> Photo {
+    let (width, height) = (1200, 800);
+    let pixels = (0..width * height)
+        .map(|i| {
+            let (x, y) = ((i % width) as f32, (i / width) as f32);
+            let grain = ((x * 12.9898 + y * 78.233).sin() * 43758.547).fract();
+            let light = 0.15 + 0.1 * x / 1200.0 + 0.004 * grain;
+            let distance = (dust.iter())
+                .map(|[left, top]| (x - left).hypot(y - top))
+                .fold(f32::INFINITY, f32::min);
+            let shade = 1.0 - 0.3 * ((radius - distance) / 2.0 + 0.5).clamp(0.0, 1.0);
+            [0.8 + 0.4 * y / 800.0, 1.0, 1.4].map(|color| light * color * shade)
+        })
+        .collect();
+    Photo {
+        width,
+        height,
+        pixels,
+        ..test_photo(Orientation::Normal)
+    }
+}
+
+/// Where a pixel of the sensor is on the screen, without a crop.
+fn on_screen(h: &Harness<'_, App>, [x, y]: [f32; 2]) -> Pos2 {
+    let app = h.state();
+    let photo = app.loader.as_ref().unwrap();
+    let photo = photo.get(app.current.as_ref().unwrap()).unwrap().unwrap();
+    let corrected = app.values[DISTORTION_OFF] == 0.0;
+    let place = photo.on_photo([x, y].map(|v| f64::from(v) / 1200.0), corrected);
+    let view = app.view;
+    let size = photo.size() * view.zoom();
+    let left = h
+        .get_by_role_and_label(Role::Button, "Compare")
+        .rect()
+        .bottom()
+        + 9.0;
+    let area = Rect::from_min_max(pos2(311.0, left), pos2(SIZE.x - 331.0, SIZE.y));
+    Rect::from_center_size(area.center(), size).lerp_inside(vec2(place[0] as f32, place[1] as f32))
+}
+
+fn color_at(h: &mut Harness<'_, App>, at: Pos2) -> [u8; 3] {
+    // Circles are only visible while the pointer is on the photo.
+    h.hover_at(pos2(5.0, 5.0));
+    h.run_steps(3);
+    let image = h.render().unwrap();
+    let at = image.get_pixel(at.x.round() as u32, at.y.round() as u32).0;
+    [at[0], at[1], at[2]]
+}
+
+fn far(a: [u8; 3], b: [u8; 3]) -> u8 {
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap()
+}
+
+/// Until the pixels are those of the list.
+fn wait_for_spots(h: &mut Harness<'_, App>) {
+    h.run_steps(2);
+    wait_until(h, |app| app.retoucher.as_ref().unwrap().is_idle());
+    h.run_steps(3);
+}
+
+fn open_retouch(h: &mut Harness<'_, App>) {
+    h.key_press(Key::H);
+    h.run_steps(2);
+    assert!(h.state().retouch_tool.is_open);
+    wait_for_spots(h);
+}
+
+#[test]
+#[ignore]
+fn a_click_removes_a_spot_and_undo_brings_it_back() {
+    let dust = [[400.0, 300.0], [800.0, 500.0]];
+    let mut h = gpu_app(&sky_with_dust(&dust, 7.0));
+    let clean = on_screen(&h, [470.0, 300.0]);
+    let at = on_screen(&h, dust[0]);
+    let before = color_at(&mut h, at);
+    let around = color_at(&mut h, clean);
+    assert!(far(before, around) > 20, "{before:?} {around:?}");
+
+    open_retouch(&mut h);
+    click(&mut h, at);
+    wait_for_spots(&mut h);
+    assert_eq!(h.state().retouch.len(), 1);
+    let healed = color_at(&mut h, at);
+    assert!(far(healed, around) <= 6, "{healed:?} {around:?}");
+    // The other one is still there.
+    let other = on_screen(&h, dust[1]);
+    let still = color_at(&mut h, other);
+    let next = color_at(&mut h, other + vec2(0.0, 25.0));
+    assert!(far(still, next) > 20);
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    wait_for_spots(&mut h);
+    assert!(h.state().retouch.is_empty());
+    assert_eq!(color_at(&mut h, at), before);
+
+    // Comparing shows the original for a while.
+    click(&mut h, at);
+    wait_for_spots(&mut h);
+    h.key_press(Key::B);
+    h.run_steps(2);
+    wait_for_spots(&mut h);
+    assert_eq!(color_at(&mut h, at), before);
+    h.key_press(Key::B);
+    h.run_steps(2);
+    wait_for_spots(&mut h);
+    assert_eq!(color_at(&mut h, at), healed);
+
+    // Returning to a photo before another one was loaded.
+    h.state_mut().retouch_tool.leave_photo();
+    wait_for_spots(&mut h);
+    assert!(!h.state().retouch_tool.needs_small());
+
+    // It stays when the tool is closed.
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    wait_for_spots(&mut h);
+    assert!(!h.state().retouch_tool.is_open);
+    assert_eq!(color_at(&mut h, at), healed);
+}
+
+#[test]
+#[ignore]
+fn spots_are_moved_painted_and_deleted_with_the_mouse() {
+    let mut h = gpu_app(&sky_with_dust(&[[400.0, 300.0]], 7.0));
+    open_retouch(&mut h);
+    let (a, b) = (on_screen(&h, [300.0, 300.0]), on_screen(&h, [500.0, 300.0]));
+    drag(&mut h, a, b, Modifiers::NONE);
+    wait_for_spots(&mut h);
+    let spots = h.state().retouch.clone();
+    assert_eq!(spots.len(), 1);
+    assert!(spots.get()[0].points.len() > 1);
+    let at = on_screen(&h, [400.0, 300.0]);
+    let clean = on_screen(&h, [400.0, 220.0]);
+    let (healed, around) = (color_at(&mut h, at), color_at(&mut h, clean));
+    assert!(far(healed, around) <= 6, "{healed:?} {around:?}");
+
+    // Moving it keeps the place of the source.
+    drag(&mut h, at, at + vec2(0.0, 60.0), Modifiers::NONE);
+    let moved = h.state().retouch.get()[0].clone();
+    let source = |spot: &Spot| spot.points[0][1] + spot.source[1];
+    assert!(moved.points[0][1] > spots.get()[0].points[0][1] + 3000);
+    assert_eq!(source(&moved), source(&spots.get()[0]));
+    // One step for all of the drag.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert!(h.state().retouch == spots);
+
+    // Shift draws a line from the end of the last one, and Ctrl works on top of others.
+    let c = on_screen(&h, [500.0, 600.0]);
+    h.hover_at(c);
+    h.input_mut().modifiers = Modifiers::SHIFT;
+    button(&mut h, c, true, Modifiers::SHIFT);
+    button(&mut h, c, false, Modifiers::SHIFT);
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.run_steps(3);
+    assert_eq!(h.state().retouch.len(), 2);
+    assert_eq!(h.state().retouch.get()[1].points.len(), 2);
+    h.input_mut().modifiers = Modifiers::COMMAND;
+    button(&mut h, c, true, Modifiers::COMMAND);
+    button(&mut h, c, false, Modifiers::COMMAND);
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.run_steps(3);
+    assert_eq!(h.state().retouch.len(), 3);
+
+    // N takes another source, Delete removes the selected one, and a right click any.
+    let before = h.state().retouch.get()[2].source;
+    h.key_press(Key::N);
+    h.run_steps(3);
+    assert_ne!(h.state().retouch.get()[2].source, before);
+    h.key_press(Key::Delete);
+    h.run_steps(3);
+    assert_eq!(h.state().retouch.len(), 2);
+    for pressed in [true, false] {
+        h.hover_at(c);
+        h.event(Event::PointerButton {
+            pos: c,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().retouch.len(), 1);
+    h.get_by_label("Reset").click();
+    h.run_steps(3);
+    assert!(h.state().retouch.is_empty());
+}
+
+/// Rotated by the camera, with a lens that needs a correction, and cropped.
+#[test]
+#[ignore]
+fn clicks_hit_the_right_place_on_the_sensor() {
+    let lens = Lens {
+        distortion: Some(knots(|distance| 1.0 + 0.15 * distance * distance).map(|v| v as f32)),
+        ..test_lens()
+    };
+    for orientation in [
+        Orientation::Normal,
+        Orientation::Rotate90,
+        Orientation::Rotate270,
+        Orientation::Rotate180,
+    ] {
+        for off in [0.0, 1.0] {
+            let place = [900.0, 250.0];
+            let mut h = gpu_app(&Photo {
+                orientation,
+                lens: Ok(lens.clone()),
+                ..sky_with_dust(&[place], 7.0)
+            });
+            h.state_mut().values[DISTORTION_OFF] = off;
+            h.run();
+            let at = on_screen(&h, place);
+            // The shader has to agree.
+            let dark = color_at(&mut h, at);
+            let around = color_at(&mut h, at + vec2(0.0, 25.0));
+            assert!(far(dark, around) > 20, "{orientation:?} {off}");
+            open_retouch(&mut h);
+            click(&mut h, at);
+            wait_for_spots(&mut h);
+            let point = h.state().retouch.get()[0].points[0];
+            let wanted = to_units(place.map(|v| f64::from(v) / 1200.0));
+            for (point, wanted) in point.into_iter().zip(wanted) {
+                assert!(point.abs_diff(wanted) < 250, "{orientation:?} {off}");
+            }
+            let healed = color_at(&mut h, at);
+            assert!(far(healed, around) <= 8, "{healed:?} {around:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn dust_is_found_and_follows_the_sensitivity() {
+    let dust = [[200.0, 200.0], [500.0, 600.0], [900.0, 300.0]];
+    let mut h = gpu_app(&sky_with_dust(&dust, 9.0));
+    open_retouch(&mut h);
+    h.get_by_label("Find dust").click();
+    h.run_steps(2);
+    wait_until(&mut h, |app| app.retouch_tool.search().is_none());
+    wait_for_spots(&mut h);
+    assert_eq!(h.state().retouch.len(), 3);
+    h.get_by_label("3 spots found and removed");
+    for place in dust {
+        let at = on_screen(&h, place);
+        let (healed, around) = (color_at(&mut h, at), color_at(&mut h, at + vec2(0.0, 25.0)));
+        assert!(far(healed, around) <= 6, "{healed:?} {around:?}");
+    }
+    // All of them are a single step.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert!(h.state().retouch.is_empty());
+}
+
+#[test]
+#[ignore]
+fn spots_can_be_shown_with_more_contrast() {
+    let faint = |photo: Photo| Photo {
+        pixels: {
+            let clean = sky_with_dust(&[], 1.0).pixels;
+            let pairs = photo.pixels.iter().zip(clean);
+            pairs
+                .map(|(a, b)| [0, 1, 2].map(|i| 0.15 * a[i] + 0.85 * b[i]))
+                .collect()
+        },
+        ..photo
+    };
+    let place = [600.0, 300.0];
+    let mut h = gpu_app(&faint(sky_with_dust(&[place], 9.0)));
+    let at = on_screen(&h, place);
+    let next = at + vec2(0.0, 30.0);
+    let normal = far(color_at(&mut h, at), color_at(&mut h, next));
+    open_retouch(&mut h);
+    h.key_press(Key::V);
+    h.run_steps(3);
+    let shown = far(color_at(&mut h, at), color_at(&mut h, next));
+    assert!(shown > 25 && shown > 3 * normal, "{shown} {normal}");
+    click(&mut h, at);
+    wait_for_spots(&mut h);
+    let healed = far(color_at(&mut h, at), color_at(&mut h, next));
+    assert!(healed < 12, "{healed}");
+}
+
+#[test]
+#[ignore]
+fn the_version_without_noise_is_retouched_as_well() {
+    let place = [400.0, 300.0];
+    let mut h = gpu_app(&sky_with_dust(&[place], 7.0));
+    open_retouch(&mut h);
+    let at = on_screen(&h, place);
+    click(&mut h, at);
+    wait_for_spots(&mut h);
+    let app = h.state_mut();
+    let renderer = app.renderer.clone().unwrap();
+    let photo = sky_with_dust(&[place], 7.0);
+    let denoised = renderer.upload_denoised(&Image {
+        width: photo.width,
+        pixels: photo.pixels,
+    });
+    let path = app.current.clone().unwrap();
+    let photo = app.loader.as_mut().unwrap().get_full(&path).unwrap();
+    renderer.add_denoised(photo, denoised);
+    app.values[DENOISE] = 100.0;
+    h.run_steps(3);
+    wait_for_spots(&mut h);
+    let around = color_at(&mut h, at + vec2(0.0, 40.0));
+    let healed = color_at(&mut h, at);
+    assert!(far(healed, around) <= 6, "{healed:?} {around:?}");
+}
+
+/// A photo as a file, so that it can be loaded again.
+fn write_sky(file: &std::path::Path, dust: &[[f32; 2]], radius: f32) {
+    let photo = sky_with_dust(dust, radius);
+    let image = image::RgbImage::from_fn(1200, 800, |x, y| {
+        let color = photo.pixels[(y * 1200 + x) as usize];
+        image::Rgb(color.map(|v| (v.powf(1.0 / 2.2) * 255.0).round() as u8))
+    });
+    write_jpeg(file, &image, Vec::new());
+}
+
+#[test]
+#[ignore]
+fn dust_is_copied_only_where_it_is_visible() {
+    let folder = Folder::new("copied-dust");
+    let dust = [[300.0, 200.0], [800.0, 500.0]];
+    write_sky(&folder.0.join("a.jpg"), &dust, 9.0);
+    write_sky(&folder.0.join("b.jpg"), &dust[1..], 9.0);
+    write_sky(&folder.0.join("c.jpg"), &[], 9.0);
+    write_sky(&folder.0.join("d.jpg"), &dust, 9.0);
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    wait_until(&mut h, |app| {
+        let path = app.current.as_ref().unwrap();
+        app.loader.as_ref().unwrap().is_complete(path)
+    });
+    open_retouch(&mut h);
+    h.get_by_label("Find dust").click();
+    h.run_steps(2);
+    wait_until(&mut h, |app| app.retouch.len() == 2);
+    h.run_steps(3);
+    h.get_by_label("Copy dust to other photos…").click();
+    h.run_steps(3);
+    h.get_by_label("Remove dust").click();
+    h.run_steps(2);
+    wait_until(&mut h, |app| {
+        app.dust_copier
+            .as_ref()
+            .is_some_and(|copier| copier.done == 3)
+    });
+    h.run_steps(3);
+    h.get_by_label("Dust removed from 2 photos");
+    let count = |h: &Harness<'_, App>, name: &str| {
+        let edits = h.state().edits.get(&folder.0.join(name));
+        edits.map_or(0, |edits| edits.retouch.len())
+    };
+    assert_eq!(
+        ["b.jpg", "c.jpg", "d.jpg"].map(|name| count(&h, name)),
+        [1, 0, 2]
+    );
+    wait_until(&mut h, |_| folder.0.join("d.jpg.rawpower.json").exists());
+    assert!(!folder.0.join("c.jpg.rawpower.json").exists());
+
+    // The tool stays open for the next photo.
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(current(&h), "b.jpg");
+    assert!(h.state().retouch_tool.is_open);
+    assert_eq!(h.state().retouch.len(), 1);
+
+    // All photos are a single step.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert!(h.state().retouch.is_empty());
+    assert_eq!(["b.jpg", "d.jpg"].map(|name| count(&h, name)), [0, 0]);
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(h.state().retouch.len(), 2);
+}
+
+#[test]
+#[ignore]
+fn exported_files_have_no_spots() {
+    let folder = Folder::new("exported-spots");
+    let place = [400.0, 300.0];
+    write_sky(&folder.0.join("a.jpg"), &[place], 7.0);
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    let exact = Options {
+        format: Format::Png,
+        deep: false,
+        sharpening: Sharpening::Off,
+        ..Default::default()
+    };
+    let before = export(&mut h, exact.clone(), "a.png").into_rgb8();
+    let mut spots = Spots::default();
+    spots.push(Spot {
+        points: vec![to_units(place.map(|v| f64::from(v) / 1200.0))],
+        source: to_units([0.05, 0.0]),
+        radius: 0.02,
+        softness: 20.0,
+        strength: 100.0,
+        method: Method::Heal,
+        found: false,
+    });
+    h.state_mut().retouch = spots;
+    h.run_steps(3);
+    let after = export(&mut h, exact, "a-2.png").into_rgb8();
+    let around = after.get_pixel(400, 340).0;
+    assert!(far(before.get_pixel(400, 300).0, around) > 20);
+    assert!(far(after.get_pixel(400, 300).0, around) <= 6);
+    // Nothing else has changed.
+    for (x, y, pixel) in after.enumerate_pixels() {
+        if (x as f32 - 400.0).hypot(y as f32 - 300.0) > 26.0 {
+            assert_eq!(pixel, before.get_pixel(x, y), "{x} {y}");
+        }
+    }
+}
+
+/// The same with a real photo: RAW_FILE=/path/photo.arw cargo test --release -- --ignored
+/// retouching_a_real_photo --nocapture
+#[test]
+#[ignore]
+fn retouching_a_real_photo() {
+    let Some(raw) = std::env::var_os("RAW_FILE") else {
+        return;
+    };
+    let folder = Folder::new("retouch-real");
+    let raw = PathBuf::from(raw);
+    let file = folder.0.join(raw.file_name().unwrap());
+    fs::copy(&raw, &file).unwrap();
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&file)
+    });
+    let time = |h: &mut Harness<'_, App>, name: &str| {
+        let start = Instant::now();
+        h.run_steps(2);
+        wait_until(h, |app| !app.retoucher.as_ref().unwrap().is_replacing());
+        println!("{name}: {:?}", start.elapsed());
+        wait_for_spots(h);
+    };
+    h.key_press(Key::H);
+    time(&mut h, "open");
+    h.key_press(Key::V);
+    h.run_steps(3);
+    h.render().unwrap().save("target/real-spots.png").unwrap();
+    h.key_press(Key::V);
+    h.get_by_label("Find dust").click();
+    time(&mut h, "find dust");
+    h.hover_at(pos2(630.0, 420.0));
+    h.run_steps(3);
+    h.render().unwrap().save("target/real-dust.png").unwrap();
+    click(&mut h, pos2(500.0, 330.0));
+    time(&mut h, "click");
+    let (from, to) = (pos2(560.0, 330.0), pos2(700.0, 400.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    time(&mut h, "line");
+    h.key_press(Key::B);
+    time(&mut h, "compare");
+    h.key_press(Key::B);
+    time(&mut h, "back");
+    println!("{} spots", h.state().retouch.len());
+}
+
+/// Writes target/retouch.png and target/retouch-spots.png.
+#[test]
+#[ignore]
+fn retouch_screenshot() {
+    let (width, height) = (2400, 1600);
+    let mut pixels = landscape(width, height, 0.0);
+    for i in 0..14_u32 {
+        let random = |k: u32| {
+            (((i * 7 + k) as f32 * 12.9898).sin() * 43758.547)
+                .fract()
+                .abs()
+        };
+        let (x, y) = (random(1) * 2400.0, 40.0 + random(2) * 560.0);
+        let (radius, depth) = (8.0 + 10.0 * random(3), 0.1 + 0.15 * random(4));
+        for (j, pixel) in pixels.iter_mut().enumerate() {
+            let distance = ((j % width) as f32 - x).hypot((j / width) as f32 - y);
+            let shade = 1.0 - depth * ((radius - distance) / 6.0 + 0.5).clamp(0.0, 1.0);
+            *pixel = pixel.map(|v| v * shade);
+        }
+    }
+    let mut h = gpu_app(&Photo {
+        width,
+        height,
+        pixels,
+        ..test_photo(Orientation::Normal)
+    });
+    open_retouch(&mut h);
+    h.key_press(Key::V);
+    h.run_steps(3);
+    h.render()
+        .unwrap()
+        .save("target/retouch-spots.png")
+        .unwrap();
+    h.key_press(Key::V);
+    h.get_by_label("Find dust").click();
+    h.run_steps(2);
+    wait_until(&mut h, |app| app.retouch_tool.search().is_none());
+    wait_for_spots(&mut h);
+    let (from, to) = (pos2(430.0, 560.0), pos2(560.0, 500.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    wait_for_spots(&mut h);
+    h.hover_at(pos2(700.0, 420.0));
+    h.run_steps(30);
+    h.render().unwrap().save("target/retouch.png").unwrap();
 }

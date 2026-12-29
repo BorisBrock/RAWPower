@@ -5,7 +5,7 @@ there, work from top to bottom: first the exposure, then the rest.
 
 ## Let the app start
 
-Click "Auto adjust" above the photo, or press ++a++. The app looks at the photo and sets
+Click "Auto" above the photo, or press ++a++. The app looks at the photo and sets
 the sliders of the tools "Tone" and "Color" for you. This is only a starting point: change
 whatever you like afterwards.
 

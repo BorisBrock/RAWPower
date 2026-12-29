@@ -20,7 +20,7 @@ use crate::{
     encode::{Format, encode},
     file_name,
     gpu::Renderer,
-    info, raw,
+    heal, info, raw,
     resize::limited,
     sidecar::{self, Edits},
     tools::DENOISE,
@@ -529,10 +529,14 @@ impl Task<'_> {
         if options.target(photo, written).is_none() {
             return Ok(None);
         }
-        let mut loaded = self.renderer.upload(&raw::load(photo)?)?;
+        let mut pixels = raw::load(photo)?;
+        heal::apply(&mut pixels.pixels, pixels.width, &edits.retouch);
+        let mut loaded = self.renderer.upload(&pixels)?;
+        drop(pixels);
         let stack = edits.stack();
         if stack.uses(DENOISE) && loaded.can_denoise().is_ok() {
-            let image = self.denoised(photo)?;
+            let mut image = self.denoised(photo)?;
+            heal::apply(&mut image.pixels, image.width, &edits.retouch);
             let denoised = self.renderer.upload_denoised(&image);
             self.renderer.add_denoised(&mut loaded, denoised);
         }

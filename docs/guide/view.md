@@ -34,7 +34,8 @@ with all other edits. Click again to bring it back.
 For example, zoom to 100% and click the eye of "Noise reduction" to see what
 happens to the noise and the details.
 
-- The eye appears once you have changed something in the tool. The crop has none.
+- The eye appears once you have changed something in the tool. The crop and removed
+  spots have none.
 - At the top of the photo, you see what is missing, such as "Without Tone".
 - This only changes what you see. Your edits stay, also when you copy or export
   them. To remove them, click the round arrow.

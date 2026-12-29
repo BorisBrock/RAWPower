@@ -28,7 +28,7 @@ The highlighted one is the one that the tools change.
 Every layer builds on what is below it: if you make the background brighter, the
 part with the layer gets brighter as well.
 
-Some tools always work on the whole photo, whichever layer is selected: crop, lens
+Some tools always work on the whole photo, whichever layer is selected: crop, retouch, lens
 correction and vignette.
 
 ## Change the mask

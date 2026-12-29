@@ -47,6 +47,14 @@ Your originals are never changed.
 
     [Clarity, noise and vignette](guide/detail.md)
 
+-   :lucide-bandage:{ .lg .middle } __Remove spots__
+
+    ---
+
+    Click dust, a pimple or a scratch, and it is gone.
+
+    [Remove spots](guide/retouch.md)
+
 -   :lucide-crop:{ .lg .middle } __Straighten the horizon__
 
     ---

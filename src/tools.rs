@@ -24,6 +24,7 @@ use crate::{
     crop::Crop,
     curve::{self, Curve, Curves},
     denoise::Status,
+    heal::Spots,
     histogram::{self, Bins},
     info::{Info, Row},
     layers::{self, BACKGROUND, LayerId, Layers, List, Stack},
@@ -294,7 +295,7 @@ pub const SATURATION: usize = 8;
 pub const WHITES: usize = 9;
 pub const BLACKS: usize = 10;
 const VIGNETTE: usize = 11;
-const DISTORTION_OFF: usize = 12;
+pub const DISTORTION_OFF: usize = 12;
 const CORNERS_OFF: usize = 13;
 const FRINGES_OFF: usize = 14;
 pub const DENOISE: usize = 15;
@@ -543,6 +544,7 @@ enum Content {
     Curve,
     ColorEditor,
     Crop,
+    Retouch,
     Camera,
     File,
     Location,
@@ -592,8 +594,10 @@ impl Tool {
 
     /// Whether it only works for the whole photo, and not for a layer.
     fn is_for_whole_photo(&self) -> bool {
-        matches!(self.content, Content::Lens(_) | Content::Crop)
-            || self.settings().contains(&VIGNETTE)
+        matches!(
+            self.content,
+            Content::Lens(_) | Content::Crop | Content::Retouch
+        ) || self.settings().contains(&VIGNETTE)
     }
 
     fn is_planned(&self) -> bool {
@@ -624,6 +628,7 @@ impl Tool {
     fn is_edited(&self, photo: &PanelPhoto) -> bool {
         match self.content {
             Content::Crop => photo.crop.is_some(),
+            Content::Retouch => !photo.retouch.is_empty(),
             // The other values are kept for when it is turned on again.
             Content::BlackWhite(_) => photo.values[BLACK_WHITE] != 0.0,
             _ => !self.is_same(photo.values, &UNEDITED),
@@ -633,6 +638,9 @@ impl Tool {
     fn reset(&self, photo: &mut PanelPhoto) {
         if matches!(self.content, Content::Crop) {
             *photo.crop = None;
+        }
+        if matches!(self.content, Content::Retouch) {
+            *photo.retouch = Spots::default();
         }
         self.clear(photo.values);
     }
@@ -666,7 +674,7 @@ enum Shown {
 
 const COLOR_EDITOR: &str = "Color editor";
 
-const TOOLS: [Tool; 17] = [
+const TOOLS: [Tool; 18] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -742,6 +750,14 @@ const TOOLS: [Tool; 17] = [
         Content::Denoise(&[DENOISE]),
     ),
     Tool::new(
+        "Retouch",
+        Tab::Detail,
+        true,
+        "dust spots pimple freckle blemish skin scratch hair remove delete erase object stamp \
+         heal healing clone copy sensor dirt",
+        Content::Retouch,
+    ),
+    Tool::new(
         "Vignette",
         Tab::Detail,
         false,
@@ -808,6 +824,7 @@ pub struct PanelPhoto<'a> {
     /// All values the photo is shown with.
     pub shown: Stack,
     pub crop: &'a mut Option<Crop>,
+    pub retouch: &'a mut Spots,
     /// In pixels, once it is loaded.
     pub size: Option<Vec2>,
     /// `None` until it is loaded.
@@ -852,6 +869,7 @@ impl PanelPhoto<'_> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Request {
     Crop,
+    Retouch,
     /// Start or stop picking a color in the photo.
     PickColor,
     /// Needs a download first, which the user has to agree to.
@@ -1239,6 +1257,9 @@ impl ToolsPanel {
             (Content::Crop, Shown::All) => {
                 return crop_content(ui, photo).then_some(Request::Crop);
             }
+            (Content::Retouch, Shown::All) => {
+                return retouch_content(ui, photo).then_some(Request::Retouch);
+            }
             (Content::Camera, Shown::All) => {
                 rows(
                     ui,
@@ -1332,8 +1353,8 @@ impl ToolsPanel {
             if icon_button(ui, center, "⟲", &name, &name, false).clicked() {
                 tool.reset(photo);
             }
-            // Like when comparing, the crop always stays.
-            if !matches!(tool.content, Content::Crop) {
+            // The crop always stays, like when comparing, and spots have no values.
+            if !matches!(tool.content, Content::Crop | Content::Retouch) {
                 Self::hide_button(ui, center - vec2(26.0, 0.0), tool, hidden, photo);
             }
         }
@@ -1673,6 +1694,18 @@ fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
     let button = Button::new("Crop and straighten…");
     ui.add_enabled(photo.size.is_some(), button)
         .on_hover_text("R")
+        .clicked()
+}
+
+fn retouch_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
+    let text = match photo.retouch.len() {
+        0 => "Removes dust, pimples, scratches and more".to_owned(),
+        1 => "1 spot removed".to_owned(),
+        count => format!("{count} spots removed"),
+    };
+    ui.label(RichText::new(text).color(theme::text_dim()));
+    ui.add_enabled(photo.size.is_some(), Button::new("Remove spots…"))
+        .on_hover_text("H")
         .clicked()
 }
 

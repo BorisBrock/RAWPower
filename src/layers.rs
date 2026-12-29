@@ -386,18 +386,18 @@ impl Place {
         Self { rect, size, crop }
     }
 
-    fn to_photo(&self, at: Pos2) -> [f64; 2] {
+    pub fn to_photo(&self, at: Pos2) -> [f64; 2] {
         let in_crop = (at - self.rect.min) / self.rect.size();
         let place = self.crop.to_photo(in_crop, self.size);
         [place.x, place.y].map(f64::from)
     }
 
     /// Points on the screen for the whole long edge of the photo.
-    fn long_edge(&self) -> f32 {
+    pub fn long_edge(&self) -> f32 {
         self.size.max_elem() * self.rect.width() / self.crop.size(self.size).x
     }
 
-    fn to_screen(&self, place: [f64; 2]) -> Pos2 {
+    pub fn to_screen(&self, place: [f64; 2]) -> Pos2 {
         let place = vec2(place[0] as f32, place[1] as f32);
         self.rect.min + self.crop.to_crop(place, self.size) * self.rect.size()
     }
@@ -751,7 +751,7 @@ impl Painting {
 }
 
 /// Whether a drag moves the photo, although the brush is selected.
-fn moves_photo(input: &InputState) -> bool {
+pub fn moves_photo(input: &InputState) -> bool {
     input.key_down(Key::Space)
 }
 

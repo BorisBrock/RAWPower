@@ -11,6 +11,7 @@ mod export;
 mod export_dialog;
 mod glide;
 mod gpu;
+mod heal;
 mod histogram;
 mod icon;
 mod info;
@@ -27,6 +28,8 @@ mod preview;
 mod profile;
 mod raw;
 mod resize;
+mod retouch;
+mod retoucher;
 mod settings;
 mod sidecar;
 mod slider;
@@ -60,6 +63,7 @@ use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCrea
 use export::{Exporter, Job};
 use export_dialog::{Answer, ExportDialog, Scope};
 use gpu::{GpuPhoto, Output, Renderer};
+use heal::Spots;
 use histogram::Histogram;
 use info::InfoLoader;
 use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_STEP};
@@ -67,9 +71,14 @@ use library::{EditsRequest, Library};
 use loader::Loader;
 use navigator::Picture;
 use picker::Picker;
+use retouch::{Retouch, Screen};
+use retoucher::{DustCopier, News, Retoucher};
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
-use tools::{DENOISE, DENOISE_FULLY, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED, Values};
+use tools::{
+    DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED,
+    Values,
+};
 use viewer::{Controls, View};
 
 const TITLE: &str = "Raw Power";
@@ -85,6 +94,7 @@ const ZOOM_IN: [KeyboardShortcut; 2] = [
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
 const COMPARE: Key = Key::B;
 const CROP: Key = Key::R;
+const RETOUCH: Key = Key::H;
 const AUTO: Key = Key::A;
 /// Picks a color for the color editor.
 const PICK: Key = Key::P;
@@ -131,6 +141,8 @@ enum Undo {
     Rating,
     /// A photo and its edits before the change.
     Edits(PathBuf, Box<Edits>),
+    /// Spots that were added to other photos, or still are.
+    CopiedDust(Vec<(PathBuf, Spots)>),
 }
 
 struct App {
@@ -164,16 +176,24 @@ struct App {
     values: Values,
     crop: Option<Crop>,
     layers: Layers,
+    retouch: Spots,
     /// The layer the tools change.
     selected: LayerId,
     /// Whether the photo is shown with its mask.
     show_mask: bool,
     painting: Painting,
     /// Copied edits, and the name of their photo. The crop is not among them,
-    /// as it rarely fits another photo, and neither are the layers.
+    /// as it rarely fits another photo, and neither are the layers and removed spots.
     copied: Option<(String, Values)>,
     /// Set while cropping. Changes go to `crop` when done.
     crop_tool: Option<CropTool>,
+    retouch_tool: Retouch,
+    /// `None` without a GPU.
+    retoucher: Option<Retoucher>,
+    /// Set until the user has seen the result.
+    dust_copier: Option<DustCopier>,
+    /// Set while asking whether to copy dust.
+    confirm_dust: bool,
     /// `None` without a GPU.
     picker: Option<Picker>,
     /// Whether a click on the photo picks a color.
@@ -213,6 +233,7 @@ impl App {
         // Ctrl with +, - and 0 zooms the photo instead of the user interface.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         let renderer = render_state.map(Renderer::new);
+        let retoucher = renderer.clone().map(|r| Retoucher::new(ctx, r));
         Self {
             library: Library::new(ctx, cache),
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
@@ -237,11 +258,16 @@ impl App {
             last_edits: Edits::default(),
             crop: None,
             layers: Layers::default(),
+            retouch: Spots::default(),
             selected: BACKGROUND,
             show_mask: false,
             painting: Painting::default(),
             copied: None,
             crop_tool: None,
+            retouch_tool: Retouch::default(),
+            retoucher,
+            dust_copier: None,
+            confirm_dust: false,
             picker: renderer.map(Picker::new),
             picking: false,
             last_pick: f64::NEG_INFINITY,
@@ -362,6 +388,7 @@ impl App {
             .frame(panel)
             .show(ctx, |ui| {
                 export_dialog::status(ui, &self.exporter);
+                self.show_dust_status(ui);
                 let shortcuts = [&OPEN, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
                 let shortcuts = shortcuts.each_ref().map(String::as_str);
                 open |= self.library.ui(ui, can_open, shortcuts);
@@ -377,6 +404,7 @@ impl App {
         }
         self.show_trash_dialog(ctx);
         self.show_download_dialog(ctx);
+        self.show_dust_dialog(ctx);
         self.update_current(ctx);
         // After the photo with the menu became the current one.
         match self.library.take_edits_request() {
@@ -397,6 +425,7 @@ impl App {
             loader.request(self.library.nearby_paths());
         }
         self.update_denoised();
+        self.update_retouch();
         self.finish_auto(ctx);
         self.info.request(self.current.as_deref());
         self.update_histogram(ctx);
@@ -417,6 +446,7 @@ impl App {
                     let action = tool.ui(ui);
                     self.finish_crop(action);
                 }
+                None if self.retouch_tool.is_open => self.show_retouch(ui),
                 None => self.tools(ui),
             });
         let view = self.view;
@@ -466,6 +496,7 @@ impl App {
     fn open_export(&mut self) {
         if self.current.is_some() {
             self.finish_crop(Some(Action::Done));
+            self.retouch_tool.close();
             self.export_dialog.open();
         }
     }
@@ -589,6 +620,7 @@ impl App {
             brush: &mut self.painting.brush,
             shown,
             crop: &mut self.crop,
+            retouch: &mut self.retouch,
             info: self.info.get(),
             histogram: self.histogram.as_ref().and_then(Histogram::bins),
             picture,
@@ -610,6 +642,7 @@ impl App {
         }
         match request {
             Ok(Some(Request::Crop)) => self.toggle_crop(),
+            Ok(Some(Request::Retouch)) => self.toggle_retouch(),
             Ok(Some(Request::PickColor)) => self.toggle_picking(),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
             Ok(Some(Request::CancelDownload)) => {
@@ -733,6 +766,178 @@ impl App {
         }
     }
 
+    /// Lets the pixels of the photo follow the list of its spots.
+    fn update_retouch(&mut self) {
+        // The user may undo what was copied last.
+        self.receive_dust();
+        let (Some(retoucher), Some(loader), Some(renderer), Some(current)) = (
+            &mut self.retoucher,
+            &mut self.loader,
+            &self.renderer,
+            &self.current,
+        ) else {
+            return;
+        };
+        if let Some(photo) = loader.get_full(current) {
+            let spots = match self.compare {
+                true => &Spots::default(),
+                false => &self.retouch,
+            };
+            let tool = &self.retouch_tool;
+            let (needs_small, search) = (tool.needs_small(), tool.search());
+            retoucher.request(current, photo, spots, tool.is_open, needs_small, search);
+        }
+        while let Some((path, photo, news)) = retoucher.news(|path| loader.get_full(path)) {
+            let is_current = path == *current;
+            match (news, photo) {
+                (News::Ready(small), Some(_)) if is_current => self.retouch_tool.set_small(small),
+                (News::Changed, Some(photo)) => photo.changed(),
+                (News::Measured(around), Some(photo)) => {
+                    renderer.use_surroundings(photo, &around);
+                }
+                (News::Dust(dust), Some(_)) if is_current => {
+                    self.retouch_tool.use_dust(dust, &mut self.retouch);
+                }
+                (News::Failed(error), _) if is_current => {
+                    self.retouch_tool.stop_search();
+                    self.warning = Some(error);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn toggle_retouch(&mut self) {
+        if self.retouch_tool.is_open {
+            self.retouch_tool.close();
+        } else if self.photo_size().is_some() {
+            self.finish_crop(Some(Action::Done));
+            self.retouch_tool.is_open = true;
+            self.picking = false;
+            // The spots would not be seen.
+            self.compare = false;
+        }
+    }
+
+    fn show_retouch(&mut self, ui: &mut Ui) {
+        let others = self.library.shown_count().0 > 1;
+        let can_copy = others && self.dust_copier.is_none();
+        match self.retouch_tool.ui(ui, &mut self.retouch, can_copy) {
+            Some(retouch::Action::Done) => self.retouch_tool.close(),
+            Some(retouch::Action::CopyDust) => self.confirm_dust = true,
+            None => {}
+        }
+    }
+
+    fn show_dust_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_dust {
+            return;
+        }
+        let mut photos = self.library.shown_paths();
+        photos.retain(|path| self.current.as_ref() != Some(path));
+        let (mut confirmed, mut cancelled) = (false, false);
+        let modal = egui::Modal::new("dust".into()).show(ctx, |ui| {
+            ui.set_width(360.0);
+            let title = match photos.len() {
+                1 => "Remove this dust from 1 other photo?".to_owned(),
+                count => format!("Remove this dust from {count} other photos?"),
+            };
+            ui.label(RichText::new(title).size(16.0));
+            ui.add_space(4.0);
+            let text = "These are all photos in the list at the left. Spots are only removed \
+                where dust can really be seen, and photos of other cameras or sizes stay as \
+                they are.";
+            ui.label(RichText::new(text).color(theme::text_dim()));
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                confirmed = ui.button("Remove dust").clicked();
+                cancelled = ui.button("Cancel").clicked();
+            });
+        });
+        if confirmed {
+            self.copy_dust(ctx, photos);
+        }
+        if confirmed || cancelled || modal.should_close() {
+            self.confirm_dust = false;
+        }
+    }
+
+    fn copy_dust(&mut self, ctx: &egui::Context, photos: Vec<PathBuf>) {
+        let photo = (self.current.as_ref()).and_then(|path| self.loader.as_ref()?.get(path));
+        if let Some(Ok(photo)) = photo {
+            let (spots, size) = (self.retouch.clone(), photo.sensor_size());
+            self.record_changes();
+            self.dust_copier = Some(DustCopier::start(ctx, photos, spots, size));
+            self.undo.push(Undo::CopiedDust(Vec::new()));
+        }
+    }
+
+    /// Adds the spots of photos that have been checked.
+    fn receive_dust(&mut self) {
+        while let Some((path, spots)) = self.dust_copier.as_mut().and_then(DustCopier::result) {
+            let known = match self.edits.get(&path) {
+                Some(edits) => Ok(edits.clone()),
+                None => sidecar::load(&path),
+            };
+            // With a damaged file, the user sees the reason when opening the photo.
+            let Ok(mut edits) = known else {
+                continue;
+            };
+            let is_current = self.current.as_ref() == Some(&path);
+            if is_current {
+                // Keeps earlier changes a separate step for `undo`.
+                self.record_changes();
+                edits = self.current_edits();
+            }
+            let is_new = |spot: &&Arc<heal::Spot>| !edits.retouch.touch(&spot.path(), 0.0);
+            let new: Spots = spots.get().iter().filter(is_new).cloned().collect();
+            if new.is_empty() {
+                continue;
+            }
+            let all = edits.retouch.get().iter().chain(new.get());
+            edits.retouch = all.cloned().collect();
+            if let Some(copier) = &mut self.dust_copier {
+                copier.changed += 1;
+            }
+            let copied = self.undo.iter_mut().rev().find_map(|undo| match undo {
+                Undo::CopiedDust(photos) => Some(photos),
+                _ => None,
+            });
+            if let Some(copied) = copied {
+                copied.push((path.clone(), new));
+            }
+            self.replace_edits(path, edits);
+        }
+    }
+
+    /// Changes the edits of any photo, without a step for `undo`.
+    fn replace_edits(&mut self, path: PathBuf, edits: Edits) {
+        if self.current.as_ref() == Some(&path) {
+            self.settled = edits.clone();
+            self.use_edits(edits.clone());
+        }
+        self.edits.insert(path.clone(), edits.clone());
+        self.saver.save(path, edits);
+    }
+
+    fn show_dust_status(&mut self, ui: &mut Ui) {
+        let Some(copier) = &self.dust_copier else {
+            return;
+        };
+        let margin = Margin {
+            top: 8,
+            ..Margin::ZERO
+        };
+        let close = TopBottomPanel::bottom("dust status")
+            .frame(Frame::new().inner_margin(margin))
+            .show_separator_line(false)
+            .show_inside(ui, |ui| retouch::copy_status(ui, copier))
+            .inner;
+        if close {
+            self.dust_copier = None;
+        }
+    }
+
     fn show_download_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_download {
             return;
@@ -848,7 +1053,7 @@ impl App {
         self.library.can_paste = true;
     }
 
-    /// Replaces the edits of the current photo, except for its crop and layers.
+    /// Replaces the edits of the current photo, except for its crop, layers and spots.
     fn paste_edits(&mut self) {
         if let Some((_, values)) = &self.copied
             && self.current.is_some()
@@ -867,6 +1072,8 @@ impl App {
         self.values = UNEDITED;
         self.crop = None;
         self.layers = Layers::default();
+        self.retouch = Spots::default();
+        self.retouch_tool.deselect();
         self.view.fit();
     }
 
@@ -886,6 +1093,24 @@ impl App {
                     }
                     self.settled = *edits;
                     self.use_edits(self.settled.clone());
+                }
+                Undo::CopiedDust(photos) => {
+                    // Also ends it, if it is still going on.
+                    self.dust_copier = None;
+                    if photos.is_empty() {
+                        continue;
+                    }
+                    for (path, spots) in photos {
+                        // It may be in the trash by now.
+                        if let Some(edits) = self.edits.get(&path) {
+                            let mut edits = match self.current.as_ref() == Some(&path) {
+                                true => self.current_edits(),
+                                false => edits.clone(),
+                            };
+                            edits.retouch = edits.retouch.without(&spots);
+                            self.replace_edits(path, edits);
+                        }
+                    }
                 }
             }
             return;
@@ -955,6 +1180,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if self.confirm_trash.is_some()
             || self.confirm_download
+            || self.confirm_dust
             || self.confirm_close
             || self.settings.is_open()
             || self.export_dialog.is_open()
@@ -993,7 +1219,18 @@ impl App {
         if key(CROP) {
             self.toggle_crop();
         }
-        if self.crop_tool.is_none() {
+        if key(RETOUCH) {
+            self.toggle_retouch();
+        }
+        if self.retouch_tool.is_open {
+            let is_popup = egui::Popup::is_any_open(ctx);
+            if self
+                .retouch_tool
+                .keys(&mut self.retouch, |wanted| !is_popup && key(wanted))
+            {
+                self.retouch_tool.close();
+            }
+        } else if self.crop_tool.is_none() {
             if self.picking && key(Key::Escape) {
                 self.picking = false;
             }
@@ -1091,6 +1328,7 @@ impl App {
         if self.crop_tool.is_some() {
             self.finish_crop(Some(Action::Done));
         } else if let Some(size) = self.photo_size() {
+            self.retouch_tool.close();
             self.crop_tool = Some(CropTool::new(size, self.crop));
             self.picking = false;
         }
@@ -1113,6 +1351,7 @@ impl App {
             values: self.values,
             crop: self.crop,
             layers: self.layers.clone(),
+            retouch: self.retouch.clone(),
         }
     }
 
@@ -1121,7 +1360,9 @@ impl App {
             values: self.values,
             crop: self.crop,
             layers: self.layers,
+            retouch: self.retouch,
         } = edits;
+        self.retouch_tool.deselect();
     }
 
     /// Switches to the photo selected in the library.
@@ -1156,6 +1397,7 @@ impl App {
         self.last_edits = edits.clone();
         self.settled = edits.clone();
         self.use_edits(edits);
+        self.retouch_tool.leave_photo();
         self.selected = BACKGROUND;
         self.show_mask = false;
         // The view stays, to compare the same place in similar photos.
@@ -1297,6 +1539,13 @@ impl App {
                 self.photo_size().is_some(),
                 format!("Crop and straighten ({})", CROP.name()),
             ),
+            EditButton::Retouch => (
+                self.photo_size().is_some(),
+                format!(
+                    "Remove dust, pimples, scratches and more ({})",
+                    RETOUCH.name()
+                ),
+            ),
             EditButton::Compare => (
                 is_open,
                 format!(
@@ -1318,7 +1567,8 @@ impl App {
             EditButton::Copy => (
                 can_edit,
                 format!(
-                    "Copy the edits of this photo, except for the crop and layers ({})",
+                    "Copy the edits of this photo, except for the crop, layers and removed \
+                     spots ({})",
                     shortcut(&COPY)
                 ),
             ),
@@ -1326,7 +1576,10 @@ impl App {
                 let paste = shortcut(&PASTE);
                 let hint = match &self.copied {
                     Some((name, _)) => {
-                        format!("Use the edits of {name}, except for the crop and layers ({paste})")
+                        format!(
+                            "Use the edits of {name}, except for the crop, layers and removed \
+                             spots ({paste})"
+                        )
                     }
                     None => format!("Copy the edits of a photo first ({paste})"),
                 };
@@ -1339,6 +1592,7 @@ impl App {
         };
         let selected = match button {
             EditButton::Crop => self.crop_tool.is_some(),
+            EditButton::Retouch => self.retouch_tool.is_open,
             EditButton::Compare => self.compare,
             _ => false,
         };
@@ -1352,6 +1606,7 @@ impl App {
         }
         match button {
             EditButton::Crop => self.toggle_crop(),
+            EditButton::Retouch => self.toggle_retouch(),
             EditButton::Compare => self.compare = !self.compare,
             EditButton::AutoAdjust => {
                 self.start_auto();
@@ -1368,7 +1623,8 @@ impl App {
     fn can_paint(&self) -> bool {
         let layer = self.layers.find(self.selected);
         let is_painted = layer.is_some_and(|layer| matches!(layer.mask.shape, Shape::Brush(_)));
-        is_painted && !self.picking && !self.compare && self.crop_tool.is_none()
+        let is_free = self.crop_tool.is_none() && !self.retouch_tool.is_open;
+        is_painted && !self.picking && !self.compare && is_free
     }
 
     fn canvas(&mut self, ui: &mut Ui) {
@@ -1394,12 +1650,17 @@ impl App {
         let mut picked = None;
         let stack = self.shown_stack();
         let shown = stack.values(self.selected);
-        let selection = shown.and_then(|values| self.tools.shown_color_edit(values));
+        let selection = shown
+            .filter(|_| !self.retouch_tool.is_open)
+            .and_then(|values| self.tools.shown_color_edit(values));
         let can_paint = self.can_paint();
         // Without any edits, nobody could see what they are painting.
         let is_neutral = can_paint && *self.selected_values() == UNEDITED;
-        let show_mask =
-            (self.show_mask || is_neutral) && !self.compare && self.selected != BACKGROUND;
+        let retouching = self.retouch_tool.is_open;
+        let show_mask = (self.show_mask || is_neutral)
+            && !self.compare
+            && !retouching
+            && self.selected != BACKGROUND;
         let time = ui.input(|i| i.time);
         match self.loader.as_ref().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {
@@ -1417,6 +1678,7 @@ impl App {
                     let size = crop.size(photo.size());
                     let controls = match can_paint {
                         true => self.painting.controls(ui),
+                        false if retouching => self.retouch_tool.controls(ui),
                         false => Controls {
                             click: !self.picking && time - self.last_pick > AFTER_PICKING,
                             ..Controls::ALL
@@ -1430,12 +1692,24 @@ impl App {
                         let output = match selection {
                             Some(edit) => Output::Selection(self.selected, edit),
                             None if show_mask => Output::Mask(self.selected),
+                            None if self.retouch_tool.show_spots => Output::Spots,
                             None => Output::Photo,
                         };
                         ui.painter()
                             .add(photo.paint(visible, corners, rect, &stack, output));
                     }
-                    if !self.picking && !self.compare {
+                    let is_complete = |loader: &Loader| loader.is_complete(current);
+                    if retouching {
+                        if !self.compare && self.loader.as_ref().is_some_and(is_complete) {
+                            let screen = Screen {
+                                place: Place::new(rect, photo.size(), crop),
+                                photo,
+                                corrected: stack.background[DISTORTION_OFF] == 0.0,
+                            };
+                            let spots = &mut self.retouch;
+                            (self.retouch_tool).interact(ui, &response, area, &screen, spots);
+                        }
+                    } else if !self.picking && !self.compare {
                         let place = Place::new(rect, photo.size(), crop);
                         let visible = ui.rect_contains_pointer(area) || show_mask;
                         self.layers.change(self.selected, |layer| {
@@ -1587,6 +1861,7 @@ fn file_name(path: &Path) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum EditButton {
     Crop,
+    Retouch,
     Compare,
     AutoAdjust,
     Copy,
@@ -1595,8 +1870,9 @@ enum EditButton {
 }
 
 impl EditButton {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Crop,
+        Self::Retouch,
         Self::Compare,
         Self::AutoAdjust,
         Self::Copy,
@@ -1604,19 +1880,21 @@ impl EditButton {
         Self::ResetAll,
     ];
     /// What narrow windows leave out first. The shortcuts and the menu of the photo remain.
-    const LEAST_IMPORTANT: [&[Self]; 5] = [
+    const LEAST_IMPORTANT: [&[Self]; 6] = [
         &[Self::Copy, Self::Paste],
         &[Self::ResetAll],
         &[Self::AutoAdjust],
         &[Self::Compare],
+        &[Self::Retouch],
         &[Self::Crop],
     ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Crop => "Crop",
+            Self::Retouch => "Retouch",
             Self::Compare => "Compare",
-            Self::AutoAdjust => "Auto adjust",
+            Self::AutoAdjust => "Auto",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
             Self::ResetAll => "Reset all",

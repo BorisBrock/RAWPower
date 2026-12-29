@@ -6,7 +6,7 @@ use std::{
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread::{self, JoinHandle},
 };
 
@@ -14,10 +14,11 @@ use eframe::egui::{Context, Rect, pos2};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    brush::Stroke,
+    brush::{self, Stroke},
     color_editor::{ColorEdit, ColorEdits},
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
+    heal::{Method, Spot, Spots},
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
     tools::{SETTINGS, UNEDITED, Values},
 };
@@ -29,6 +30,7 @@ pub struct Edits {
     pub values: Values,
     pub crop: Option<Crop>,
     pub layers: Layers,
+    pub retouch: Spots,
 }
 
 impl Edits {
@@ -46,6 +48,7 @@ impl Default for Edits {
             values: UNEDITED,
             crop: None,
             layers: Layers::default(),
+            retouch: Spots::default(),
         }
     }
 }
@@ -112,6 +115,12 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
         layers: edits
             .and_then(|edits| edits.get("layers"))
             .map_or_else(Layers::default, parse_layers),
+        retouch: edits
+            .and_then(|edits| edits.get("retouch")?.as_array())
+            .map_or_else(Spots::default, |spots| {
+                let spots = spots.iter().filter_map(parse_spot);
+                spots.map(Arc::new).collect()
+            }),
     })
 }
 
@@ -241,6 +250,40 @@ fn stroke_to_json(stroke: &Stroke) -> Value {
         "softness": stroke.softness,
         "strength": stroke.strength,
         "erase": stroke.erase,
+    })
+}
+
+fn parse_spot(spot: &Value) -> Option<Spot> {
+    let number = |name: &str| spot.get(name)?.as_f64();
+    let points = |name: &str| brush::points_from_text(spot.get(name)?.as_str()?, i32::MAX / 2);
+    let [source] = points("source")?.try_into().ok()?;
+    Spot {
+        points: points("points")?,
+        source,
+        radius: number("radius")?,
+        softness: number("softness").unwrap_or(0.0),
+        strength: number("strength").unwrap_or(100.0),
+        method: match spot.get("method").and_then(Value::as_str) {
+            Some("copy") => Method::Copy,
+            _ => Method::Heal,
+        },
+        found: spot.get("found").and_then(Value::as_bool) == Some(true),
+    }
+    .limited()
+}
+
+fn spot_to_json(spot: &Spot) -> Value {
+    json!({
+        "points": brush::points_to_text(&spot.points),
+        "source": brush::points_to_text(&[spot.source]),
+        "radius": spot.radius,
+        "softness": spot.softness,
+        "strength": spot.strength,
+        "method": match spot.method {
+            Method::Heal => "heal",
+            Method::Copy => "copy",
+        },
+        "found": spot.found,
     })
 }
 
@@ -387,6 +430,12 @@ fn save(photo: &Path, new: &Edits) -> Result<(), String> {
         } else {
             let list = new.layers.get().iter().map(layer_to_json).collect();
             edits.insert("layers".to_owned(), Value::Array(list));
+        }
+        if new.retouch.is_empty() {
+            edits.remove("retouch");
+        } else {
+            let list = new.retouch.get().iter().map(|spot| spot_to_json(spot));
+            edits.insert("retouch".to_owned(), Value::Array(list.collect()));
         }
         match &new.crop {
             Some(crop) => edits.insert("crop".to_owned(), crop_to_json(crop)),
@@ -805,6 +854,43 @@ mod tests {
             };
             let expected = Stroke::parse("10 20", 0.3, 0.0, 100.0, false).unwrap();
             assert_eq!(strokes.iter().collect::<Vec<_>>(), [&expected]);
+            save(photo, &Edits::default()).unwrap();
+            assert!(!sidecar(photo).exists());
+        });
+    }
+
+    #[test]
+    fn spots_are_saved_and_nonsense_ignored() {
+        with_photo("spots", |photo| {
+            let spot = Spot {
+                points: vec![[12_345, 67_890], [12_400, 67_000]],
+                source: [-300, 25],
+                radius: 0.0123,
+                softness: 20.0,
+                strength: 55.0,
+                method: Method::Copy,
+                found: false,
+            };
+            let mut edits = Edits::default();
+            edits.retouch.push(spot.clone());
+            edits.retouch.push(Spot {
+                points: vec![[5, 6]],
+                method: Method::Heal,
+                found: true,
+                ..spot
+            });
+            save(photo, &edits).unwrap();
+            assert_eq!(load(photo).unwrap(), edits);
+            let text = r#"{"version": 1, "edits": {"retouch": [7, {}, {"points": "1 2"},
+                {"points": "1 2 3", "source": "1 1", "radius": 0.01},
+                {"points": "", "source": "1 1", "radius": 0.01},
+                {"points": "1 2", "source": "1 1 1 1", "radius": 0.01},
+                {"points": "1 2 2147483647 0 2147483647 0", "source": "9 9", "radius": 99}]}}"#;
+            fs::write(sidecar(photo), text).unwrap();
+            let loaded = load(photo).unwrap().retouch;
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded.get()[0].points, [[1, 2], [200_000, 2], [200_000, 2]]);
+            assert_eq!(loaded.get()[0].radius, crate::heal::RADII[1]);
             save(photo, &Edits::default()).unwrap();
             assert!(!sidecar(photo).exists());
         });

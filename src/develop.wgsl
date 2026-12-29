@@ -78,6 +78,8 @@ override LAYERED: bool = false;
 const SELECTION = 1.0;
 const PICKED = 2.0;
 const MASK = 3.0;
+// Or what is brighter or darker than its surroundings, to see dust.
+const SPOTS = 4.0;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -722,6 +724,30 @@ fn change_colors(original: vec3f) -> vec4f {
     return vec4f(color, selected);
 }
 
+// How much brighter or darker a place is than its surroundings, as a grey. `scale` is how
+// many pixels of the photo there are for each one on the screen.
+fn spots(uv: vec2f, scale: f32) -> f32 {
+    let size = vec2f(textureDimensions(photo));
+    let long = max(size.x, size.y);
+    // Without the noise of single pixels.
+    let own = textureSampleLevel(photo, photo_sampler, uv, log2(max(scale, long / 3000.0))).rgb;
+    let reach = 0.012 * long;
+    let level = log2(0.5 * reach);
+    var around = textureSampleLevel(photo, photo_sampler, uv, level).rgb;
+    var count = 1.0;
+    for (var ring = 1.0; ring < 2.5; ring += 1.0) {
+        for (var i = 0.0; i < 8.0; i += 1.0) {
+            let angle = (i + 0.5 * ring) * 0.785398;
+            let way = ring * 0.6 * reach * vec2f(cos(angle), sin(angle)) / size;
+            around += textureSampleLevel(photo, photo_sampler, uv + way, level).rgb;
+            count += 1.0;
+        }
+    }
+    let difference = log2(luminance(own) + 1.0 / 4096.0)
+        - log2(luminance(around / count) + 1.0 / 4096.0);
+    return clamp(0.5 + 3.5 * difference, 0.0, 1.0);
+}
+
 @fragment
 fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let position = params.corner_and_right.xy
@@ -737,6 +763,11 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let distortion = lens(distance).x;
     let correction = lens(distance * distortion);
     let place = (uv - 0.5) * distortion;
+
+    if params.extras.z == SPOTS {
+        let shown = vec3f(spots(0.5 + place, max(length(dpdx(uv * size)), length(dpdy(uv * size)))));
+        return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
+    }
 
     var masks: array<f32, MAX_LAYERS + 1u>;
     masks[0] = 1.0;

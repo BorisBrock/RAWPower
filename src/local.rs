@@ -344,7 +344,7 @@ fn guided(guide: &[f32], values: &[f32], width: usize, reach: f32, edges: f32) -
 
 /// Three box blurs, which are nearly the same as a Gaussian one with this standard
 /// deviation.
-fn blur<const N: usize>(values: Vec<[f32; N]>, width: usize, sigma: f32) -> Vec<[f32; N]> {
+pub fn blur<const N: usize>(values: Vec<[f32; N]>, width: usize, sigma: f32) -> Vec<[f32; N]> {
     let reach = (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0).round();
     let reach = (reach as usize).max(1);
     let rows = |values: &mut [[f32; N]], width: usize| {

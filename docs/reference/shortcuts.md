@@ -21,7 +21,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Give 1 to 5 stars | ++1++ to ++5++ |
 | Remove the stars | ++0++ |
 | Reject, or take it back | ++x++ |
-| Auto adjust | ++a++ |
+| Adjust automatically | ++a++ |
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |
 | Rate, reject, copy, paste, reset or export | Right-click in the list |
@@ -84,6 +84,22 @@ With a brush layer:
 | Erase | ++ctrl++ while dragging |
 | Switch between painting and erasing | ++e++ |
 | Smaller or larger brush | ++bracket-left++ or ++bracket-right++, or ++shift++ and the mouse wheel |
+| Move the photo | ++space++ and drag, or drag with the middle mouse button |
+
+## Removing spots
+
+| Action | Keys or mouse |
+|---|---|
+| Start | ++h++ |
+| Finish | ++enter++, ++esc++ or ++h++ |
+| Remove a spot | Click it, or paint over it |
+| Straight line from the last spot | ++shift++ and click |
+| Smaller or larger | ++bracket-left++ or ++bracket-right++, or ++shift++ and the mouse wheel |
+| Move a spot or its source | Drag it |
+| Another source for the selected spot | ++n++ |
+| Delete a spot | Right-click it, or ++delete++ for the selected one |
+| Add a spot on top of another | ++ctrl++ and click |
+| Show spots more clearly | ++v++ |
 | Move the photo | ++space++ and drag, or drag with the middle mouse button |
 
 ## Cropping

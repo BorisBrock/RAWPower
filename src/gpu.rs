@@ -24,6 +24,7 @@ use crate::{
     color_editor::{MAX_EDITS, SHADER_TABLE},
     curve::{self, STEPS},
     denoise::Image,
+    heal::{History, Pixels},
     layers::{BACKGROUND, Layer, LayerId, MAX_LAYERS, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens},
     local::{self, GAINS, Haze, Surroundings},
@@ -90,12 +91,14 @@ pub enum Output {
     Picked(LayerId),
     /// The photo, with the mask of a layer in red.
     Mask(LayerId),
+    /// Only what is brighter or darker than its surroundings, much more visible.
+    Spots,
 }
 
 impl Output {
     fn layer(self) -> LayerId {
         match self {
-            Self::Photo => BACKGROUND,
+            Self::Photo | Self::Spots => BACKGROUND,
             Self::Selection(layer, _) | Self::Picked(layer) | Self::Mask(layer) => layer,
         }
     }
@@ -328,26 +331,124 @@ impl Renderer {
         let curve = (photo.curve, photo.has_curve);
         let flips = photo.orientation.to_flips();
         let lens = photo.lens.clone();
-        let average = |[left, top]: [usize; 2], [right, bottom]: [usize; 2]| {
-            let mut sum = [0.0; 3];
-            for y in top..bottom {
-                for pixel in &photo.pixels[y * photo.width + left..y * photo.width + right] {
-                    for (sum, value) in sum.iter_mut().zip(pixel) {
-                        *sum += value;
+        let light = Light {
+            curve: photo.has_curve.then_some(photo.curve),
+            corners: lens.as_ref().ok().and_then(|lens| lens.corners),
+        };
+        let around = light.measure([photo.width, photo.height], |i| photo.pixels[i]);
+        let textures = (&texture, &around);
+        Ok(self.finish(textures, flips, size, curve, lens, photo.can_denoise))
+    }
+
+    /// Reads a photo back in its full size. Not for the thread of the user interface.
+    pub fn download(&self, plane: &Plane) -> Result<Pixels, String> {
+        let texture = plane.view.texture();
+        let (width, height) = (texture.width(), texture.height());
+        let bytes_per_row = (width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let mut colors = Vec::with_capacity(width as usize * height as usize);
+        for first in (0..height).step_by(ROWS_PER_DOWNLOAD as usize) {
+            let rows = ROWS_PER_DOWNLOAD.min(height - first);
+            let size = wgpu::Extent3d {
+                width,
+                height: rows,
+                depth_or_array_layers: 1,
+            };
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("photo pixels"),
+                size: u64::from(bytes_per_row) * u64::from(rows),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: first,
+                        z: 0,
+                    },
+                    ..texture.as_image_copy()
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bytes_per_row),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            self.queue.submit([encoder.finish()]);
+            if !self.wait(&map(&buffer)) {
+                return Err("The graphics card could not send back the photo".to_owned());
+            }
+            let bytes = buffer.get_mapped_range(..);
+            let rows: Vec<&[u8]> = bytes.chunks_exact(bytes_per_row as usize).collect();
+            colors.par_extend(rows.par_iter().flat_map_iter(|row| {
+                row.chunks_exact(8)
+                    .take(width as usize)
+                    .map(|pixel| [0, 2, 4].map(|i| f16::from_le_bytes([pixel[i], pixel[i + 1]])))
+            }));
+        }
+        Ok(Pixels {
+            width: width as usize,
+            height: height as usize,
+            colors,
+        })
+    }
+
+    /// Replaces parts of a photo: first column and row, width and height of each.
+    pub fn replace(&self, plane: &Plane, pixels: &Pixels, areas: &[[usize; 4]]) {
+        let texture = plane.view.texture();
+        for [left, top, width, height] in areas {
+            let mut bytes = Vec::with_capacity(width * height * 8);
+            for y in *top..top + height {
+                for [r, g, b] in &pixels.colors[y * pixels.width + left..][..*width] {
+                    for value in [*r, *g, *b, f16::ONE] {
+                        bytes.extend_from_slice(&value.to_le_bytes());
                     }
                 }
             }
-            let light = sum.map(|sum| sum / ((right - left) * (bottom - top)) as f32);
-            if photo.has_curve {
-                light.map(|v| photo.curve.invert(v))
-            } else {
-                light
-            }
-        };
-        let corners = lens.as_ref().ok().and_then(|lens| lens.corners.as_ref());
-        let around = local::measure([photo.width, photo.height], average, corners);
-        let textures = (&texture, &around);
-        Ok(self.finish(textures, flips, size, curve, lens, photo.can_denoise))
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: *left as u32,
+                        y: *top as u32,
+                        z: 0,
+                    },
+                    ..texture.as_image_copy()
+                },
+                &bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(*width as u32 * 8),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: *width as u32,
+                    height: *height as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.build_mipmaps(texture, &self.settings("unused settings"));
+    }
+
+    /// Lets the photo use what was measured again after replacing parts of it.
+    pub fn use_surroundings(&self, photo: &mut GpuPhoto, around: &Surroundings) {
+        photo.guides = self.upload_guides(around);
+        photo.haze = around.haze;
+        let denoised = photo.denoised.as_ref().unwrap_or(&photo.plane);
+        for target in [&mut photo.main, &mut photo.small] {
+            target.bind_group = self.bind_group(
+                &photo.plane.view,
+                &denoised.view,
+                &photo.guides,
+                &target.settings,
+            );
+        }
+        photo.changed();
     }
 
     /// For `add_denoised`. The original must have been uploaded before, so the
@@ -361,12 +462,15 @@ impl Renderer {
     /// Lets the photo use its version without noise.
     pub fn add_denoised(&self, photo: &mut GpuPhoto, denoised: wgpu::TextureView) {
         for target in [&mut photo.main, &mut photo.small] {
-            target.bind_group =
-                self.bind_group(&photo.view, &denoised, &photo.guides, &target.settings);
+            target.bind_group = self.bind_group(
+                &photo.plane.view,
+                &denoised,
+                &photo.guides,
+                &target.settings,
+            );
         }
-        photo.denoised = Some(denoised);
-        // The histogram has to be made again.
-        photo.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        photo.denoised = Some(Plane::new(denoised));
+        photo.changed();
     }
 
     /// Without the smaller copies.
@@ -510,16 +614,7 @@ impl Renderer {
             let input = photo.input(corners, in_frame, stack, Output::Photo);
             let (pipelines, size) = (&self.develop_exact, [width, rows]);
             let (readback, done) = self.draw(photo, pipelines, EXPORT_FORMAT, size, &input);
-            let start = Instant::now();
-            // Waiting inside of wgpu could block the user interface.
-            let done = loop {
-                self.poll();
-                match done.recv_timeout(Duration::from_millis(1)) {
-                    Err(mpsc::RecvTimeoutError::Timeout) if start.elapsed() < TIMEOUT => {}
-                    result => break result,
-                }
-            };
-            if done != Ok(true) {
+            if !self.wait(&done) {
                 return Err("The graphics card could not develop the photo".to_owned());
             }
             let bytes = readback.0.get_mapped_range(..);
@@ -537,6 +632,19 @@ impl Renderer {
             height: height as usize,
             pixels,
         })
+    }
+
+    /// Whether something that was started before has worked.
+    fn wait(&self, done: &mpsc::Receiver<bool>) -> bool {
+        let start = Instant::now();
+        // Waiting inside of wgpu could block the user interface.
+        loop {
+            self.poll();
+            match done.recv_timeout(Duration::from_millis(1)) {
+                Err(mpsc::RecvTimeoutError::Timeout) if start.elapsed() < TIMEOUT => {}
+                result => return result == Ok(true),
+            }
+        }
     }
 
     /// Draws to a new texture, and copies that to a buffer. Its rows are filled up
@@ -575,8 +683,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
 
-        let denoised = photo.denoised.as_ref().unwrap_or(&photo.view);
-        let bind_group = self.bind_group(&photo.view, denoised, &photo.guides, &settings);
+        let denoised = photo.denoised.as_ref().unwrap_or(&photo.plane);
+        let views = [&photo.plane.view, &denoised.view, &photo.guides];
+        let bind_group = self.bind_group(views[0], views[1], views[2], &settings);
         let view = target.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -607,12 +716,8 @@ impl Renderer {
         );
         self.queue.submit([encoder.finish()]);
 
-        let (sender, receiver) = mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-            // Nobody listens any more if the photo was closed.
-            let _ = sender.send(result.is_ok());
-        });
-        (Readback(buffer), receiver)
+        let done = map(&buffer);
+        (Readback(buffer), done)
     }
 
     /// Lets `read_back` and `export` make progress, without waiting for it.
@@ -636,6 +741,7 @@ impl Renderer {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         })
@@ -703,7 +809,7 @@ impl Renderer {
             }),
             main: target(settings),
             small: target(small_settings),
-            view,
+            plane: Plane::new(view),
             guides,
             haze: around.haze,
             denoised: None,
@@ -772,6 +878,66 @@ impl Renderer {
 fn row_bytes(width: u32, format: wgpu::TextureFormat) -> u32 {
     let pixel = if format == EXPORT_FORMAT { 16 } else { 4 };
     (width * pixel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+/// Makes a buffer readable. The receiver gets whether that worked.
+fn map(buffer: &wgpu::Buffer) -> mpsc::Receiver<bool> {
+    let (sender, receiver) = mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |result| {
+        // Nobody listens any more if the photo was closed.
+        let _ = sender.send(result.is_ok());
+    });
+    receiver
+}
+
+/// The pixels of a photo in GPU memory, with or without noise.
+pub struct Plane {
+    view: wgpu::TextureView,
+    /// Which spots have been replaced in it. Only `retoucher` uses it.
+    pub history: Mutex<History>,
+}
+
+impl Plane {
+    fn new(view: wgpu::TextureView) -> Arc<Self> {
+        Arc::new(Self {
+            view,
+            history: Mutex::default(),
+        })
+    }
+}
+
+/// How to get from the pixels of a photo to the light that the lens has let through.
+#[derive(Clone)]
+pub struct Light {
+    /// Set if the camera has already applied it.
+    curve: Option<ToneCurve>,
+    corners: Option<[f32; KNOTS]>,
+}
+
+impl Light {
+    /// `color` returns the one of a pixel.
+    pub fn measure(
+        &self,
+        [width, height]: [usize; 2],
+        color: impl Fn(usize) -> [f32; 3] + Sync,
+    ) -> Surroundings {
+        let average = |[left, top]: [usize; 2], [right, bottom]: [usize; 2]| {
+            let mut sum = [0.0; 3];
+            for y in top..bottom {
+                for x in left..right {
+                    for (sum, value) in sum.iter_mut().zip(color(y * width + x)) {
+                        *sum += value;
+                    }
+                }
+            }
+            let light = sum.map(|sum| sum / ((right - left) * (bottom - top)) as f32);
+            match self.curve {
+                Some(curve) => light.map(|v| curve.invert(v)),
+                None => light,
+            }
+        };
+        local::measure([width, height], average, self.corners.as_ref())
+    }
 }
 
 /// Pixels on their way back from the GPU.
@@ -986,11 +1152,11 @@ pub struct GpuPhoto {
     masks: Arc<Masks>,
     main: Target,
     small: Target,
-    view: wgpu::TextureView,
+    plane: Arc<Plane>,
     /// See `Surroundings`.
     guides: wgpu::TextureView,
     haze: Haze,
-    denoised: Option<wgpu::TextureView>,
+    denoised: Option<Arc<Plane>>,
     can_denoise: Result<(), &'static str>,
     id: u64,
     flips: [bool; 3],
@@ -1047,9 +1213,90 @@ impl GpuPhoto {
         self.denoised.is_some()
     }
 
-    /// Different for each loaded photo, and once it has been denoised.
+    /// Different for each loaded photo, and once its pixels have changed.
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The histogram has to be made again.
+    pub fn changed(&mut self) {
+        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The photo itself, and the version without noise once there is one.
+    pub fn planes(&self) -> Vec<Arc<Plane>> {
+        let denoised = self.denoised.iter().cloned();
+        std::iter::once(self.plane.clone())
+            .chain(denoised)
+            .collect()
+    }
+
+    pub fn light(&self) -> Light {
+        let lens = self.lens.as_ref().ok();
+        Light {
+            curve: self.has_curve.then_some(self.curve),
+            corners: lens.and_then(|lens| lens.corners),
+        }
+    }
+
+    /// Size in pixels before rotation.
+    pub fn sensor_size(&self) -> [usize; 2] {
+        let texture = self.plane.view.texture();
+        [texture.width() as usize, texture.height() as usize]
+    }
+
+    /// Finds the place on the sensor, as parts of its long edge, for one in the upright
+    /// photo, from 0 to 1. `corrected` tells whether the distortion is. Like in
+    /// `fs_develop`.
+    pub fn to_sensor(&self, place: [f64; 2], corrected: bool) -> [f64; 2] {
+        let [transpose, flip_x, flip_y] = self.flips;
+        let [x, y] = if transpose {
+            [place[1], place[0]]
+        } else {
+            place
+        };
+        let flip = |v: f64, flip: bool| if flip { 1.0 - v } else { v };
+        let size = self.sensor_size().map(|v| v as f64);
+        let long = size[0].max(size[1]);
+        let way = [
+            (flip(x, flip_x) - 0.5) * size[0] / long,
+            (flip(y, flip_y) - 0.5) * size[1] / long,
+        ];
+        let corner = 0.5 * size[0].hypot(size[1]) / long;
+        let scale = self.distortion(way[0].hypot(way[1]) / corner, corrected);
+        [0, 1].map(|i| way[i] * scale + 0.5 * size[i] / long)
+    }
+
+    /// The other way round: finds the place in the upright photo for one on the sensor.
+    pub fn on_photo(&self, place: [f64; 2], corrected: bool) -> [f64; 2] {
+        let size = self.sensor_size().map(|v| v as f64);
+        let long = size[0].max(size[1]);
+        let way = [0, 1].map(|i| place[i] - 0.5 * size[i] / long);
+        let corner = 0.5 * size[0].hypot(size[1]) / long;
+        let wanted = way[0].hypot(way[1]) / corner;
+        // The distortion is small, so this gets closer very quickly.
+        let mut distance = wanted;
+        for _ in 0..12 {
+            distance = wanted / self.distortion(distance, corrected);
+        }
+        let scale = self.distortion(distance, corrected);
+        let [transpose, flip_x, flip_y] = self.flips;
+        let flip = |v: f64, flip: bool| if flip { 1.0 - v } else { v };
+        let [x, y] = [0, 1].map(|i| way[i] / scale * long / size[i] + 0.5);
+        let (x, y) = (flip(x, flip_x), flip(y, flip_y));
+        if transpose { [y, x] } else { [x, y] }
+    }
+
+    /// For a distance in the corrected photo, the one in the original, divided by it.
+    fn distortion(&self, distance: f64, corrected: bool) -> f64 {
+        let table = self.lens.as_ref().ok().filter(|_| corrected);
+        let Some(table) = table.and_then(|lens| lens.distortion) else {
+            return 1.0;
+        };
+        let at = distance.clamp(0.0, 1.0) * (KNOTS - 1) as f64;
+        let i = (at as usize).min(KNOTS - 2);
+        let (a, b) = (f64::from(table[i]), f64::from(table[i + 1]));
+        a + (b - a) * (at - i as f64)
     }
 
     /// Draws a part of the photo into `rect`. `corners` are the places in the
@@ -1148,6 +1395,7 @@ impl GpuPhoto {
             Output::Selection(..) => 1.0,
             Output::Picked(_) => 2.0,
             Output::Mask(_) => 3.0,
+            Output::Spots => 4.0,
         };
 
         // Those that change something, and the one that matters for the output.
