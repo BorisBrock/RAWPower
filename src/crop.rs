@@ -284,6 +284,8 @@ pub struct CropTool {
     rect: Rect,
     angle: f64,
     aspect: Option<usize>,
+    /// The shape the user has clicked, if any. `Some(None)` is a free one.
+    pub chosen: Option<Option<usize>>,
     /// Width divided by height, if locked.
     ratio: Option<f32>,
     /// The frame as last drawn by the user: its middle on the photo, and size.
@@ -318,6 +320,7 @@ impl CropTool {
             rect: Rect::from_center_size(Pos2::ZERO, photo),
             angle: 0.0,
             aspect: None,
+            chosen: None,
             ratio: None,
             drawn: (Vec2::ZERO, photo),
             drag: None,
@@ -346,6 +349,15 @@ impl CropTool {
             if !is_close(largest.min, tool.rect.min) || !is_close(largest.max, tool.rect.max) {
                 tool.remember();
             }
+        }
+        tool
+    }
+
+    /// For a photo without a crop: starts with this shape.
+    pub fn with_aspect(photo: Vec2, aspect: Option<usize>) -> Self {
+        let mut tool = Self::new(photo, None);
+        if aspect.is_some() {
+            tool.set_aspect(aspect);
         }
         tool
     }
@@ -1023,6 +1035,7 @@ impl CropTool {
                     }
                     if let Some(aspect) = chosen {
                         self.set_aspect(aspect);
+                        self.chosen = Some(aspect);
                     }
                 });
                 if ui

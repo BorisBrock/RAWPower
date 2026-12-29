@@ -1675,7 +1675,10 @@ impl App {
             self.finish_crop(Some(Action::Done));
         } else if let Some(size) = self.photo_size() {
             self.retouch_tool.close();
-            self.crop_tool = Some(CropTool::new(size, self.crop));
+            self.crop_tool = Some(match self.crop {
+                Some(crop) => CropTool::new(size, Some(crop)),
+                None => CropTool::with_aspect(size, self.settings.settings.crop_aspect),
+            });
             self.picking = None;
         }
     }
@@ -1687,6 +1690,11 @@ impl App {
         if let Some(tool) = self.crop_tool.take() {
             if action == Some(Action::Done) {
                 self.crop = tool.crop();
+                if let Some(aspect) = tool.chosen
+                    && let Err(error) = self.settings.set_crop_aspect(aspect)
+                {
+                    self.warning = Some(error);
+                }
             }
             self.view.fit();
         }

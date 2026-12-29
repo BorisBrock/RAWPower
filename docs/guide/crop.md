@@ -24,6 +24,9 @@ Photos can be turned by up to 45° in each direction.
 Click an aspect ratio, and the frame keeps it: 1:1, 5:4, 4:3, 3:2 or 16:9.
 "Original" is the shape of the photo, and "Free" allows any.
 
+Raw Power remembers the shape you used last. The next photo without a crop starts with it.
+Cancelling does not change it.
+
 Press ++x++ to switch between landscape and portrait.
 
 ## Correct leaning buildings

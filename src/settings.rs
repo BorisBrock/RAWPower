@@ -17,6 +17,7 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
+    crop::ASPECTS,
     groups::Grouping,
     icon,
     theme::{self, Accent, Look, Theme},
@@ -136,6 +137,8 @@ pub struct Settings {
     pub reopen_folder: bool,
     /// How the list of photos is divided. Chosen there, not in the dialog.
     pub grouping: Grouping,
+    /// The shape used last in the crop tool, as an index in `ASPECTS`; `None` if free.
+    pub crop_aspect: Option<usize>,
 }
 
 impl Default for Settings {
@@ -144,6 +147,7 @@ impl Default for Settings {
             look: Look::default(),
             reopen_folder: true,
             grouping: Grouping::default(),
+            crop_aspect: None,
         }
     }
 }
@@ -165,6 +169,8 @@ impl Settings {
                 .and_then(Value::as_bool)
                 .unwrap_or(Self::default().reopen_folder),
             grouping: Grouping::ALL.into_iter().find(grouping).unwrap_or_default(),
+            crop_aspect: name("crop_aspect")
+                .and_then(|name| ASPECTS.iter().position(|aspect| aspect.0 == name)),
         }
     }
 
@@ -174,6 +180,7 @@ impl Settings {
             "accent": self.look.accent.name(),
             "reopen_folder": self.reopen_folder,
             "grouping": self.grouping.name(),
+            "crop_aspect": self.crop_aspect.map(|index| ASPECTS[index].0),
         })
     }
 }
@@ -286,6 +293,16 @@ impl SettingsDialog {
             return Ok(());
         }
         self.settings.grouping = grouping;
+        self.save()
+            .map_err(|error| format!("Could not save the settings: {error}"))
+    }
+
+    /// Remembers the shape for the next photo that is cropped.
+    pub fn set_crop_aspect(&mut self, aspect: Option<usize>) -> Result<(), String> {
+        if self.settings.crop_aspect == aspect {
+            return Ok(());
+        }
+        self.settings.crop_aspect = aspect;
         self.save()
             .map_err(|error| format!("Could not save the settings: {error}"))
     }
@@ -601,6 +618,7 @@ mod tests {
             },
             reopen_folder: false,
             grouping: Grouping::Time,
+            crop_aspect: Some(4),
         };
         assert_eq!(Settings::from_json(&settings.to_json()), settings);
         let odd = json!({"theme": 3, "accent": "Blue"});

@@ -4054,6 +4054,52 @@ fn cropping_with_the_mouse() {
     assert!(pixel(&mut h, 0.4, 0.4)[0] > 150);
 }
 
+#[test]
+#[ignore]
+fn crop_starts_with_the_last_shape() {
+    let folder = Folder::new("crop-shape");
+    let file = folder.0.join("settings.json");
+    let load = || SettingsDialog::new(Some(file.clone()), None, None);
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    h.state_mut().settings = load();
+    let ratio = |h: &Harness<'_, App>| frame(h).aspect_ratio();
+    let mut crop = |shape: Option<&str>, end: Key| {
+        h.state_mut().crop = None;
+        // As after a restart.
+        h.state_mut().settings = load();
+        h.key_press(Key::R);
+        h.run();
+        let start = ratio(&h);
+        if let Some(shape) = shape {
+            h.get_by_label(shape).click();
+            h.run();
+        }
+        h.key_press(end);
+        h.run();
+        assert!(h.state().crop_tool.is_none());
+        start
+    };
+    let is_square = |ratio: f32| (ratio - 1.0).abs() < 0.01;
+    assert!(!is_square(crop(Some("1:1"), Key::Escape)));
+    assert!(!is_square(crop(Some("1:1"), Key::Enter)), "was cancelled");
+    assert!(is_square(crop(Some("Free"), Key::Enter)));
+    assert!(!is_square(crop(None, Key::Enter)));
+
+    // A photo with a crop keeps its own shape.
+    let own = Crop {
+        rect: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 0.5)),
+        ..Crop::WHOLE
+    };
+    h.state_mut().settings.set_crop_aspect(Some(1)).unwrap();
+    h.state_mut().crop = Some(own);
+    for _ in 0..2 {
+        h.key_press(Key::R);
+        h.run();
+    }
+    assert_eq!(h.state().crop, Some(own));
+    assert_eq!(h.state().settings.settings.crop_aspect, Some(1));
+}
+
 /// A wall with dark windows, by a camera that was pointed upwards by this angle.
 fn leaning_house(vertical: f64) -> image::RgbImage {
     let (sin, cos) = vertical.to_radians().sin_cos();
