@@ -1657,7 +1657,7 @@ impl ToolsPanel {
             false => ("☆", "Add to favorites"),
         };
         let name = format!("{hint}: {}", tool.name);
-        if icon_button(ui, center, icon, &name, hint, favorite).clicked() {
+        if icon_button(ui, center, icon, 15.0, &name, hint, favorite).clicked() {
             if favorite {
                 self.layout.favorites.remove(tool.name);
             } else {
@@ -1667,7 +1667,8 @@ impl ToolsPanel {
         let center = center - vec2(26.0, 0.0);
         if edited {
             let name = format!("Reset all of {}", tool.name);
-            if icon_button(ui, center, "⟲", &name, &name, false).clicked() {
+            // Smaller, as this symbol fills more of its font size than the star.
+            if icon_button(ui, center, "⟲", 13.0, &name, &name, false).clicked() {
                 tool.reset(photo);
             }
             // The crop always stays, like when comparing, and spots have no values.
@@ -1802,12 +1803,13 @@ fn icon_button(
     ui: &Ui,
     center: Pos2,
     icon: &str,
+    size: f32,
     name: &str,
     hint: &str,
     active: bool,
 ) -> Response {
     let (response, color) = icon_area(ui, center, name, hint, active);
-    let font = FontId::proportional(15.0);
+    let font = FontId::proportional(size);
     ui.painter()
         .text(center, Align2::CENTER_CENTER, icon, font, color);
     response
@@ -1840,8 +1842,9 @@ pub fn icon_area(
 }
 
 /// Painted, because the eye of the font is much smaller than the other icons.
+/// As wide as the star of the favorites.
 pub fn paint_eye(ui: &Ui, center: Pos2, color: Color32, crossed: bool) {
-    const HALF: Vec2 = vec2(8.0, 5.0);
+    const HALF: Vec2 = vec2(6.0, 4.0);
     const STEPS: i32 = 12;
     let lid = |step: i32, side: f32| {
         let x = step as f32 / STEPS as f32;
@@ -1851,14 +1854,14 @@ pub fn paint_eye(ui: &Ui, center: Pos2, color: Color32, crossed: bool) {
     let lower = (-STEPS..STEPS).map(|step| lid(-step, 1.0));
     let outline = upper.chain(lower).collect();
     let painter = ui.painter();
-    painter.add(Shape::closed_line(outline, Stroke::new(1.4_f32, color)));
+    painter.add(Shape::closed_line(outline, Stroke::new(1.2_f32, color)));
     if crossed {
-        let line = [center + vec2(-6.5, 6.5), center + vec2(6.5, -6.5)];
+        let line = [center + vec2(-5.0, 5.0), center + vec2(5.0, -5.0)];
         // A gap in the outline keeps it apart from the line.
-        painter.line_segment(line, Stroke::new(4.5_f32, theme::panel()));
-        painter.line_segment(line, Stroke::new(1.5_f32, color));
+        painter.line_segment(line, Stroke::new(3.8_f32, theme::panel()));
+        painter.line_segment(line, Stroke::new(1.3_f32, color));
     }
-    painter.circle_filled(center, 2.4, color);
+    painter.circle_filled(center, 1.9, color);
 }
 
 fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {
