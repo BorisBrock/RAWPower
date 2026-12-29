@@ -13,7 +13,8 @@
 <span style="left:76%;top:66.5%">9</span>
 </div>
 
-1.  **Open folder and settings.** The gear opens the [settings](../reference/settings.md).
+1.  **Open folder, import and settings.** "Import…" [copies photos](../guide/import.md) from a
+    memory card or camera. The gear opens the [settings](../reference/settings.md).
 2.  **Folder.** Its name and number of photos. "Filter" shows only photos with
     [certain ratings](../guide/rate.md#filter), and "Group" shows
     [which ones belong together](../guide/rate.md#group-photos).

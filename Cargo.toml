@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/BorisBrock/RAWPower"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.33.3", features = ["wgpu"] }
 dirs = "6"
 flate2 = "1.1"
@@ -24,6 +25,7 @@ rfd = "0.15"
 roxmltree = "0.21"
 serde_json = "1"
 sha2 = "0.10"
+sysinfo = { version = "0.38", default-features = false, features = ["disk"] } # Newer ones need Rust 1.95.
 trash = { version = "5.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 ureq = { version = "3.3", default-features = false, features = ["native-tls"] }
 

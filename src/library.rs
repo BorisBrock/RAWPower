@@ -29,6 +29,9 @@ use crate::{
 /// Columns are added or removed to keep cells near this width.
 const CELL_WIDTH: f32 = 130.0;
 const GAP: f32 = 8.0;
+const IMPORT_WIDTH: f32 = 84.0;
+/// From this width on, there is room for all buttons in one row.
+const WIDE: f32 = 240.0;
 const NAME_HEIGHT: f32 = 20.0;
 /// Of each line in the title above a group.
 const TITLE_LINE: f32 = 17.0;
@@ -140,6 +143,8 @@ pub struct Library {
     trash_requested: bool,
     /// Set when the user wants to open the settings.
     settings_requested: bool,
+    /// Set when the user wants to import photos.
+    import_requested: bool,
     /// Set when the user chose this in the menu of a photo.
     edits_request: Option<EditsRequest>,
     /// Set when the user wants to export the selected photo.
@@ -182,6 +187,7 @@ impl Library {
             changed: HashMap::new(),
             trash_requested: false,
             settings_requested: false,
+            import_requested: false,
             edits_request: None,
             export_requested: false,
             can_paste: false,
@@ -509,6 +515,11 @@ impl Library {
         std::mem::take(&mut self.settings_requested)
     }
 
+    /// Whether the user just chose to import photos.
+    pub fn take_import_request(&mut self) -> bool {
+        std::mem::take(&mut self.import_requested)
+    }
+
     /// What the user just chose to do with the edits of the selected photo.
     pub fn take_edits_request(&mut self) -> Option<EditsRequest> {
         self.edits_request.take()
@@ -590,19 +601,30 @@ impl Library {
     }
 
     /// Shows the panel; returns true if the user wants to open a folder. The
-    /// shortcuts are for that, and for the settings.
-    pub fn ui(&mut self, ui: &mut Ui, can_open: bool, shortcuts: [&str; 2]) -> bool {
+    /// shortcuts are for that, for the import and for the settings.
+    pub fn ui(&mut self, ui: &mut Ui, can_open: bool, shortcuts: [&str; 3]) -> bool {
         self.receive(ui.ctx());
         ui.spacing_mut().item_spacing.y = 8.0;
         let size = vec2(ui.available_width(), 32.0);
+        let [open, import, settings] = shortcuts;
+        let import_button = |ui: &mut Ui, width: f32| {
+            let button = Button::new(RichText::new("Import…").size(14.0));
+            ui.add_enabled_ui(can_open, |ui| ui.add_sized(vec2(width, 32.0), button))
+                .inner
+                .on_hover_text(format!("From a memory card or camera ({import})"))
+                .clicked()
+        };
+        let is_wide = size.x >= WIDE;
         // From the right, so that the first button gets exactly what is left.
         let layout = Layout::right_to_left(Align::Center);
         let row = ui.allocate_ui_with_layout(size, layout, |ui| {
-            let [open, settings] = shortcuts;
             let gear = Button::new(RichText::new("⚙").size(16.0)).min_size(vec2(32.0, 32.0));
             let gear = ui.add(gear).on_hover_text(format!("Settings ({settings})"));
             gear.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Settings"));
             self.settings_requested |= gear.clicked();
+            if is_wide {
+                self.import_requested |= import_button(ui, IMPORT_WIDTH);
+            }
             ui.add_enabled_ui(can_open, |ui| {
                 let button = Button::new(RichText::new("Open folder…").size(14.0));
                 ui.add_sized(ui.available_size(), button)
@@ -612,6 +634,9 @@ impl Library {
             .inner
         });
         let open = row.inner;
+        if !is_wide {
+            self.import_requested |= import_button(ui, size.x);
+        }
 
         if let Some(folder) = self.folder.clone() {
             self.header(ui, &folder);
@@ -1154,19 +1179,20 @@ fn star_text(stars: u8) -> String {
     "★".repeat(stars.into())
 }
 
+pub fn is_raw(path: &Path) -> bool {
+    let supported = rawler::decoders::supported_extensions();
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
+}
+
 fn scan(folder: &Path) -> Scan {
     let entries = std::fs::read_dir(folder).map_err(|e| format!("Could not open folder: {e}"))?;
-    let supported = rawler::decoders::supported_extensions();
     let files: HashSet<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
     // Without hidden files, such as the ones macOS leaves on memory cards.
     let visible = || {
         files
             .iter()
             .filter(|path| !file_name(path).starts_with('.'))
-    };
-    let is_raw = |path: &Path| {
-        let extension = path.extension().and_then(|ext| ext.to_str());
-        extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
     };
     let raws = visible().filter(|path| is_raw(path));
     let raw_stems: HashSet<PathBuf> = raws.map(|path| path.with_extension("")).collect();

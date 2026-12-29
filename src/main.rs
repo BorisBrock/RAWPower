@@ -16,6 +16,8 @@ mod groups;
 mod heal;
 mod histogram;
 mod icon;
+mod import;
+mod import_dialog;
 mod info;
 mod jpeg;
 mod layers;
@@ -68,6 +70,7 @@ use export_dialog::{Answer, ExportDialog, Scope};
 use gpu::{GpuPhoto, Output, Renderer};
 use heal::Spots;
 use histogram::{Clipping, Histogram};
+use import_dialog::ImportDialog;
 use info::InfoLoader;
 use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_STEP};
 use library::{EditsRequest, Library};
@@ -87,6 +90,7 @@ use viewer::{Controls, View};
 
 const TITLE: &str = "Raw Power";
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const IMPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
 const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
 const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 const FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
@@ -139,6 +143,8 @@ const SAVE_DELAY: f64 = 0.5;
 enum Pick {
     Open,
     Export,
+    ImportFrom,
+    ImportTo,
 }
 
 /// Something Ctrl+Z takes back.
@@ -168,7 +174,8 @@ struct App {
     settings: SettingsDialog,
     exporter: Exporter,
     export_dialog: ExportDialog,
-    /// Set while asking whether to stop the export by closing the app.
+    import_dialog: ImportDialog,
+    /// Set while asking whether to stop the export or import by closing the app.
     confirm_close: bool,
     info: InfoLoader,
     tools: ToolsPanel,
@@ -251,6 +258,7 @@ impl App {
             auto: renderer.clone().map(Auto::new),
             exporter: Exporter::new(ctx, renderer.clone()),
             export_dialog: ExportDialog::new(None),
+            import_dialog: ImportDialog::new(None),
             confirm_close: false,
             renderer: renderer.clone(),
             denoiser: None,
@@ -359,6 +367,8 @@ impl App {
         let (title, folder) = match pick {
             Pick::Open => ("Open folder", self.start_folder()),
             Pick::Export => ("Export to", self.export_dialog.start_folder()),
+            Pick::ImportFrom => ("Import from", self.import_dialog.source()),
+            Pick::ImportTo => ("Import to", self.import_dialog.target()),
         };
         let mut dialog = rfd::AsyncFileDialog::new()
             .set_title(title)
@@ -388,6 +398,12 @@ impl App {
                     match (folder, pick) {
                         (Some(folder), Pick::Open) => self.open(ctx, folder),
                         (Some(folder), Pick::Export) => self.export_dialog.set_folder(folder),
+                        (Some(folder), Pick::ImportFrom) => {
+                            self.import_dialog.set_source(ctx, folder);
+                        }
+                        (Some(folder), Pick::ImportTo) => {
+                            self.import_dialog.set_target(ctx, folder);
+                        }
                         (None, _) => {}
                     }
                 }
@@ -412,10 +428,14 @@ impl App {
             .show(ctx, |ui| {
                 export_dialog::status(ui, &self.exporter);
                 self.show_dust_status(ui);
-                let shortcuts = [&OPEN, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
+                let shortcuts =
+                    [&OPEN, &IMPORT, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
                 let shortcuts = shortcuts.each_ref().map(String::as_str);
                 open |= self.library.ui(ui, can_open, shortcuts);
             });
+        if self.library.take_import_request() {
+            self.import_dialog.open(ctx);
+        }
         if self.library.take_settings_request() {
             self.settings.open(ctx);
         }
@@ -443,6 +463,7 @@ impl App {
             self.open_export();
         }
         let choose_folder = self.show_export_dialog(ctx) && can_open;
+        let import_pick = self.show_import_dialog(ctx).filter(|_| can_open);
         self.show_close_dialog(ctx);
         // While a folder is being read, the last photos are kept.
         if let Some(loader) = &mut self.loader
@@ -521,6 +542,9 @@ impl App {
         if choose_folder {
             return Some(Pick::Export);
         }
+        if import_pick.is_some() {
+            return import_pick;
+        }
         (open && can_open).then_some(Pick::Open)
     }
 
@@ -552,6 +576,19 @@ impl App {
         false
     }
 
+    /// Returns what the user wants to choose a folder for.
+    fn show_import_dialog(&mut self, ctx: &egui::Context) -> Option<Pick> {
+        match self.import_dialog.show(ctx)? {
+            import_dialog::Answer::ChooseSource => return Some(Pick::ImportFrom),
+            import_dialog::Answer::ChooseTarget => return Some(Pick::ImportTo),
+            import_dialog::Answer::Open(folder) => self.open(ctx, folder),
+            import_dialog::Answer::NotSaved(error) => {
+                self.warning = Some(format!("Could not remember the folder: {error}"));
+            }
+        }
+        None
+    }
+
     fn export(&mut self, current: PathBuf, scope: Scope) {
         if let Err(error) = self.export_dialog.save() {
             self.warning = Some(format!("Could not remember the export settings: {error}"));
@@ -573,12 +610,11 @@ impl App {
         });
     }
 
-    /// Asks before closing the app would stop an export.
+    /// Asks before closing the app would stop an export or import.
     fn show_close_dialog(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.exporter.is_running()
-            && !self.confirm_close
-        {
+        let is_importing = self.import_dialog.is_importing();
+        let is_busy = is_importing || self.exporter.is_running();
+        if ctx.input(|i| i.viewport().close_requested()) && is_busy && !self.confirm_close {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.confirm_close = true;
         }
@@ -588,10 +624,15 @@ impl App {
         let (mut confirmed, mut cancelled) = (false, false);
         let modal = egui::Modal::new("close".into()).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new("Stop the export?").size(16.0));
+            let (job, done) = match is_importing {
+                true => ("import", "copied"),
+                false => ("export", "exported"),
+            };
+            ui.label(RichText::new(format!("Stop the {job}?")).size(16.0));
             ui.add_space(4.0);
-            let text = "Not all photos are exported yet. If you close the app now, the rest \
-                will be missing.";
+            let text = format!(
+                "Not all photos are {done} yet. If you close the app now, the rest will be missing."
+            );
             ui.label(RichText::new(text).color(theme::text_dim()));
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -601,11 +642,12 @@ impl App {
         });
         if confirmed {
             self.exporter.cancel();
+            self.import_dialog.cancel();
             // `confirm_close` stays set, so it is not asked again.
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if cancelled || modal.should_close() {
             self.confirm_close = false;
-        } else if !self.exporter.is_running() {
+        } else if !is_busy {
             // Finished while asking, so there is nothing to stop.
             self.confirm_close = false;
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1219,12 +1261,17 @@ impl App {
             || self.confirm_close
             || self.settings.is_open()
             || self.export_dialog.is_open()
+            || self.import_dialog.is_open()
         {
             return false;
         }
         let pressed = |shortcut| ctx.input_mut(|i| i.consume_shortcut(shortcut));
         if pressed(&SETTINGS) {
             self.settings.open(ctx);
+            return false;
+        }
+        if pressed(&IMPORT) {
+            self.import_dialog.open(ctx);
             return false;
         }
         if pressed(&EXPORT) {
@@ -2148,6 +2195,7 @@ fn main() -> eframe::Result {
                 app.tools = ToolsPanel::load(folder.join("raw-power/tools.json"));
                 let options = folder.join("raw-power/export.json");
                 app.export_dialog = ExportDialog::new(Some(options));
+                app.import_dialog = ImportDialog::new(Some(folder.join("raw-power/import.json")));
                 app.load_last_folder(folder.join("raw-power/last-folder.txt"));
             }
             let path = std::env::args_os().nth(1).map(PathBuf::from);

@@ -30,6 +30,7 @@ use crate::{
     groups::Grouping,
     heal::{Method, Spot, Spots, to_units},
     histogram::Histogram,
+    import_dialog::ImportDialog,
     info::Info,
     layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
@@ -5046,6 +5047,123 @@ fn exporting_a_real_photo() {
         println!("roughness: {noisy}, denoised {clean}");
         assert!(clean < noisy);
     }
+}
+
+/// Opens the dialog for a card with six photos, of which `b` was imported before.
+fn open_import(h: &mut Harness<'_, App>, folder: &Folder) {
+    let card = folder.0.join("card/DCIM/100");
+    fs::create_dir_all(&card).unwrap();
+    for (i, name) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+        let raw = fake_raw([40, 30 * i as u8, 200], 1);
+        fs::write(card.join(format!("{name}.ARW")), raw).unwrap();
+    }
+    fs::write(card.join("g.MP4"), "").unwrap();
+    let photos = folder.0.join("photos/before");
+    fs::create_dir_all(&photos).unwrap();
+    fs::copy(card.join("b.ARW"), photos.join("b.ARW")).unwrap();
+
+    h.state_mut().import_dialog = ImportDialog::new(Some(folder.0.join("import.json")));
+    // Not what is connected to this computer.
+    h.state_mut().import_dialog.devices = Vec::new;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    h.run_steps(3);
+    assert!(h.state().import_dialog.is_open());
+    let ctx = h.ctx.clone();
+    let dialog = &mut h.state_mut().import_dialog;
+    dialog.set_target(&ctx, folder.0.join("photos"));
+    dialog.set_source(&ctx, folder.0.join("card"));
+    wait_until(h, |app| {
+        app.import_dialog.is_ready() && app.import_dialog.loaded_count() == 6
+    });
+    h.run_steps(3);
+}
+
+#[test]
+fn chosen_photos_are_imported_and_opened() {
+    let folder = Folder::new("import");
+    let mut h = app(0.0);
+    open_import(&mut h, &folder);
+    // Those that were imported before are left out.
+    let selected = |h: &Harness<'_, App>| h.state().import_dialog.selected();
+    assert_eq!(selected(&h), [true, false, true, true, true, true]);
+    assert!(h.query_by_label("Will not be copied: 1 video").is_some());
+
+    // Shift changes all since the last click.
+    h.get_by_label("c.ARW").click();
+    h.run_steps(3);
+    h.get_by_label("e.ARW").click_modifiers(Modifiers::SHIFT);
+    h.run_steps(3);
+    assert_eq!(selected(&h), [true, false, false, false, false, true]);
+    h.get_by_label("Import 2 photos").click();
+    h.run_steps(3);
+    wait_until(&mut h, |app| {
+        !app.import_dialog.is_open() && !app.library.is_scanning() && app.current.is_some()
+    });
+    assert_eq!(h.state().library.photo_count(), 2);
+    assert_eq!(current(&h), "a.ARW");
+    let opened = h.state().last_folder.clone().unwrap();
+    assert_eq!(opened.parent().unwrap(), folder.0.join("photos"));
+    let copy = fs::read(opened.join("f.ARW")).unwrap();
+    assert_eq!(
+        copy,
+        fs::read(folder.0.join("card/DCIM/100/f.ARW")).unwrap()
+    );
+
+    // The next import knows the folder, and what was imported now.
+    let dialog = ImportDialog::new(Some(folder.0.join("import.json")));
+    assert_eq!(dialog.target(), Some(folder.0.join("photos").as_path()));
+    open_import(&mut h, &folder);
+    assert_eq!(selected(&h), [false, false, true, true, true, false]);
+    h.get_by_label("Select none").click();
+    h.run_steps(3);
+    // There is nothing to do.
+    press(&mut h, Key::Enter);
+    assert!(h.state().import_dialog.is_open() && !h.state().import_dialog.is_importing());
+    press(&mut h, Key::Escape);
+    assert!(!h.state().import_dialog.is_open());
+}
+
+#[test]
+fn import_button_fits_into_narrow_panels() {
+    let mut h = app(0.0);
+    let rect = |h: &Harness<'_, App>, name: &str| h.get_by_label(name).rect();
+    assert_eq!(rect(&h, "Import…").top(), rect(&h, "Open folder…").top());
+    drag(
+        &mut h,
+        pos2(310.0, 500.0),
+        pos2(100.0, 500.0),
+        Modifiers::NONE,
+    );
+    let (import, open) = (rect(&h, "Import…"), rect(&h, "Open folder…"));
+    assert!(import.top() >= open.bottom(), "{import} {open}");
+    assert!(import.right() < 175.0 && open.width() > 90.0, "{open}");
+}
+
+/// Writes pictures of the import to target.
+#[test]
+#[ignore]
+fn import_screenshot() {
+    let folder = Folder::new("import-screenshot");
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let save = |h: &mut Harness<'_, App>, name: &str| {
+        h.run_steps(10);
+        let image = h.render().unwrap();
+        image.save(format!("target/import-{name}.png")).unwrap();
+    };
+    h.state_mut().import_dialog.devices = Vec::new;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    save(&mut h, "empty");
+    press(&mut h, Key::Escape);
+    open_import(&mut h, &folder);
+    save(&mut h, "dialog");
+    h.set_size(vec2(900.0, 500.0));
+    save(&mut h, "small-window");
+    h.set_size(SIZE);
+    h.run_steps(3);
+    fs::remove_file(folder.0.join("card/DCIM/100/d.ARW")).unwrap();
+    press(&mut h, Key::Enter);
+    wait_until(&mut h, |app| !app.import_dialog.is_importing());
+    save(&mut h, "failed");
 }
 
 /// Writes pictures of the export to target.

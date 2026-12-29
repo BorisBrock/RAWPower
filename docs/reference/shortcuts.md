@@ -7,6 +7,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Action | Keys |
 |---|---|
 | Open a folder | ++ctrl+o++ |
+| Import photos | ++ctrl+i++ |
 | Export | ++ctrl+e++ |
 | Open the settings | ++ctrl+comma++ |
 | Search the tools, or the settings while they are open | ++ctrl+f++ |
@@ -25,6 +26,13 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |
 | Rate, reject, copy, paste, reset or export | Right-click in the list |
+
+## Import
+
+| Action | Keys or mouse |
+|---|---|
+| Select a photo, or leave it out | Click |
+| Change all since the last click | ++shift++ and click |
 
 ## View
 
