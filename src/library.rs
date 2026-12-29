@@ -424,6 +424,11 @@ impl Library {
         self.scan.is_some()
     }
 
+    /// Whether a folder is open that has no photos.
+    pub fn is_empty(&self) -> bool {
+        self.folder.is_some() && self.error.is_none() && self.photos.is_empty()
+    }
+
     pub fn all_hidden(&self) -> bool {
         self.shown.is_empty() && !self.photos.is_empty()
     }

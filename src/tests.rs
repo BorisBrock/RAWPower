@@ -526,11 +526,17 @@ fn last_folder_is_opened_at_start() {
 }
 
 #[test]
-fn hint_opens_a_folder() {
+fn start_screen_opens_a_folder_or_imports() {
     let mut h = app(0.0);
     let ctx = h.ctx.clone();
-    let hint = h.get_by_label("Open a folder to start").rect();
-    assert!(hint.height() > 20.0 && hint.width() < 400.0, "{hint}");
+    h.state_mut().import_dialog.devices = Vec::new;
+    let open = h
+        .get_by_label("Open folder: Photos on this computer")
+        .rect();
+    let import = h
+        .get_by_label("Import: From a memory card or camera")
+        .rect();
+    assert!(!open.intersects(import), "{open} {import}");
     let mut click_at = |pos: Pos2| {
         h.hover_at(pos);
         h.step();
@@ -548,8 +554,10 @@ fn hint_opens_a_folder() {
         }
         pick
     };
-    assert!(click_at(hint.center_bottom() + vec2(0.0, 40.0)).is_none());
-    assert!(matches!(click_at(hint.center()), Some(crate::Pick::Open)));
+    assert!(click_at(open.center_bottom() + vec2(0.0, 40.0)).is_none());
+    assert!(matches!(click_at(open.center()), Some(crate::Pick::Open)));
+    assert!(click_at(import.center()).is_none());
+    assert!(h.state().import_dialog.is_open());
 }
 
 fn type_text(h: &mut Harness<'_, App>, text: &str) {

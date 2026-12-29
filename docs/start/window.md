@@ -21,7 +21,8 @@
 3.  **Photos.** Right-click one to rate it, or to copy its edits.
 4.  **Toolbar.** Zoom at the left, [export](../guide/export.md) at the right, and the
     [buttons for editing](#the-buttons-for-editing) in the middle.
-5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse.
+5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse. Without photos, it has
+    buttons to open a folder or to import.
 6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
 7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are,
     [what is lost](../guide/view.md#find-lost-highlights-and-shadows), and the camera settings.

@@ -69,8 +69,8 @@ use crop::{Action, Crop, CropTool};
 use denoise::Denoiser;
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Key,
-    KeyboardShortcut, Layout, Link, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
-    TextEdit, TopBottomPanel, Ui, UiBuilder, ViewportCommand, pos2,
+    KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
+    TextEdit, TopBottomPanel, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, WidgetType, pos2,
     text_selection::LabelSelectionState, vec2,
 };
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
@@ -1988,7 +1988,7 @@ impl App {
     }
 
     /// Shown instead of a photo. Returns true if the user wants to open a folder.
-    fn start_hint(&self, ui: &mut Ui, area: Rect, can_open: bool) -> bool {
+    fn start_hint(&mut self, ui: &mut Ui, area: Rect, can_open: bool) -> bool {
         if self.library.is_reading() {
             // A photo is about to appear.
             return false;
@@ -1998,16 +1998,37 @@ impl App {
             show_message(ui, area, message, theme::text_dim(), false);
             return false;
         }
-        let (text, font) = ("Open a folder to start", FontId::proportional(24.0));
-        let width = (area.width() - 40.0).max(100.0);
-        let galley = ui
-            .painter()
-            .layout(text.to_owned(), font.clone(), theme::accent(), width);
-        // Only the text can be clicked, not the whole area.
-        let rect = Align2::CENTER_CENTER.anchor_size(area.center(), galley.size());
-        let link = Link::new(RichText::new(text).font(font).color(theme::accent()));
-        ui.add_enabled_ui(can_open, |ui| ui.put(rect.expand(1.0), link).clicked())
-            .inner
+        let heading = match self.library.is_empty() {
+            true => "No photos in this folder",
+            false => "Where are your photos?",
+        };
+        let gap = 16.0;
+        let is_wide = area.width() >= 2.0 * START_BUTTON.x + 3.0 * gap;
+        let step = match is_wide {
+            true => vec2(START_BUTTON.x + gap, 0.0),
+            false => vec2(0.0, START_BUTTON.y + gap),
+        };
+        let buttons = Align2::CENTER_CENTER.anchor_size(area.center(), START_BUTTON + step);
+        ui.painter().with_clip_rect(area).text(
+            buttons.center_top() - vec2(0.0, 24.0),
+            Align2::CENTER_BOTTOM,
+            heading,
+            FontId::proportional(24.0),
+            theme::text(),
+        );
+        let first = Rect::from_min_size(buttons.min, START_BUTTON);
+        let [open, import] = [&OPEN, &IMPORT].map(|shortcut| ui.ctx().format_shortcut(shortcut));
+        ui.add_enabled_ui(can_open, |ui| {
+            let texts = ["Import", "From a memory card or camera", &import];
+            if start_button(ui, first.translate(step), Symbol::MemoryCard, texts, false) {
+                self.import_dialog.open(ui.ctx());
+                // The dialog is drawn before this.
+                ui.ctx().request_repaint();
+            }
+            let texts = ["Open folder", "Photos on this computer", &open];
+            start_button(ui, first, Symbol::Folder, texts, true)
+        })
+        .inner
     }
 
     fn canvas(&mut self, ui: &mut Ui, clipping: Clipping) {
@@ -2263,6 +2284,42 @@ fn show_spinner(ui: &Ui, center: egui::Pos2, radius: f32) {
     ui.painter().circle_filled(center, radius, theme::panel());
     let spinner = Spinner::new().color(theme::accent());
     spinner.paint_at(ui, Rect::from_center_size(center, vec2(radius, radius)));
+}
+
+/// Size of the buttons that are shown without a folder.
+const START_BUTTON: Vec2 = vec2(220.0, 150.0);
+
+/// A large button with an icon, a title, a description and a shortcut. Returns true if
+/// it was clicked.
+fn start_button(ui: &mut Ui, rect: Rect, symbol: Symbol, texts: [&str; 3], is_main: bool) -> bool {
+    let button = Button::new("");
+    let (button, color, dim) = match is_main {
+        true => {
+            let color = theme::on_accent();
+            (button.fill(theme::accent()), color, color)
+        }
+        false => (button, theme::text(), theme::text_dim()),
+    };
+    let response = ui.put(rect, button.corner_radius(8.0));
+    let [title, description, shortcut] = texts;
+    let is_enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let label = format!("{title}: {description}");
+        WidgetInfo::labeled(WidgetType::Button, is_enabled, label)
+    });
+    let icon = Rect::from_center_size(rect.center() - vec2(0.0, 40.0), Vec2::splat(40.0));
+    symbol.paint(ui.painter(), icon, color);
+    for (text, size, color, y) in [
+        (title, 18.0, color, 5.0),
+        (description, 13.0, dim, 31.0),
+        (shortcut, 12.0, dim, 53.0),
+    ] {
+        let pos = rect.center() + vec2(0.0, y);
+        let font = FontId::proportional(size);
+        ui.painter()
+            .text(pos, Align2::CENTER_CENTER, text, font, color);
+    }
+    response.clicked()
 }
 
 fn show_message(ui: &Ui, area: Rect, message: &str, color: Color32, card: bool) {

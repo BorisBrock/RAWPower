@@ -1,4 +1,4 @@
-//! The icons of the toolbar. They are painted, as the font has only a few of
+//! The icons of the toolbar and the start screen. They are painted, as the font has only a few of
 //! them, in different sizes and styles.
 
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -36,6 +36,8 @@ pub enum Symbol {
     /// The same arrow down: puts them onto the photo.
     Paste,
     Reset,
+    Folder,
+    MemoryCard,
 }
 
 /// A button of the toolbar with an icon.
@@ -106,7 +108,7 @@ impl Widget for SymbolButton {
 }
 
 impl Symbol {
-    fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+    pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
         let pen = Pen {
             painter,
             rect,
@@ -161,6 +163,28 @@ impl Symbol {
                 // Counterclockwise, like the arrows of the sliders.
                 pen.line(&arc((12.0, 12.5), 8.5, 1.12 * PI, 2.8 * PI));
                 pen.line(&[(3.5, 3.5), (3.9, 9.6), (10.0, 9.2)]);
+            }
+            Self::Folder => {
+                // With a tab at the top left.
+                let mut outline = rounded((2.0, 6.5), (22.0, 20.0), 2.0);
+                let right = outline.split_off(outline.len() / 4 * 3);
+                outline.truncate(outline.len() / 3 * 2);
+                outline.extend(arc((4.0, 6.0), 2.0, PI, 1.5 * PI));
+                outline.extend([(9.0, 4.0), (11.5, 6.5)]);
+                outline.extend(right);
+                pen.closed(outline);
+                pen.line(&[(2.0, 10.5), (22.0, 10.5)]);
+            }
+            Self::MemoryCard => {
+                // An SD card: one corner is cut off, and it has contacts.
+                let mut outline = rounded((4.5, 2.0), (19.5, 22.0), 2.0);
+                outline.truncate(outline.len() / 2);
+                outline.extend([(4.5, 8.0), (10.5, 2.0)]);
+                outline.extend(arc((17.5, 4.0), 2.0, 1.5 * PI, 2.0 * PI));
+                pen.closed(outline);
+                for x in [11.0, 13.75, 16.5] {
+                    pen.line(&[(x, 5.5), (x, 9.0)]);
+                }
             }
         }
     }

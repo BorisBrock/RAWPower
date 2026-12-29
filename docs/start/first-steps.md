@@ -3,10 +3,10 @@
 Edit your first photo in five minutes. Nothing here can damage it: the app never
 changes the photo itself.
 
-1.  **Open a folder.** Click "Open folder…" or press ++ctrl+o++. The RAW and JPEG
+1.  **Open a folder.** Click "Open folder" or press ++ctrl+o++. The RAW and JPEG
     photos in it appear on the left. Photos in subfolders are not shown. Next time,
     the app [opens this folder](../reference/settings.md#general) by itself. If the photos are
-    still on a memory card, [import them](../guide/import.md) first.
+    still on a memory card, click "Import" to [copy them](../guide/import.md) first.
 
 2.  **Choose a photo.** Click one, or use the arrow keys. A small spinner in the
     corner means that you see the preview while the full photo is loading.
