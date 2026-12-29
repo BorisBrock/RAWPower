@@ -24,21 +24,33 @@ use crate::{
 };
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+/// The start page of the help. The others are below it.
+pub const HELP: &str = "https://borisbrock.github.io/RawPower/";
+pub const FIRST_STEPS: &str = "start/first-steps/";
+/// Names and addresses of the pages the dialog links to.
+const HELP_PAGES: [(&str, &str); 4] = [
+    ("All topics", ""),
+    ("First steps", FIRST_STEPS),
+    ("Keyboard and mouse", "reference/shortcuts/"),
+    ("Troubleshooting", "reference/troubleshooting/"),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Group {
     General,
     Storage,
+    Help,
     About,
 }
 
 impl Group {
-    const ALL: [Self; 3] = [Self::General, Self::Storage, Self::About];
+    const ALL: [Self; 4] = [Self::General, Self::Storage, Self::Help, Self::About];
 
     fn name(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Storage => "Storage",
+            Self::Help => "Help",
             Self::About => "About",
         }
     }
@@ -51,6 +63,7 @@ enum Content {
     ReopenFolder,
     /// Position in `SettingsDialog::caches`.
     Cache(usize),
+    Help,
     Version,
     Links,
 }
@@ -63,7 +76,7 @@ struct Entry {
     content: Content,
 }
 
-const ENTRIES: [Entry; 7] = [
+const ENTRIES: [Entry; 8] = [
     Entry {
         name: "Theme",
         keywords: "appearance dark light mode color colour",
@@ -93,6 +106,13 @@ const ENTRIES: [Entry; 7] = [
         keywords: "cache folder clean clear delete disk space noise reduction",
         group: Group::Storage,
         content: Content::Cache(1),
+    },
+    Entry {
+        name: "Online help",
+        keywords: "manual documentation guide tutorial first steps keyboard mouse shortcuts keys \
+                   troubleshooting problem f1",
+        group: Group::Help,
+        content: Content::Help,
     },
     Entry {
         name: "Raw Power",
@@ -417,6 +437,15 @@ impl SettingsDialog {
             Content::Cache(index) => {
                 if self.cache(ui, index) {
                     self.measure(ui.ctx(), index, true);
+                }
+            }
+            Content::Help => {
+                ui.label(dim(
+                    "Opens in your browser. You can also press F1 at any time.",
+                ));
+                for (name, page) in HELP_PAGES {
+                    let address = format!("{HELP}{page}");
+                    ui.hyperlink_to(name, &address).on_hover_text(&address);
                 }
             }
             Content::Version => {

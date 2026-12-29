@@ -26,6 +26,11 @@ photos, edits and ratings are not affected.
 
 If they grow beyond that, the app removes some of them itself.
 
+## Help
+
+Links to the most important pages of this help. They open in your browser. ++f1++ opens
+the help at any time.
+
 ## About
 
 Shows the version, and links to the project and to the page for reporting problems.

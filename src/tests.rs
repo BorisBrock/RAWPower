@@ -37,7 +37,7 @@ use crate::{
     picker::{Area, Picking},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
-    settings::SettingsDialog,
+    settings::{HELP, SettingsDialog},
     theme::{self, Accent, Look, Theme},
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING, Kind,
@@ -643,6 +643,44 @@ fn settings_can_be_searched() {
     h.key_press(Key::Escape);
     h.run();
     assert!(!h.state().settings.is_open());
+}
+
+#[test]
+fn help_opens_in_the_browser() {
+    fn opened(h: &Harness<'_, App>) -> Vec<String> {
+        let commands = h.output().platform_output.commands.iter();
+        let urls = commands.filter_map(|command| match command {
+            eframe::egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        });
+        urls.collect()
+    }
+    let [f1, released] = [true, false].map(|pressed| Event::Key {
+        key: Key::F1,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    let mut h = app(0.0);
+    assert!(h.query_by_label("New here? Read the first steps").is_some());
+    h.event(f1.clone());
+    h.step();
+    assert_eq!(opened(&h), [HELP]);
+    // Still held down.
+    h.event(f1.clone());
+    h.step();
+    assert!(opened(&h).is_empty());
+    h.event(released);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Help").click();
+    h.run();
+    assert!(h.query_by_label("Keyboard and mouse").is_some());
+    // The dialog does not get in the way.
+    h.event(f1);
+    h.step();
+    assert_eq!(opened(&h), [HELP]);
 }
 
 #[test]
@@ -4643,7 +4681,7 @@ fn settings_screenshot() {
         h.run_steps(5);
         choose_theme(&h, theme);
         h.run_steps(5);
-        for group in ["General", "Storage", "About"] {
+        for group in ["General", "Storage", "Help", "About"] {
             h.get_by_role_and_label(Role::Button, group).click();
             save(&mut h, &format!("{}-{group}", theme.name()).to_lowercase());
         }

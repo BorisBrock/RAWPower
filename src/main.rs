@@ -90,7 +90,7 @@ use network::{Engine, Model};
 use picker::{Area, Picker, Picking};
 use retouch::{Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
-use settings::SettingsDialog;
+use settings::{FIRST_STEPS, HELP, SettingsDialog};
 use sidecar::{Done, Edits, Saver};
 use smart::{MaskFinder, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
@@ -101,6 +101,8 @@ use tools::{
 use viewer::{Controls, View};
 
 const TITLE: &str = "Raw Power";
+/// Opens the help in the browser.
+const SHOW_HELP: Key = Key::F1;
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const IMPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
 const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
@@ -1482,6 +1484,21 @@ impl App {
 
     /// Returns true if the user wants to open a folder.
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
+        // Also in dialogs and while typing. Holding the key must not open it many times.
+        let is_help = |event: &egui::Event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: SHOW_HELP,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        };
+        if ctx.input(|i| i.events.iter().any(is_help)) {
+            ctx.open_url(egui::OpenUrl::new_tab(HELP));
+        }
         if self.confirm_trash.is_some()
             || self.confirm_download
             || self.confirm_smart.is_some()
@@ -2016,6 +2033,13 @@ impl App {
             FontId::proportional(24.0),
             theme::text(),
         );
+        let below = Rect::from_center_size(
+            buttons.center_bottom() + vec2(0.0, 32.0),
+            vec2(START_BUTTON.x, 20.0),
+        );
+        let address = format!("{HELP}{FIRST_STEPS}");
+        let link = egui::Hyperlink::from_label_and_url("New here? Read the first steps", &address);
+        ui.put(below, link).on_hover_text(&address);
         let first = Rect::from_min_size(buttons.min, START_BUTTON);
         let [open, import] = [&OPEN, &IMPORT].map(|shortcut| ui.ctx().format_shortcut(shortcut));
         ui.add_enabled_ui(can_open, |ui| {

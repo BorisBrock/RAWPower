@@ -22,13 +22,15 @@
 4.  **Toolbar.** Zoom at the left, [export](../guide/export.md) at the right, and the
     [buttons for editing](#the-buttons-for-editing) in the middle.
 5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse. Without photos, it has
-    buttons to open a folder or to import.
+    buttons to open a folder or to import, and a link to the [first steps](first-steps.md).
 6.  **Search.** Finds tools, also by problem: try "too dark" or "crooked".
 7.  **Histogram.** Shows how many dark (left) and bright (right) pixels there are,
     [what is lost](../guide/view.md#find-lost-highlights-and-shadows), and the camera settings.
 8.  **Navigator.** Shows which part of the photo you see.
 9.  **Tabs with tools.** They change the whole photo, or the selected
     [layer](../guide/layers.md) in the list above. A dot marks tabs and tools you have used on this photo.
+
+Press ++f1++ at any time to open this help.
 
 You can drag the lines between the three areas to make the side panels wider or
 narrower.

@@ -9,6 +9,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Open a folder | ++ctrl+o++ |
 | Import photos | ++ctrl+i++ |
 | Export | ++ctrl+e++ |
+| Open this help | ++f1++ |
 | Open the settings | ++ctrl+comma++ |
 | Search the tools, or the settings while they are open | ++ctrl+f++ |
 | Undo | ++ctrl+z++ |
