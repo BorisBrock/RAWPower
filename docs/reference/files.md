@@ -34,6 +34,9 @@ DSC00412.ARW.rawpower.json
     }
     ```
 
+If an [AI agent](../guide/ai-agents.md) has changed a photo, the file also has an entry `agent`.
+It keeps what was there before, so that the agent can take its changes back.
+
 ## Files of the app
 
 === "Linux"
@@ -45,6 +48,7 @@ DSC00412.ARW.rawpower.json
     | Settings for the export | `~/.config/raw-power/export.json` |
     | Folder for imports | `~/.config/raw-power/import.json` |
     | Last folder | `~/.config/raw-power/last-folder.txt` |
+    | Tells AI agents that the app is open | `~/.config/raw-power/app.lock` |
     | Network for noise reduction | `~/.local/share/raw-power/models` |
     | Thumbnails | `~/.cache/raw-power/thumbnails` |
     | Denoised photos | `~/.cache/raw-power/denoised` |
@@ -58,6 +62,7 @@ DSC00412.ARW.rawpower.json
     | Settings for the export | `%APPDATA%\raw-power\export.json` |
     | Folder for imports | `%APPDATA%\raw-power\import.json` |
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
+    | Tells AI agents that the app is open | `%APPDATA%\raw-power\app.lock` |
     | Network for noise reduction | `%APPDATA%\raw-power\models` |
     | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
     | Denoised photos | `%LOCALAPPDATA%\raw-power\denoised` |
@@ -71,6 +76,7 @@ DSC00412.ARW.rawpower.json
     | Settings for the export | `~/Library/Application Support/raw-power/export.json` |
     | Folder for imports | `~/Library/Application Support/raw-power/import.json` |
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
+    | Tells AI agents that the app is open | `~/Library/Application Support/raw-power/app.lock` |
     | Network for noise reduction | `~/Library/Application Support/raw-power/models` |
     | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
     | Denoised photos | `~/Library/Caches/raw-power/denoised` |

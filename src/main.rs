@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
+mod analysis;
 mod auto;
 mod brush;
 mod color_editor;
@@ -27,6 +29,8 @@ mod library;
 mod lines;
 mod loader;
 mod local;
+mod lock;
+mod mcp;
 mod navigator;
 mod perspective;
 mod picker;
@@ -2246,8 +2250,42 @@ fn wgpu_options() -> WgpuConfiguration {
     }
 }
 
-/// Usage: raw-power [folder or photo]
+/// Files that the app and the server for AI agents share.
+fn shared_files() -> agent::Files {
+    let cache = |name| Some(dirs::cache_dir()?.join("raw-power").join(name));
+    let in_app = |folder: Option<PathBuf>| folder.unwrap_or_default().join("raw-power");
+    agent::Files {
+        lock: in_app(dirs::config_dir()).join("app.lock"),
+        thumbnails: cache("thumbnails"),
+        denoised: cache("denoised"),
+        model: in_app(dirs::data_dir())
+            .join("models")
+            .join(denoise::MODEL_FILE),
+    }
+}
+
+/// Lets an AI agent work in a folder, until it closes the input.
+fn serve_agent(folder: Option<PathBuf>) -> Result<(), String> {
+    let folder = folder.ok_or("Name the folder with the photos: raw-power --mcp [folder]")?;
+    let start_gpu = || Renderer::headless(&wgpu_options());
+    let agent = agent::Agent::new(&folder, shared_files(), start_gpu)?;
+    mcp::serve(io::stdin().lock(), io::stdout(), agent);
+    Ok(())
+}
+
+/// Usage: raw-power [folder or photo], or raw-power --mcp [folder] for AI agents
 fn main() -> eframe::Result {
+    let argument = |index| std::env::args_os().nth(index).map(PathBuf::from);
+    if argument(1).is_some_and(|argument| argument.as_os_str() == "--mcp") {
+        if let Err(error) = serve_agent(argument(2)) {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    let files = shared_files();
+    // Until the app is closed, and everything is saved.
+    let _lock = lock::hold(&files.lock);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(icon::for_window())
@@ -2263,17 +2301,15 @@ fn main() -> eframe::Result {
         TITLE,
         options,
         Box::new(|cc| {
-            let cache = |name| Some(dirs::cache_dir()?.join("raw-power").join(name));
-            let (thumbnails, denoised) = (cache("thumbnails"), cache("denoised"));
+            let (thumbnails, denoised) = (files.thumbnails, files.denoised);
             let file = dirs::config_dir().map(|dir| dir.join("raw-power/settings.json"));
             let settings = SettingsDialog::new(file, thumbnails.clone(), denoised.clone());
             theme::apply(&cc.egui_ctx, settings.settings.look);
             let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), thumbnails);
             app.library.set_grouping(settings.settings.grouping);
             app.settings = settings;
-            if let Some(folder) = dirs::data_dir() {
-                let model = folder.join("raw-power/models").join(denoise::MODEL_FILE);
-                app.enable_denoise(&cc.egui_ctx, model, denoised);
+            if dirs::data_dir().is_some() {
+                app.enable_denoise(&cc.egui_ctx, files.model, denoised);
             }
             if let Some(folder) = dirs::config_dir() {
                 app.tools = ToolsPanel::load(folder.join("raw-power/tools.json"));
@@ -2282,8 +2318,7 @@ fn main() -> eframe::Result {
                 app.import_dialog = ImportDialog::new(Some(folder.join("raw-power/import.json")));
                 app.load_last_folder(folder.join("raw-power/last-folder.txt"));
             }
-            let path = std::env::args_os().nth(1).map(PathBuf::from);
-            app.open_at_start(&cc.egui_ctx, path);
+            app.open_at_start(&cc.egui_ctx, argument(1));
             Ok(Box::new(app))
         }),
     )

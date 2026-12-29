@@ -79,6 +79,14 @@ Your originals are never changed.
 
     [Export](guide/export.md)
 
+-   :lucide-bot:{ .lg .middle } __Let an AI agent edit__
+
+    ---
+
+    Claude, Codex and others can develop a whole folder for you.
+
+    [AI agents](guide/ai-agents.md)
+
 -   :lucide-hard-drive:{ .lg .middle } __Know where your edits are__
 
     ---

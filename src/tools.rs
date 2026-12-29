@@ -241,6 +241,43 @@ impl Setting {
         }
     }
 
+    /// What is wrong with a value, for AI agents.
+    pub fn problem(&self, value: f64) -> Option<String> {
+        let Self {
+            key, lowest, limit, ..
+        } = self;
+        if !(*lowest..=*limit).contains(&value) {
+            return Some(format!("“{key}” must be from {lowest} to {limit}"));
+        }
+        (self.clamp(value) != value).then(|| format!("“{key}” must be a whole number"))
+    }
+
+    /// One line for AI agents.
+    fn describe(&self) -> String {
+        let Self {
+            key,
+            name,
+            lowest,
+            limit,
+            unit,
+            ..
+        } = self;
+        let choices = || FILTERS.iter().enumerate();
+        let range = match self.kind {
+            Kind::Correction => "0 = corrected (default), 1 = not corrected".to_owned(),
+            Kind::Effect => "0 = off, 1 = on".to_owned(),
+            Kind::Choice => {
+                let choices: Vec<_> = choices().map(|(i, f)| format!("{i} = {}", f.0)).collect();
+                choices.join(", ")
+            }
+            Kind::Wheel if *limit == 360.0 => "0 to 360 degrees, 0 = red, 120 = green".to_owned(),
+            _ => format!("{lowest} to {limit} {unit}").trim_end().to_owned(),
+        };
+        let note = AGENT_NOTES.iter().find(|(other, _)| other == key);
+        let note = note.map_or(String::new(), |(_, note)| format!(". {note}"));
+        format!("- {key}: {name}, {range}{note}")
+    }
+
     fn show(&self, ui: &mut Ui, value: &mut f64) {
         if matches!(self.kind, Kind::Correction | Kind::Effect) {
             let on_at_zero = self.kind == Kind::Correction;
@@ -912,6 +949,48 @@ const TOOLS: [Tool; 19] = [
         Content::Location,
     ),
 ];
+
+/// What the names of the settings do not tell an AI agent.
+const AGENT_NOTES: [(&str, &str); 15] = [
+    ("exposure", "One step is twice as much light"),
+    ("brightness", "Midtones only; black and white stay"),
+    (
+        "highlights",
+        "Bright areas only; negative brings back skies",
+    ),
+    ("shadows", "Dark areas only; positive brightens them"),
+    ("whites", "The brightest areas"),
+    ("blacks", "The darkest areas; negative makes them deeper"),
+    ("temperature", "Positive is warmer, negative is colder"),
+    ("tint", "Positive is more magenta, negative is greener"),
+    ("vibrance", "Mostly pale colors, so safer for people"),
+    ("vignette", "Negative makes the corners darker"),
+    ("clarity", "Local contrast; negative is softer"),
+    ("dehaze", "Positive removes haze"),
+    (
+        "denoise",
+        "For RAW photos. 100 is usual. Slow, and only done during the export",
+    ),
+    ("black_white_filter", "Only with black_white"),
+    ("grading_blending", "How much the three ranges overlap"),
+];
+
+/// All settings by tool, for AI agents.
+pub fn describe() -> String {
+    let mut text = String::new();
+    for tool in TOOLS.iter().filter(|tool| !tool.settings().is_empty()) {
+        text += &format!("## {}", tool.name);
+        if !tool.hint.is_empty() {
+            text += &format!(": {}", tool.hint);
+        }
+        text.push('\n');
+        for setting in tool.settings() {
+            text += &SETTINGS[*setting].describe();
+            text.push('\n');
+        }
+    }
+    text
+}
 
 /// The current photo, as far as the panel needs it.
 pub struct PanelPhoto<'a> {

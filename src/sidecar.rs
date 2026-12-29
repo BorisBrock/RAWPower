@@ -68,7 +68,7 @@ pub const MAX_STARS: u8 = 5;
 const VERSION: u64 = 1;
 
 /// Names of the tone curves, in the order of `Curves`.
-const CURVES: [&str; 4] = ["curve", "red_curve", "green_curve", "blue_curve"];
+pub const CURVES: [&str; 4] = ["curve", "red_curve", "green_curve", "blue_curve"];
 
 pub fn sidecar(photo: &Path) -> PathBuf {
     let mut name = photo.as_os_str().to_owned();
@@ -332,7 +332,7 @@ pub fn load_mark(photo: &Path) -> Mark {
 }
 
 /// Returns `None` if it makes no sense.
-fn parse_curve(value: &Value) -> Option<Curve> {
+pub fn parse_curve(value: &Value) -> Option<Curve> {
     let point = |point: &Value| match point.as_array()?.as_slice() {
         [x, y] => Some([x.as_f64()?, y.as_f64()?]),
         _ => None,
@@ -460,7 +460,7 @@ fn perspective_to_json(perspective: &Perspective) -> Value {
     json
 }
 
-fn crop_to_json(crop: &Crop) -> Value {
+pub fn crop_to_json(crop: &Crop) -> Value {
     let round = |value: f32| (f64::from(value) * 1e5).round() / 1e5;
     let mut json = json!({
         "left": round(crop.rect.left()),
@@ -479,45 +479,187 @@ fn crop_to_json(crop: &Crop) -> Value {
 }
 
 fn save(photo: &Path, new: &Edits) -> Result<(), String> {
-    update(photo, |content| {
-        let mut edits = match content.remove("edits") {
-            Some(Value::Object(edits)) => edits,
-            _ => Map::new(),
-        };
-        insert_values(&mut edits, &new.values);
-        if new.layers.is_empty() {
-            edits.remove("layers");
-        } else {
-            let list = new.layers.get().iter().map(layer_to_json).collect();
-            edits.insert("layers".to_owned(), Value::Array(list));
-        }
-        if new.retouch.is_empty() {
-            edits.remove("retouch");
-        } else {
-            let list = new.retouch.get().iter().map(|spot| spot_to_json(spot));
-            edits.insert("retouch".to_owned(), Value::Array(list.collect()));
-        }
-        match &new.crop {
-            Some(crop) => edits.insert("crop".to_owned(), crop_to_json(crop)),
-            None => edits.remove("crop"),
-        };
-        if !edits.is_empty() {
-            content.insert("edits".to_owned(), Value::Object(edits));
-        }
-    })
+    update(photo, |content| insert_edits(content, new))
+}
+
+fn insert_edits(content: &mut Map<String, Value>, new: &Edits) {
+    let mut edits = match content.remove("edits") {
+        Some(Value::Object(edits)) => edits,
+        _ => Map::new(),
+    };
+    insert_values(&mut edits, &new.values);
+    if new.layers.is_empty() {
+        edits.remove("layers");
+    } else {
+        let list = new.layers.get().iter().map(layer_to_json).collect();
+        edits.insert("layers".to_owned(), Value::Array(list));
+    }
+    if new.retouch.is_empty() {
+        edits.remove("retouch");
+    } else {
+        let list = new.retouch.get().iter().map(|spot| spot_to_json(spot));
+        edits.insert("retouch".to_owned(), Value::Array(list.collect()));
+    }
+    match &new.crop {
+        Some(crop) => edits.insert("crop".to_owned(), crop_to_json(crop)),
+        None => edits.remove("crop"),
+    };
+    if !edits.is_empty() {
+        content.insert("edits".to_owned(), Value::Object(edits));
+    }
 }
 
 fn save_mark(photo: &Path, mark: Mark) -> Result<(), String> {
+    update(photo, |content| insert_mark(content, mark))
+}
+
+fn insert_mark(content: &mut Map<String, Value>, mark: Mark) {
+    match mark.stars {
+        0 => content.remove("rating"),
+        stars => content.insert("rating".to_owned(), json!(stars)),
+    };
+    match mark.rejected {
+        false => content.remove("rejected"),
+        true => content.insert("rejected".to_owned(), json!(true)),
+    };
+}
+
+/// Who made the edits or the rating of a photo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Author {
+    Nobody,
+    User,
+    /// An AI agent, and the user has not changed them since.
+    Agent,
+}
+
+/// What an AI agent can change, each with its entries in the file. The entry `agent` keeps what
+/// was there before the agent, and what the agent has made of it.
+#[derive(Clone, Copy)]
+enum Part {
+    Edits,
+    Mark,
+}
+
+impl Part {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Edits => "edits",
+            Self::Mark => "mark",
+        }
+    }
+
+    fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Edits => &["edits"],
+            Self::Mark => &["rating", "rejected"],
+        }
+    }
+
+    fn get(self, content: &Map<String, Value>) -> Value {
+        let entry = |key: &&str| Some(((*key).to_owned(), content.get(*key)?.clone()));
+        Value::Object(self.keys().iter().filter_map(entry).collect())
+    }
+
+    fn author(self, content: &Map<String, Value>) -> Author {
+        let now = self.get(content);
+        if now == json!({}) {
+            return Author::Nobody;
+        }
+        let agent = content
+            .get("agent")
+            .and_then(|agent| agent.get(self.name()));
+        match agent.and_then(|agent| agent.get("after")) {
+            Some(after) if *after == now => Author::Agent,
+            _ => Author::User,
+        }
+    }
+
+    /// Changes the entries, and remembers how they were before the agent.
+    fn change(
+        self,
+        content: &mut Map<String, Value>,
+        change: impl FnOnce(&mut Map<String, Value>),
+    ) {
+        let now = self.get(content);
+        change(content);
+        let after = self.get(content);
+        let mut agent = match content.remove("agent") {
+            Some(Value::Object(agent)) => agent,
+            _ => Map::new(),
+        };
+        let before = match agent.remove(self.name()) {
+            // Nobody else has changed anything in between.
+            Some(old) if old.get("after") == Some(&now) => old["before"].clone(),
+            _ => now,
+        };
+        if before != after {
+            let entry = json!({"before": before, "after": after});
+            agent.insert(self.name().to_owned(), entry);
+        }
+        if !agent.is_empty() {
+            content.insert("agent".to_owned(), Value::Object(agent));
+        }
+    }
+
+    /// Returns whether there was something to restore. What the user has changed since then stays.
+    fn restore(self, content: &mut Map<String, Value>) -> bool {
+        let now = self.get(content);
+        let Some(Value::Object(agent)) = content.get_mut("agent") else {
+            return false;
+        };
+        if agent.get(self.name()).and_then(|entry| entry.get("after")) != Some(&now) {
+            return false;
+        }
+        let Some(entry) = agent.remove(self.name()) else {
+            return false;
+        };
+        if agent.is_empty() {
+            content.remove("agent");
+        }
+        for key in self.keys() {
+            content.remove(*key);
+        }
+        if let Some(before) = entry.get("before").and_then(Value::as_object) {
+            content.extend(before.clone());
+        }
+        true
+    }
+}
+
+/// Who made the edits, and who the rating. Damaged files are reported by `load`.
+pub fn authors(photo: &Path) -> [Author; 2] {
+    match read(&sidecar(photo)) {
+        Ok(Existing::Valid(content)) => [Part::Edits, Part::Mark].map(|part| part.author(&content)),
+        _ => [Author::Nobody; 2],
+    }
+}
+
+/// Saves edits of an AI agent at once.
+pub fn save_from_agent(photo: &Path, new: &Edits) -> Result<(), String> {
     update(photo, |content| {
-        match mark.stars {
-            0 => content.remove("rating"),
-            stars => content.insert("rating".to_owned(), json!(stars)),
-        };
-        match mark.rejected {
-            false => content.remove("rejected"),
-            true => content.insert("rejected".to_owned(), json!(true)),
-        };
+        Part::Edits.change(content, |content| insert_edits(content, new));
     })
+}
+
+pub fn save_mark_from_agent(photo: &Path, mark: Mark) -> Result<(), String> {
+    update(photo, |content| {
+        Part::Mark.change(content, |content| insert_mark(content, mark));
+    })
+}
+
+/// Brings back the edits and the rating from before the agent. Returns whether there were any
+/// changes of the agent.
+pub fn restore(photo: &Path) -> Result<bool, String> {
+    // Reports files that are damaged, and does not create one.
+    load(photo)?;
+    let mut restored = false;
+    update(photo, |content| {
+        for part in [Part::Edits, Part::Mark] {
+            restored |= part.restore(content);
+        }
+    })?;
+    Ok(restored)
 }
 
 /// Changes only a part of the file, and removes it if nothing is left.

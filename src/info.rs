@@ -249,7 +249,7 @@ fn bit_depth(white: u32) -> Option<u32> {
     (8..=16).contains(&bits).then_some(bits)
 }
 
-fn camera(make: &str, model: &str, lens: Option<String>, exif: &Exif) -> Vec<Row> {
+pub fn camera(make: &str, model: &str, lens: Option<String>, exif: &Exif) -> Vec<Row> {
     let positive = |value: &Option<Rational>| ratio(value.as_ref()?).filter(|v| *v > 0.0);
     let bias = exif.exposure_bias.as_ref();
     let bias = bias

@@ -253,7 +253,7 @@ fn work(
     }
 }
 
-fn load(photo: &Path, cache: Option<&Path>) -> Option<RgbImage> {
+pub fn load(photo: &Path, cache: Option<&Path>) -> Option<RgbImage> {
     let file = cache.and_then(|cache| cache_file(cache, photo));
     if let Some(file) = &file
         && let Ok(reader) = ImageReader::open(file)

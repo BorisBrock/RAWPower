@@ -123,6 +123,22 @@ impl Auto {
     }
 }
 
+/// The same at once. Not for the thread of the user interface.
+pub fn find(
+    renderer: &Renderer,
+    photo: &GpuPhoto,
+    corners: Corners,
+    values: &Values,
+) -> Result<Adjustment, String> {
+    let mut values = *values;
+    clear(&mut values);
+    let (readback, done) = renderer.measure(photo, corners, &values.into());
+    if !renderer.wait(&done) {
+        return Err("The graphics card could not measure the photo".to_owned());
+    }
+    Ok(Adjustment::find(&pixels(&readback.pixels()), photo.curve()))
+}
+
 fn clear(values: &mut Values) {
     for setting in ADJUSTED {
         values[setting] = 0.0;
@@ -320,7 +336,7 @@ fn lab_curve(value: f32) -> f32 {
     }
 }
 
-fn lightness(luminance: f32) -> f32 {
+pub fn lightness(luminance: f32) -> f32 {
     116.0 * lab_curve(luminance.min(1.0)) - 16.0
 }
 

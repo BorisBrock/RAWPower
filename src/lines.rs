@@ -72,16 +72,8 @@ impl LineFinder {
     }
 
     pub fn start(&mut self, path: &Path, photo: &GpuPhoto, focal: f64, edits: &Values) {
-        let mut values = UNEDITED;
-        values[DISTORTION_OFF] = edits[DISTORTION_OFF];
-        // The rows of the copy have no gaps if the width is a multiple of 64.
         let shown = photo.size();
-        let scale = SIZE as f32 / shown.max_elem();
-        let size = [
-            ((shown.x * scale / 64.0).round() as u32).max(1) * 64,
-            ((shown.y * scale).round() as u32).max(1),
-        ];
-        let (readback, ready) = self.renderer.copy(photo, &values.into(), size);
+        let (readback, ready, size) = copy(&self.renderer, photo, edits);
         self.photo = path.to_owned();
         self.pending = Some(Pending::Copy {
             readback,
@@ -138,6 +130,35 @@ impl LineFinder {
             },
         }
     }
+}
+
+/// A small copy without edits, and its size.
+fn copy(
+    renderer: &Renderer,
+    photo: &GpuPhoto,
+    edits: &Values,
+) -> (Readback, mpsc::Receiver<bool>, [u32; 2]) {
+    let mut values = UNEDITED;
+    values[DISTORTION_OFF] = edits[DISTORTION_OFF];
+    // The rows of the copy have no gaps if the width is a multiple of 64.
+    let shown = photo.size();
+    let scale = SIZE as f32 / shown.max_elem();
+    let size = [
+        ((shown.x * scale / 64.0).round() as u32).max(1) * 64,
+        ((shown.y * scale).round() as u32).max(1),
+    ];
+    let (readback, ready) = renderer.copy(photo, &values.into(), size);
+    (readback, ready, size)
+}
+
+/// Finds the lines at once. Not for the thread of the user interface.
+pub fn find_now(renderer: &Renderer, photo: &GpuPhoto, focal: f64, edits: &Values) -> Vec<Guide> {
+    let (readback, done, size) = copy(renderer, photo, edits);
+    if !renderer.wait(&done) {
+        return Vec::new();
+    }
+    let image = Image::new(&readback.pixels(), size.map(|v| v as usize));
+    find(&image, photo.size(), focal)
 }
 
 /// Brightness from 0 to 1.

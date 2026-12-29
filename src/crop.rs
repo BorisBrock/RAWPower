@@ -65,6 +65,30 @@ impl Crop {
         perspective: Perspective::NONE,
     };
 
+    /// The crop closest to this one that shows nothing outside of the photo. `rect` is the one
+    /// after the rotation; without it, as much as possible is kept.
+    pub fn fitted(
+        photo: Vec2,
+        rect: Option<Rect>,
+        angle: f64,
+        aspect: Option<usize>,
+        perspective: Perspective,
+    ) -> Option<Self> {
+        let mut tool = CropTool::new(photo, None);
+        tool.perspective = perspective;
+        tool.set_angle(angle);
+        if let Some(rect) = rect {
+            let position = |p: Pos2| ((p.to_vec2() - Vec2::splat(0.5)) * photo).to_pos2();
+            tool.rect = Rect::from_min_max(position(rect.min), position(rect.max));
+            tool.remember();
+        }
+        if aspect.is_some() {
+            tool.set_aspect(aspect);
+        }
+        tool.refit();
+        tool.crop()
+    }
+
     /// Size of the cropped photo in pixels.
     pub fn size(&self, photo: Vec2) -> Vec2 {
         self.rect.size() * photo * self.density(photo)

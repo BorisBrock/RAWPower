@@ -3631,6 +3631,7 @@ dependencies = [
 name = "raw-power"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "chrono",
  "dirs",
  "eframe",

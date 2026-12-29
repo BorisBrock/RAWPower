@@ -2,7 +2,10 @@
 
 use eframe::{
     egui::{PaintCallback, PaintCallbackInfo, Rect, Vec2, pos2, vec2},
-    egui_wgpu::{Callback, CallbackResources, CallbackTrait, RenderState, ScreenDescriptor},
+    egui_wgpu::{
+        Callback, CallbackResources, CallbackTrait, RenderState, RendererOptions, ScreenDescriptor,
+        WgpuConfiguration,
+    },
     wgpu,
 };
 use half::f16;
@@ -165,6 +168,18 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Without a window.
+    pub fn headless(options: &WgpuConfiguration) -> Result<Self, String> {
+        let create = async {
+            let instance = options.wgpu_setup.new_instance().await;
+            RenderState::create(options, &instance, None, RendererOptions::default()).await
+        };
+        match pollster::block_on(create) {
+            Ok(state) => Ok(Self::new(&state)),
+            Err(error) => Err(format!("The graphics card cannot be used: {error}")),
+        }
+    }
+
     pub fn new(state: &RenderState) -> Self {
         let device = &state.device;
         let shader = device.create_shader_module(wgpu::include_wgsl!("develop.wgsl"));
@@ -596,6 +611,28 @@ impl Renderer {
         self.draw(photo, &self.develop_small, READBACK_FORMAT, size, &input)
     }
 
+    /// Draws the photo in this size, and waits for its pixels: red, green, blue and alpha. Not
+    /// for the thread of the user interface.
+    pub fn picture(
+        &self,
+        photo: &GpuPhoto,
+        corners: Corners,
+        stack: &Stack,
+        [width, height]: [u32; 2],
+    ) -> Result<Vec<u8>, String> {
+        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
+        let input = photo.input(corners, whole, stack, Output::Photo);
+        let size = [width, height];
+        let (readback, done) = self.draw(photo, &self.develop_small, READBACK_FORMAT, size, &input);
+        if !self.wait(&done) {
+            return Err("The graphics card could not develop the photo".to_owned());
+        }
+        let bytes = readback.0.get_mapped_range(..);
+        let rows = bytes.chunks_exact(row_bytes(width, READBACK_FORMAT) as usize);
+        let rows = rows.flat_map(|row| &row[..width as usize * 4]);
+        Ok(rows.copied().collect())
+    }
+
     /// The same for a small part of the photo, with exact colors.
     pub fn pick(&self, area: &Area) -> (Readback, mpsc::Receiver<bool>) {
         let input = (area.photo).input(area.corners, area.in_frame, area.stack, area.output);
@@ -662,7 +699,7 @@ impl Renderer {
     }
 
     /// Whether something that was started before has worked.
-    fn wait(&self, done: &mpsc::Receiver<bool>) -> bool {
+    pub fn wait(&self, done: &mpsc::Receiver<bool>) -> bool {
         let start = Instant::now();
         // Waiting inside of wgpu could block the user interface.
         loop {

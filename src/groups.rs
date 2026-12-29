@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use image::RgbImage;
+use rawler::decoders::RawMetadata;
 
 use crate::info;
 
@@ -95,11 +96,18 @@ pub struct Traits {
 
 impl Traits {
     pub fn new(path: &Path, thumbnail: Option<&RgbImage>) -> Self {
-        let about = info::metadata(path).map(|data| {
-            let exif = data.exif;
-            let date = exif.date_time_original.or(exif.create_date);
+        Self::from_metadata(info::metadata(path).as_ref(), thumbnail)
+    }
+
+    pub fn from_metadata(data: Option<&RawMetadata>, thumbnail: Option<&RgbImage>) -> Self {
+        let about = data.map(|data| {
+            let exif = &data.exif;
+            let date = exif
+                .date_time_original
+                .as_ref()
+                .or(exif.create_date.as_ref());
             About {
-                taken: date.and_then(|date| seconds(&date)),
+                taken: date.and_then(|date| seconds(date)),
                 position: exif.gps.as_ref().and_then(info::position),
                 lens: info::text(exif.lens_model.as_deref()),
             }

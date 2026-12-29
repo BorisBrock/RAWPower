@@ -32,6 +32,7 @@ nav = [
     { "Lens correction" = "guide/lens.md" },
     { "Copy and undo edits" = "guide/copy-and-undo.md" },
     { "Export" = "guide/export.md" },
+    { "Let an AI agent edit" = "guide/ai-agents.md" },
   ] },
   { "Reference" = [
     { "Keyboard and mouse" = "reference/shortcuts.md" },

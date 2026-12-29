@@ -87,6 +87,33 @@ It takes very long
 An app cannot open the file
 :   Many apps do not know JPEG XL and AVIF yet. Use JPEG instead.
 
+## The AI agent does not work
+
+First run the command from the [setup](../guide/ai-agents.md#set-it-up) in a terminal. If all is
+well, it waits and shows nothing. Press ++ctrl+c++ to end it.
+
+"Name the folder with the photos", or "Could not open the folder"
+:   The folder is missing in the setup, or its path is wrong. Write the full path.
+
+"Raw Power is open, and does not notice changes from outside"
+:   Close all windows of the app, and tell the agent to try again.
+
+"Left alone, as the user has edited this photo"
+:   The agent protects your edits. Tell it if you want them to be replaced.
+
+"“denoise” needs a network that the user has to download first"
+:   Open a photo in the app, and click "Download…" in the tab "Detail".
+
+"The graphics card cannot be used"
+:   The agent may run where it has no access to your graphics card, such as in a container.
+
+The agent stops waiting
+:   Some agents only wait a minute for an answer. Tell it to work with fewer photos at once, or
+    raise the limit in its settings.
+
+The agent edits, but describes photos that do not exist
+:   Its AI model probably cannot see pictures. Choose another one.
+
 ## Keys do nothing
 
 While the cursor is in a text field, such as the search, letters and numbers go

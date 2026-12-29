@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/BorisBrock/RAWPower"
 
 [dependencies]
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.33.3", features = ["wgpu"] }
 dirs = "6"

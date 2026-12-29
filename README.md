@@ -24,6 +24,9 @@ A GPU-accelerated RAW photo editor, written in Rust with
   removes noise and keeps the details, on your own computer.
 - 📤 **Flexible export:** JPEG, JPEG XL, AVIF, TIFF and PNG, for one photo or all of
   them, in the background.
+- 🤖 **Ready for AI agents:** let Claude, Codex and others
+  [develop a whole folder](https://borisbrock.github.io/RAWPower/guide/ai-agents/), and
+  check the result.
 - 👌 **Easy to use:** an intuitive, tidy interface, with a search that also understands
   problems, such as "too dark".
 

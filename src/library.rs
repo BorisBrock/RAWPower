@@ -56,7 +56,7 @@ enum Cell {
     Failed,
 }
 
-type Scan = Result<Vec<(PathBuf, Mark)>, String>;
+pub type Scan = Result<Vec<(PathBuf, Mark)>, String>;
 
 /// Which photos are shown.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -1194,7 +1194,7 @@ pub fn is_raw(path: &Path) -> bool {
     extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
 }
 
-fn scan(folder: &Path) -> Scan {
+pub fn scan(folder: &Path) -> Scan {
     let entries = std::fs::read_dir(folder).map_err(|e| format!("Could not open folder: {e}"))?;
     let files: HashSet<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
     // Without hidden files, such as the ones macOS leaves on memory cards.
