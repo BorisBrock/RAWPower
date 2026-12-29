@@ -291,6 +291,10 @@ impl Library {
     }
 
     /// Whether there are photos, but the filter hides all of them.
+    pub fn is_reading(&self) -> bool {
+        self.scan.is_some()
+    }
+
     pub fn all_hidden(&self) -> bool {
         self.shown.is_empty() && !self.photos.is_empty()
     }

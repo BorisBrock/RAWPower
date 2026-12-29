@@ -48,6 +48,7 @@ enum Content {
     Theme,
     Accent,
     Language,
+    ReopenFolder,
     /// Position in `SettingsDialog::caches`.
     Cache(usize),
     Version,
@@ -62,7 +63,7 @@ struct Entry {
     content: Content,
 }
 
-const ENTRIES: [Entry; 7] = [
+const ENTRIES: [Entry; 8] = [
     Entry {
         name: "Theme",
         keywords: "appearance dark light mode color colour",
@@ -80,6 +81,12 @@ const ENTRIES: [Entry; 7] = [
         keywords: "english translation locale",
         group: Group::General,
         content: Content::Language,
+    },
+    Entry {
+        name: "Start",
+        keywords: "startup launch reopen restore remember previous recent directory",
+        group: Group::General,
+        content: Content::ReopenFolder,
     },
     Entry {
         name: "Thumbnails",
@@ -108,9 +115,20 @@ const ENTRIES: [Entry; 7] = [
 ];
 
 /// What is kept between starts.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub look: Look,
+    /// Whether the app starts with the folder opened last.
+    pub reopen_folder: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            look: Look::default(),
+            reopen_folder: true,
+        }
+    }
 }
 
 impl Settings {
@@ -124,6 +142,10 @@ impl Settings {
                 theme: Theme::ALL.into_iter().find(theme).unwrap_or_default(),
                 accent: Accent::ALL.into_iter().find(accent).unwrap_or_default(),
             },
+            reopen_folder: json
+                .get("reopen_folder")
+                .and_then(Value::as_bool)
+                .unwrap_or(Self::default().reopen_folder),
         }
     }
 
@@ -131,6 +153,7 @@ impl Settings {
         json!({
             "theme": self.look.theme.name(),
             "accent": self.look.accent.name(),
+            "reopen_folder": self.reopen_folder,
         })
     }
 }
@@ -385,6 +408,9 @@ impl SettingsDialog {
                     soon(ui);
                 });
             }
+            Content::ReopenFolder => {
+                ui.checkbox(&mut self.settings.reopen_folder, "Open the last folder");
+            }
             Content::Cache(index) => {
                 if self.cache(ui, index) {
                     self.measure(ui.ctx(), index, true);
@@ -541,6 +567,7 @@ mod tests {
                 theme: Theme::Light,
                 accent: Accent::Blue,
             },
+            reopen_folder: false,
         };
         assert_eq!(Settings::from_json(&settings.to_json()), settings);
         let odd = json!({"theme": 3, "accent": "Blue"});

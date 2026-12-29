@@ -13,6 +13,10 @@ Accent color
 Language
 :   Only English so far.
 
+Start
+:   "Open the last folder" shows the folder you used last when the app starts, if it
+    still exists. On by default.
+
 ## Storage
 
 Raw Power keeps some files so that photos open faster. "Clean" deletes them. Your

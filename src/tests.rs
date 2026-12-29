@@ -475,6 +475,71 @@ fn last_folder_is_kept() {
     assert_eq!(start().state().start_folder(), None);
 }
 
+#[test]
+fn last_folder_is_opened_at_start() {
+    let folder = Folder::new("reopen-folder");
+    let [last, other] = ["last", "other"].map(|name| folder.0.join(name));
+    fs::create_dir(&last).unwrap();
+    fs::create_dir(&other).unwrap();
+    let file = folder.0.join("last-folder.txt");
+    fs::write(&file, last.to_str().unwrap()).unwrap();
+    let settings = folder.0.join("settings.json");
+    // Whether the name of the folder is shown.
+    let shows = |path: Option<&PathBuf>, name: &str| {
+        let mut h = app(0.0);
+        h.state_mut().settings = SettingsDialog::new(Some(settings.clone()), None, None);
+        h.state_mut().load_last_folder(file.clone());
+        let ctx = h.ctx.clone();
+        h.state_mut().open_at_start(&ctx, path.cloned());
+        h.run_steps(3);
+        assert_eq!(h.state().warning, None);
+        h.query_by_label(name).is_some()
+    };
+
+    assert!(shows(None, "last"), "on by default");
+    assert!(shows(Some(&other), "other"));
+    // That was remembered, too.
+    assert!(shows(None, "other"));
+    fs::remove_dir(&other).unwrap();
+    assert!(!shows(None, "other"), "it is gone");
+
+    fs::write(&file, last.to_str().unwrap()).unwrap();
+    let mut h = app(0.0);
+    h.state_mut().settings = SettingsDialog::new(Some(settings.clone()), None, None);
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run();
+    h.get_by_label("Open the last folder").click();
+    h.run();
+    assert!(!shows(None, "last"), "switched off");
+}
+
+#[test]
+fn hint_opens_a_folder() {
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    let hint = h.get_by_label("Open a folder to start").rect();
+    assert!(hint.height() > 20.0 && hint.width() < 400.0, "{hint}");
+    let mut click_at = |pos: Pos2| {
+        h.hover_at(pos);
+        h.step();
+        // Not `step`, which would show the dialog of the system.
+        let mut pick = None;
+        for pressed in [true, false] {
+            let mut input = h.input_mut().clone();
+            input.events = vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }];
+            let _ = ctx.run(input, |ctx| pick = pick.or(h.state_mut().show(ctx)));
+        }
+        pick
+    };
+    assert!(click_at(hint.center_bottom() + vec2(0.0, 40.0)).is_none());
+    assert!(matches!(click_at(hint.center()), Some(crate::Pick::Open)));
+}
+
 fn type_text(h: &mut Harness<'_, App>, text: &str) {
     h.event(Event::Text(text.to_owned()));
     h.run();

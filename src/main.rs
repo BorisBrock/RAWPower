@@ -55,8 +55,8 @@ use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
 use denoise::Denoiser;
 use eframe::egui::{
-    self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Image, Key,
-    KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
+    self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Key,
+    KeyboardShortcut, Layout, Link, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
     TextEdit, TopBottomPanel, Ui, UiBuilder, ViewportCommand, pos2,
     text_selection::LabelSelectionState, vec2,
 };
@@ -316,6 +316,17 @@ impl App {
         self.last_folder.as_deref().filter(|folder| folder.is_dir())
     }
 
+    /// Opens `path`, or else the last folder if the settings say so.
+    fn open_at_start(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
+        let last = || {
+            let folder = self.start_folder().map(Path::to_owned);
+            folder.filter(|_| self.settings.settings.reopen_folder)
+        };
+        if let Some(path) = path.or_else(last) {
+            self.open(ctx, path);
+        }
+    }
+
     /// Opens a folder, or the folder of a photo.
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
@@ -461,7 +472,11 @@ impl App {
                     .frame(bar)
                     .show_inside(ui, |ui| self.toolbar(ui));
                 let area = ui.available_rect_before_wrap();
-                self.canvas(ui);
+                if self.current.is_some() {
+                    self.canvas(ui);
+                } else {
+                    open |= self.start_hint(ui, area, can_open);
+                }
                 if let Some(warning) = &self.warning {
                     let bottom = area.with_min_y(area.bottom() - 70.0);
                     show_message(ui, bottom, warning, theme::accent(), true);
@@ -1628,6 +1643,29 @@ impl App {
         is_painted && !self.picking && !self.compare && is_free
     }
 
+    /// Shown instead of a photo. Returns true if the user wants to open a folder.
+    fn start_hint(&self, ui: &mut Ui, area: Rect, can_open: bool) -> bool {
+        if self.library.is_reading() {
+            // A photo is about to appear.
+            return false;
+        }
+        if self.library.all_hidden() {
+            let message = "All photos are hidden by the filter";
+            show_message(ui, area, message, theme::text_dim(), false);
+            return false;
+        }
+        let (text, font) = ("Open a folder to start", FontId::proportional(24.0));
+        let width = (area.width() - 40.0).max(100.0);
+        let galley = ui
+            .painter()
+            .layout(text.to_owned(), font.clone(), theme::accent(), width);
+        // Only the text can be clicked, not the whole area.
+        let rect = Align2::CENTER_CENTER.anchor_size(area.center(), galley.size());
+        let link = Link::new(RichText::new(text).font(font).color(theme::accent()));
+        ui.add_enabled_ui(can_open, |ui| ui.put(rect.expand(1.0), link).clicked())
+            .inner
+    }
+
     fn canvas(&mut self, ui: &mut Ui) {
         let area = ui.available_rect_before_wrap();
         // Leaves the edges to the splitters, which could not be grabbed otherwise.
@@ -1635,15 +1673,6 @@ impl App {
         let inner = area.shrink2(vec2(grab, 0.0));
         let response = ui.interact(inner, ui.id().with("canvas"), Sense::click_and_drag());
         let Some(current) = &self.current else {
-            let message = if self.library.all_hidden() {
-                "All photos are hidden by the filter"
-            } else {
-                let center = area.center() - vec2(0.0, 56.0);
-                let icon = icon::texture(ui.ctx());
-                Image::new(&icon).paint_at(ui, Rect::from_center_size(center, icon::SIZE));
-                "Open a folder to start"
-            };
-            show_message(ui, area, message, theme::text_dim(), false);
             return;
         };
         let all = self.stack();
@@ -1997,9 +2026,8 @@ fn main() -> eframe::Result {
                 app.export_dialog = ExportDialog::new(Some(options));
                 app.load_last_folder(folder.join("raw-power/last-folder.txt"));
             }
-            if let Some(path) = std::env::args_os().nth(1) {
-                app.open(&cc.egui_ctx, path.into());
-            }
+            let path = std::env::args_os().nth(1).map(PathBuf::from);
+            app.open_at_start(&cc.egui_ctx, path);
             Ok(Box::new(app))
         }),
     )
