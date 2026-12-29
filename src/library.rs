@@ -29,9 +29,8 @@ use crate::{
 /// Columns are added or removed to keep cells near this width.
 const CELL_WIDTH: f32 = 130.0;
 const GAP: f32 = 8.0;
-const IMPORT_WIDTH: f32 = 84.0;
 /// From this width on, there is room for all buttons in one row.
-const WIDE: f32 = 240.0;
+const WIDE: f32 = 264.0;
 const NAME_HEIGHT: f32 = 20.0;
 /// Of each line in the title above a group.
 const TITLE_LINE: f32 = 17.0;
@@ -628,7 +627,9 @@ impl Library {
             gear.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Settings"));
             self.settings_requested |= gear.clicked();
             if is_wide {
-                self.import_requested |= import_button(ui, IMPORT_WIDTH);
+                // Half of what is left, so that both buttons are equally wide.
+                let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                self.import_requested |= import_button(ui, width);
             }
             ui.add_enabled_ui(can_open, |ui| {
                 let button = Button::new(RichText::new("Open folder…").size(14.0));

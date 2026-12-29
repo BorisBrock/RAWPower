@@ -1215,8 +1215,9 @@ fn splitters_resize_the_side_panels() {
         pos2(410.0, 500.0),
         Modifiers::NONE,
     );
+    // It shares the width with the button for the import.
     assert!(
-        (button(&h) - left - 100.0).abs() < 3.0,
+        (button(&h) - left - 50.0).abs() < 3.0,
         "{left} {}",
         button(&h)
     );
@@ -5484,7 +5485,12 @@ fn chosen_photos_are_imported_and_opened() {
 fn import_button_fits_into_narrow_panels() {
     let mut h = app(0.0);
     let rect = |h: &Harness<'_, App>, name: &str| h.get_by_label(name).rect();
-    assert_eq!(rect(&h, "Import…").top(), rect(&h, "Open folder…").top());
+    let (import, open) = (rect(&h, "Import…"), rect(&h, "Open folder…"));
+    assert_eq!(import.top(), open.top());
+    assert!(
+        (import.width() - open.width()).abs() < 1.0,
+        "{import} {open}"
+    );
     drag(
         &mut h,
         pos2(310.0, 500.0),
