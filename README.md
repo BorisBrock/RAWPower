@@ -18,6 +18,8 @@ A GPU-accelerated RAW photo editor, written in Rust with
   graphics card, and photos appear at once.
 - 🎞️ **Powerful RAW editing:** light, color, color grading, clarity, haze, layers, crop, perspective and lens correction, without ever
   changing the original.
+- 🎭 **Masks with one click:** [finds](https://borisbrock.github.io/RAWPower/guide/layers/#let-the-app-find-the-mask)
+  the subject, its surroundings or any object you click, on your own computer.
 - 🩹 **Spots gone with a click:** [removes](https://borisbrock.github.io/RAWPower/guide/retouch/)
   dust, pimples and scratches, and finds the dust on its own.
 - ✨ **Powerful AI-based denoising:** [one button](https://borisbrock.github.io/RAWPower/guide/detail/#remove-noise)
@@ -71,5 +73,6 @@ To work on the app or the help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 [LightCraft](licenses/LightCraft-MIT.txt), which is also licensed under the MIT
 license. The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written
-by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The neural network for
-noise reduction is not part of Raw Power; it is licensed under the GPL 3.0.
+by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The neural networks
+are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise reduction, MIT and
+Meta's DINOv3 License for finding the subject, and Apache 2.0 for selecting objects.

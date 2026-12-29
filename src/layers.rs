@@ -6,9 +6,9 @@
 use std::{collections::HashMap, sync::Arc};
 
 use eframe::egui::{
-    Button, Color32, CursorIcon, Event, Id, InputState, Key, Mesh, MouseWheelUnit, PointerButton,
-    Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape as Paint, Stroke, StrokeKind,
-    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2,
+    Align, Button, Color32, CursorIcon, Event, Id, InputState, Key, Layout, Mesh, MouseWheelUnit,
+    PointerButton, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape as Paint, Spinner,
+    Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2,
     text::{CCursor, CCursorRange},
     vec2,
 };
@@ -17,8 +17,9 @@ use crate::{
     brush::{Brush, Raster, Strokes},
     crop::{Crop, rotate},
     slider::SettingSlider,
+    smart::{Click, Smart, Status},
     theme,
-    tools::{UNEDITED, Values, icon_area, paint_eye},
+    tools::{UNEDITED, Values, icon_area, paint_eye, progress_row},
     viewer::Controls,
 };
 
@@ -70,6 +71,15 @@ impl Kind {
             Self::Linear => "Linear",
             Self::Radial => "Radial",
             Self::Brush => "Brush",
+        }
+    }
+
+    /// What the menu says.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear gradient",
+            Self::Radial => "Radial gradient",
+            Self::Brush => "Custom brush",
         }
     }
 
@@ -289,13 +299,28 @@ impl Layers {
     /// Adds a layer at the top, and returns its id unless there are too many.
     pub fn add(&mut self, shape: Shape) -> Option<LayerId> {
         // Not the number of layers, as some may have been removed.
-        let number = (1..).find(|number| {
-            let name = format!("Layer {number}");
-            self.0.iter().all(|layer| layer.name != name)
+        self.add_named(shape, |number| format!("Layer {number}"))
+    }
+
+    /// The same for one that a neural network makes.
+    pub fn add_smart(&mut self, smart: Smart, strokes: Strokes) -> Option<LayerId> {
+        let id = self.add_named(Shape::Brush(strokes), |number| match number {
+            1 => smart.name().to_owned(),
+            _ => format!("{} {number}", smart.name()),
         })?;
+        self.change(id, |layer| {
+            layer.mask.inverted = smart == Smart::Surroundings;
+        });
+        Some(id)
+    }
+
+    /// Takes the first name that is free.
+    fn add_named(&mut self, shape: Shape, name: impl Fn(usize) -> String) -> Option<LayerId> {
+        let is_free = |name: &String| self.0.iter().all(|layer| layer.name != *name);
+        let name = (1..).map(name).find(is_free)?;
         self.push(Layer {
             id: BACKGROUND,
-            name: format!("Layer {number}"),
+            name,
             visible: true,
             opacity: 100.0,
             mask: Mask {
@@ -672,6 +697,10 @@ pub struct Painting {
     pub brush: Brush,
     /// The layer of the current stroke.
     layer: Option<LayerId>,
+    /// Where the rectangle around an object starts, while it is drawn.
+    corner: Option<Pos2>,
+    /// An object the user has just selected.
+    pub click: Option<Click>,
 }
 
 impl Painting {
@@ -679,8 +708,10 @@ impl Painting {
     pub fn controls(&self, ui: &Ui) -> Controls {
         ui.input(|i| Controls {
             click: false,
-            drag: self.layer.is_none() && (moves_photo(i) || !i.pointer.primary_down()),
-            wheel: !i.modifiers.shift,
+            drag: self.layer.is_none()
+                && self.corner.is_none()
+                && (moves_photo(i) || !i.pointer.primary_down()),
+            wheel: !i.modifiers.shift || self.brush.click,
         })
     }
 
@@ -689,9 +720,14 @@ impl Painting {
         let Shape::Brush(strokes) = &mut layer.mask.shape else {
             return;
         };
-        if self.layer != Some(layer.id) {
+        if self.layer != Some(layer.id) || self.brush.click {
             self.layer = None;
         }
+        if self.brush.click {
+            self.select(ui, response, place, layer.id);
+            return;
+        }
+        self.corner = None;
         let is_here = response.is_pointer_button_down_on() || response.clicked();
         let moves_photo = ui.input(moves_photo);
         ui.input(|i| {
@@ -766,6 +802,85 @@ impl Painting {
                 painter.line_segment([pointer - vec2(0.0, 4.0), pointer + vec2(0.0, 4.0)], stroke);
             }
         }
+    }
+}
+
+impl Painting {
+    /// Notes clicks on objects, and rectangles around them.
+    fn select(&mut self, ui: &Ui, response: &Response, place: &Place, layer: LayerId) {
+        let (moves_photo, erase, origin) = ui.input(|i| {
+            let origin = i.pointer.press_origin();
+            // As it was when the button was released, if that is now.
+            let modifiers = i.events.iter().rev().find_map(|event| match event {
+                Event::PointerButton { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            });
+            let modifiers = modifiers.unwrap_or(i.modifiers);
+            (moves_photo(i), modifiers.command, origin)
+        });
+        if response.drag_started_by(PointerButton::Primary) && !moves_photo {
+            self.corner = origin;
+        }
+        let pointer = response.interact_pointer_pos().or(response.hover_pos());
+        let Some(pointer) = pointer else {
+            self.corner = None;
+            return;
+        };
+        ui.ctx().set_cursor_icon(match (moves_photo, erase) {
+            (true, _) => CursorIcon::Grab,
+            (_, true) => CursorIcon::NotAllowed,
+            _ => CursorIcon::Crosshair,
+        });
+        let limited = |at: [f64; 2]| at.map(|v| v.clamp(0.0, 1.0));
+        let corners = if let Some(corner) = self.corner {
+            let rect = Rect::from_two_pos(corner, pointer);
+            if !response.drag_stopped() {
+                let painter = ui.painter_at(response.rect);
+                for (width, color) in [
+                    (3.5_f32, Color32::from_black_alpha(90)),
+                    (1.5_f32, theme::ON_PHOTO),
+                ] {
+                    let stroke = Stroke::new(width, color);
+                    painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
+                }
+                return;
+            }
+            self.corner = None;
+            // The photo may be rotated.
+            let places = [
+                rect.left_top(),
+                rect.right_top(),
+                rect.left_bottom(),
+                rect.right_bottom(),
+            ]
+            .map(|at| limited(place.to_photo(at)));
+            let edge = |pick: fn(f64, f64) -> f64| {
+                [0, 1].map(|i| {
+                    places
+                        .iter()
+                        .map(|at| at[i])
+                        .reduce(pick)
+                        .unwrap_or_default()
+                })
+            };
+            let (min, max) = (edge(f64::min), edge(f64::max));
+            // Next to the photo.
+            if min[0] >= max[0] || min[1] >= max[1] {
+                return;
+            }
+            [min, max]
+        } else {
+            let at = place.to_photo(pointer);
+            if !response.clicked() || moves_photo || at != limited(at) {
+                return;
+            }
+            [at; 2]
+        };
+        self.click = Some(Click {
+            layer,
+            corners,
+            erase,
+        });
     }
 }
 
@@ -892,53 +1007,96 @@ impl List {
     }
 }
 
-/// Buttons to add a layer, for a layout from right to left. Returns the new one.
-pub fn add_buttons(
+/// What the user wants from a neural network, or a layer that was added.
+pub enum Added {
+    Layer(LayerId),
+    Smart(Smart),
+}
+
+/// The button to add a layer. `smart_problem` is why there can be no smart masks.
+pub fn add_button(
     ui: &mut Ui,
     layers: &mut Layers,
     size: Option<Vec2>,
     crop: Crop,
-) -> Option<LayerId> {
+    smart_problem: Option<&str>,
+) -> Option<Added> {
     let problem = match size {
         None => "No photo",
         Some(_) => "There is no space for more layers",
     };
+    let is_possible = size.is_some() && !layers.is_full();
     let mut added = None;
-    // The name of the section also needs some room.
-    let is_narrow = ui.available_width() < 275.0;
-    ui.spacing_mut().item_spacing.x = if is_narrow { 2.0 } else { 4.0 };
-    if is_narrow {
-        ui.spacing_mut().button_padding.x = 4.0;
-    }
-    for kind in Kind::ALL.into_iter().rev() {
-        let name = match is_narrow {
-            true => kind.name().to_owned(),
-            false => format!("+ {}", kind.name()),
-        };
-        let button = ui
-            .add_enabled(size.is_some() && !layers.is_full(), Button::new(name))
-            .on_hover_text(kind.hint())
-            .on_disabled_hover_text(problem);
-        if button.clicked()
-            && let Some(size) = size
-        {
-            added = layers.add(kind.new_shape(size, crop));
-        }
+    let button = ui.add_enabled_ui(is_possible, |ui| {
+        ui.menu_button("+ Add layer", |ui| {
+            for smart in Smart::LAYERS {
+                if smart == Smart::Object {
+                    ui.separator();
+                }
+                let button = ui
+                    .add_enabled(smart_problem.is_none(), Button::new(smart.title()))
+                    .on_hover_text(smart.hint())
+                    .on_disabled_hover_text(smart_problem.unwrap_or_default());
+                if button.clicked() {
+                    added = Some(Added::Smart(smart));
+                }
+            }
+            ui.separator();
+            for kind in Kind::ALL {
+                if kind == Kind::Brush {
+                    ui.separator();
+                }
+                let button = ui.button(kind.title()).on_hover_text(kind.hint());
+                if button.clicked()
+                    && let Some(size) = size
+                {
+                    added = layers.add(kind.new_shape(size, crop)).map(Added::Layer);
+                }
+            }
+        })
+    });
+    if !is_possible {
+        button.inner.response.on_disabled_hover_text(problem);
     }
     added
 }
 
-/// What belongs to the layer itself, and not to one of its tools. `size` is the one of
-/// the photo, once it is loaded.
+/// What a neural network does at the moment. Returns whether to stop it.
+pub fn smart_status(ui: &mut Ui, status: Status) -> bool {
+    let slow = match status {
+        Status::Idle => return false,
+        Status::Downloading(progress) => {
+            let text = format!("Downloading… {:.0}%", progress * 100.0);
+            return progress_row(ui, progress, text);
+        }
+        Status::Working { slow } => slow,
+    };
+    let cancel = ui.horizontal(|ui| {
+        ui.add(Spinner::new().size(14.0).color(theme::accent()));
+        ui.label(RichText::new("Finding the subject…").color(theme::text_dim()));
+        let layout = Layout::right_to_left(Align::Center);
+        ui.with_layout(layout, |ui| ui.button("Cancel").clicked())
+            .inner
+    });
+    if slow {
+        let text = "Takes longer, as the graphics card does not support it";
+        ui.label(RichText::new(text).size(12.0).color(theme::text_dim()));
+    }
+    cancel.inner
+}
+
+/// What belongs to the layer itself, and not to one of its tools. `photo` is its
+/// size and crop, once it is loaded. Returns whether clicks should select objects from now on.
 pub fn settings(
     ui: &mut Ui,
     layers: &mut Layers,
     id: LayerId,
-    size: Option<Vec2>,
-    crop: Crop,
+    photo: Option<(Vec2, Crop)>,
     show_mask: &mut bool,
     brush: &mut Brush,
-) {
+    smart_problem: Option<&str>,
+) -> bool {
+    let mut wants_click = false;
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.separator();
     let row = ui.horizontal(|ui| {
@@ -954,8 +1112,8 @@ pub fn settings(
             let current = shape.kind();
             for kind in Kind::ALL {
                 let button = Button::new(kind.name()).selected(current == kind);
-                let clicked = ui.add_enabled(size.is_some(), button).clicked();
-                if let Some(size) = size
+                let clicked = ui.add_enabled(photo.is_some(), button).clicked();
+                if let Some((size, crop)) = photo
                     && clicked
                     && current != kind
                 {
@@ -983,38 +1141,63 @@ pub fn settings(
                 .one_row(ui);
         }
         if let Shape::Brush(strokes) = &mut layer.mask.shape {
-            brush_settings(ui, brush, strokes);
+            wants_click = brush_settings(ui, brush, strokes, smart_problem);
         }
         ui.horizontal(|ui| {
             ui.checkbox(&mut layer.mask.inverted, "Invert mask");
             ui.checkbox(show_mask, "Show mask").on_hover_text("M");
         });
     });
+    wants_click
 }
 
-fn brush_settings(ui: &mut Ui, brush: &mut Brush, strokes: &mut Strokes) {
+/// Returns whether clicks should select objects from now on.
+fn brush_settings(
+    ui: &mut Ui,
+    brush: &mut Brush,
+    strokes: &mut Strokes,
+    smart_problem: Option<&str>,
+) -> bool {
     let usual = Brush::default();
+    let is_painting = !brush.click;
     for (value, default, name) in [
         (&mut brush.size, usual.size, "Size"),
         (&mut brush.softness, usual.softness, "Softness"),
         (&mut brush.strength, usual.strength, "Strength"),
     ] {
-        SettingSlider::new(value, 0.0..=100.0, name)
-            .default(default)
-            .one_row(ui);
+        ui.add_enabled_ui(is_painting, |ui| {
+            SettingSlider::new(value, 0.0..=100.0, name)
+                .default(default)
+                .one_row(ui);
+        });
     }
+    let mut wants_click = false;
     ui.horizontal(|ui| {
+        if ui.available_width() < 270.0 {
+            ui.spacing_mut().item_spacing.x = 2.0;
+        }
         for (name, erase) in [("Paint", false), ("Erase", true)] {
-            let button = Button::new(name).selected(brush.erase == erase);
+            let button = Button::new(name).selected(is_painting && brush.erase == erase);
             if ui.add(button).on_hover_text("E").clicked() {
-                brush.erase = erase;
+                (brush.erase, brush.click) = (erase, false);
             }
         }
+        wants_click = ui
+            .add_enabled(
+                smart_problem.is_none(),
+                Button::new("Select").selected(brush.click),
+            )
+            .on_hover_text(
+                "Click an object, or drag a rectangle around it. With Ctrl, it is taken away",
+            )
+            .on_disabled_hover_text(smart_problem.unwrap_or_default())
+            .clicked();
         let clear = ui.add_enabled(!strokes.is_empty(), Button::new("Clear mask"));
         if clear.clicked() {
             *strokes = Strokes::default();
         }
     });
+    wants_click
 }
 
 /// An arrow that moves the layer in the list. Returns whether it was clicked.

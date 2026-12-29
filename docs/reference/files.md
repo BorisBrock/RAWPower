@@ -19,6 +19,8 @@ DSC00412.ARW.rawpower.json
 - Include these files in your backup.
 - Photos without edits and ratings do not have such a file.
 - Other photo editors cannot read them.
+- They also contain the masks of [layers](../guide/layers.md). With masks that the app has found,
+  a file can have several hundred KB.
 - To remove all edits and the rating of a photo, close the app and delete the file.
 
 ??? example "What is inside"
@@ -49,7 +51,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Folder for imports | `~/.config/raw-power/import.json` |
     | Last folder | `~/.config/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/.config/raw-power/app.lock` |
-    | Network for noise reduction | `~/.local/share/raw-power/models` |
+    | Networks for noise reduction and masks | `~/.local/share/raw-power/models` |
     | Thumbnails | `~/.cache/raw-power/thumbnails` |
     | Denoised photos | `~/.cache/raw-power/denoised` |
 
@@ -63,7 +65,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Folder for imports | `%APPDATA%\raw-power\import.json` |
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
     | Tells AI agents that the app is open | `%APPDATA%\raw-power\app.lock` |
-    | Network for noise reduction | `%APPDATA%\raw-power\models` |
+    | Networks for noise reduction and masks | `%APPDATA%\raw-power\models` |
     | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
     | Denoised photos | `%LOCALAPPDATA%\raw-power\denoised` |
 
@@ -77,9 +79,9 @@ It keeps what was there before, so that the agent can take its changes back.
     | Folder for imports | `~/Library/Application Support/raw-power/import.json` |
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/Library/Application Support/raw-power/app.lock` |
-    | Network for noise reduction | `~/Library/Application Support/raw-power/models` |
+    | Networks for noise reduction and masks | `~/Library/Application Support/raw-power/models` |
     | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
     | Denoised photos | `~/Library/Caches/raw-power/denoised` |
 
 You can delete any of these while the app is closed. It then starts with the
-default settings, or makes the files again. The network has to be downloaded again.
+default settings, or makes the files again. The networks have to be downloaded again.

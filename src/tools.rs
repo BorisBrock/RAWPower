@@ -30,11 +30,12 @@ use crate::{
     heal::Spots,
     histogram::{self, Clipping, Counts},
     info::{Info, Row},
-    layers::{self, BACKGROUND, LayerId, Layers, List, Stack},
+    layers::{self, Added, BACKGROUND, LayerId, Layers, List, Stack},
     lens::Source,
     navigator::{self, Picture},
     picker::Picking,
     slider::SettingSlider,
+    smart::{self, Smart},
     theme,
     viewer::View,
 };
@@ -1027,6 +1028,9 @@ pub struct PanelPhoto<'a> {
     /// Whether there is a photo at all.
     pub is_open: bool,
     pub denoise: Status,
+    pub smart: smart::Status,
+    /// Why there can be no smart masks at the moment.
+    pub smart_problem: Option<&'static str>,
     /// What the user is picking in the photo.
     pub picking: Option<Picking>,
     /// Why no color can be picked at the moment.
@@ -1100,6 +1104,9 @@ pub enum Request {
     DownloadModel,
     CancelDownload,
     RetryDenoise,
+    /// Needs a neural network, and maybe a download.
+    Smart(Smart),
+    CancelSmart,
 }
 
 pub struct ToolsPanel {
@@ -1286,15 +1293,15 @@ impl ToolsPanel {
                 navigator::show(ui, photo.view, &photo.picture, *photo.crop, &photo.shown);
             });
         }
+        let mut request = None;
         if self.layout.layers {
-            self.layers_section(ui, photo);
+            request = self.layers_section(ui, photo);
         }
         let searching = !self.search.trim().is_empty();
         if !searching {
             self.tabs(ui, photo);
         }
 
-        let mut request = None;
         // Only while there is a button to turn it off.
         let show_selection = std::mem::take(&mut self.show_selection);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1394,7 +1401,8 @@ impl ToolsPanel {
     }
 
     /// Like the other sections, but with buttons at the right.
-    fn layers_section(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) {
+    fn layers_section(&mut self, ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
+        let mut request = None;
         card(ui, |ui| {
             let open = &mut self.layout.layers;
             let (rect, response) = header(ui, ui.available_width(), "Layers", Some(*open));
@@ -1409,27 +1417,41 @@ impl ToolsPanel {
             let mut right = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
             if *open {
                 let crop = photo.crop.unwrap_or(Crop::WHOLE);
-                let new = layers::add_buttons(&mut right, photo.layers, photo.size, crop);
-                *photo.selected = new.unwrap_or(*photo.selected);
+                let problem = photo.smart_problem;
+                match layers::add_button(&mut right, photo.layers, photo.size, crop, problem) {
+                    Some(Added::Layer(id)) => {
+                        *photo.selected = id;
+                        photo.brush.click = false;
+                    }
+                    Some(Added::Smart(smart)) => request = Some(Request::Smart(smart)),
+                    None => {}
+                }
                 self.layers.ui(ui, photo.layers, photo.selected, photo.size);
+                if layers::smart_status(ui, photo.smart) {
+                    request = Some(Request::CancelSmart);
+                }
                 // Not yet those of a layer that was just selected, as a value may still
                 // be typed for this one.
                 if photo.layers.find(photo.layer).is_some() {
                     // Without the state of the sliders of another layer.
                     ui.push_id(("layer", photo.layer), |ui| {
-                        layers::settings(
+                        let wants_click = layers::settings(
                             ui,
                             photo.layers,
                             photo.layer,
-                            photo.size,
-                            crop,
+                            photo.size.map(|size| (size, crop)),
                             photo.show_mask,
                             photo.brush,
+                            problem,
                         );
+                        if wants_click {
+                            request = Some(Request::Smart(Smart::Click));
+                        }
                     });
                 }
             }
         });
+        request
     }
 
     /// The tabs share the whole width of the panel.
@@ -1947,7 +1969,7 @@ fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
 }
 
 /// Returns true if the user wants to cancel.
-fn progress_row(ui: &mut Ui, progress: f32, text: String) -> bool {
+pub fn progress_row(ui: &mut Ui, progress: f32, text: String) -> bool {
     let size = vec2(ui.available_width(), 20.0);
     let layout = Layout::right_to_left(Align::Center);
     let row = ui.allocate_ui_with_layout(size, layout, |ui| {

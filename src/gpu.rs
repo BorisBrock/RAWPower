@@ -64,7 +64,7 @@ const _: () = assert!(PARAMS * 4 <= 16 << 10);
 const TABLE_WIDTH: usize = STEPS + SHADER_TABLE / 4;
 /// Long edge of the painted masks in pixels, which need one byte each. Brushes are soft,
 /// so more would hardly be visible.
-const MASK_SIZE: usize = 2048;
+pub const MASK_SIZE: usize = 2048;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12);

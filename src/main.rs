@@ -32,6 +32,7 @@ mod local;
 mod lock;
 mod mcp;
 mod navigator;
+mod network;
 mod perspective;
 mod picker;
 mod preview;
@@ -43,6 +44,7 @@ mod retoucher;
 mod settings;
 mod sidecar;
 mod slider;
+mod smart;
 mod symbols;
 #[cfg(test)]
 mod tests;
@@ -61,6 +63,7 @@ use std::{
 };
 
 use auto::Auto;
+use brush::{Stroke, Strokes};
 use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
 use denoise::Denoiser;
@@ -83,11 +86,13 @@ use library::{EditsRequest, Library};
 use lines::LineFinder;
 use loader::Loader;
 use navigator::Picture;
+use network::{Engine, Model};
 use picker::{Area, Picker, Picking};
 use retouch::{Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::SettingsDialog;
 use sidecar::{Done, Edits, Saver};
+use smart::{MaskFinder, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
     DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, PanelPhoto, Request, ToolsPanel, UNEDITED,
@@ -182,6 +187,14 @@ struct App {
     denoiser: Option<Denoiser>,
     /// Set while asking whether to download the model for it.
     confirm_download: bool,
+    /// What all neural networks share.
+    engine: Engine,
+    /// `None` until `enable_smart_masks`.
+    mask_finder: Option<MaskFinder>,
+    /// Set while asking whether to download the network for this.
+    confirm_smart: Option<Smart>,
+    /// What to do with a photo once the network is there.
+    wanted_smart: Option<(PathBuf, Smart)>,
     settings: SettingsDialog,
     exporter: Exporter,
     export_dialog: ExportDialog,
@@ -276,6 +289,10 @@ impl App {
             renderer: renderer.clone(),
             denoiser: None,
             confirm_download: false,
+            engine: Engine::default(),
+            mask_finder: None,
+            confirm_smart: None,
+            wanted_smart: None,
             settings: SettingsDialog::new(None, None, None),
             info: InfoLoader::new(ctx),
             tools: ToolsPanel::default(),
@@ -321,7 +338,14 @@ impl App {
     /// folder for denoised photos.
     fn enable_denoise(&mut self, ctx: &egui::Context, model: PathBuf, cache: Option<PathBuf>) {
         let renderer = self.renderer.clone();
-        self.denoiser = renderer.map(|renderer| Denoiser::new(ctx, renderer, model, cache));
+        let engine = self.engine.clone();
+        self.denoiser = renderer.map(|r| Denoiser::new(ctx, r, engine, model, cache));
+    }
+
+    /// `folder` is where the networks are kept once they are downloaded.
+    fn enable_smart_masks(&mut self, ctx: &egui::Context, folder: &Path) {
+        let (renderer, engine) = (self.renderer.clone(), self.engine.clone());
+        self.mask_finder = renderer.map(|r| MaskFinder::new(ctx, r, engine, folder));
     }
 
     /// Reads the folder opened last from `file`, and keeps it there from now on.
@@ -464,6 +488,7 @@ impl App {
         }
         self.show_trash_dialog(ctx);
         self.show_download_dialog(ctx);
+        self.show_smart_dialog(ctx);
         self.show_dust_dialog(ctx);
         self.update_current(ctx);
         // After the photo with the menu became the current one.
@@ -487,6 +512,7 @@ impl App {
         }
         self.update_denoised();
         self.update_retouch();
+        self.update_smart();
         self.finish_auto(ctx);
         self.info.request(self.current.as_deref());
         self.find_lines(ctx);
@@ -690,6 +716,7 @@ impl App {
         };
         let pick_problem = self.pick_problem(Picking::Color);
         let gray_problem = self.pick_problem(Picking::Gray);
+        let smart_problem = self.smart_problem();
         let size = self.photo_size();
         let shown = self.shown_stack();
         let layer = self.selected;
@@ -722,6 +749,8 @@ impl App {
             hidden: &mut self.hidden,
             is_open: self.current.is_some(),
             denoise,
+            smart: (self.mask_finder.as_ref()).map_or_else(Default::default, MaskFinder::status),
+            smart_problem,
             picking: self.picking,
             pick_problem,
             gray_problem,
@@ -739,6 +768,13 @@ impl App {
             Ok(Some(Request::Retouch)) => self.toggle_retouch(),
             Ok(Some(Request::Pick(picking))) => self.toggle_picking(picking),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
+            Ok(Some(Request::Smart(smart))) => self.start_smart(smart),
+            Ok(Some(Request::CancelSmart)) => {
+                self.wanted_smart = None;
+                if let Some(finder) = &mut self.mask_finder {
+                    finder.cancel();
+                }
+            }
             Ok(Some(Request::CancelDownload)) => {
                 if let Some(denoiser) = &self.denoiser {
                     denoiser.cancel_download();
@@ -902,6 +938,123 @@ impl App {
             && let Some(photo) = loader.get_full(&path)
         {
             renderer.add_denoised(photo, denoised);
+        }
+    }
+
+    /// Why there can be no smart masks at the moment.
+    fn smart_problem(&self) -> Option<&'static str> {
+        if self.mask_finder.is_none() {
+            return Some("Not available on this computer");
+        }
+        let (Some(current), Some(loader)) = (&self.current, &self.loader) else {
+            return Some("No photo");
+        };
+        match loader.get(current) {
+            Some(Err(_)) => Some("No photo"),
+            // The distortion of the preview may be another one.
+            _ if !loader.is_complete(current) => Some("Loading…"),
+            _ => None,
+        }
+    }
+
+    /// Asks for a download first if necessary.
+    fn start_smart(&mut self, smart: Smart) {
+        let (Some(finder), Some(path)) = (&self.mask_finder, &self.current) else {
+            return;
+        };
+        match finder.model(smart) {
+            Model::Missing(_) => self.confirm_smart = Some(smart),
+            _ => self.wanted_smart = Some((path.clone(), smart)),
+        }
+    }
+
+    fn update_smart(&mut self) {
+        let is_possible = self.smart_problem().is_none();
+        let is_clicking = self.can_paint() && self.painting.brush.click;
+        let click = self.painting.click.take();
+        let (Some(finder), Some(path)) = (&mut self.mask_finder, &self.current) else {
+            return;
+        };
+        let mut values = UNEDITED;
+        values[DISTORTION_OFF] = self.values[DISTORTION_OFF];
+        let photo = self.loader.as_ref().and_then(|loader| loader.get(path));
+        let mut added = None;
+        if let Some(Ok(photo)) = photo
+            && is_possible
+        {
+            // The photo may be another one by the time the download is done.
+            self.wanted_smart.take_if(|(wanted, _)| wanted != path);
+            if let Some((_, smart)) = &self.wanted_smart {
+                let smart = *smart;
+                match finder.model(smart) {
+                    Model::Ready if smart.finds_subject() => {
+                        let inverted = smart == Smart::Surroundings;
+                        finder.add(path, photo, values, Wish::Subject { inverted });
+                        self.wanted_smart = None;
+                    }
+                    Model::Ready => {
+                        added = Some(smart);
+                        self.wanted_smart = None;
+                    }
+                    Model::Downloading(_) => {}
+                    Model::Missing(reason) => {
+                        self.warning = reason.or(self.warning.take());
+                        self.wanted_smart = None;
+                    }
+                }
+            }
+            if let Some(click) = click {
+                finder.add(path, photo, values, Wish::Object(click));
+            } else if is_clicking {
+                finder.prepare(path, photo, values);
+            }
+        }
+        let answer = finder.answer().filter(|(photo, ..)| photo == path);
+        if let Some(smart) = added {
+            if smart == Smart::Object {
+                self.add_smart_layer(smart, Strokes::default());
+            }
+            self.painting.brush.click = true;
+        }
+        let Some((_, wish, found)) = answer else {
+            return;
+        };
+        // Keeps earlier changes a separate step for `undo`.
+        self.record_changes();
+        match (wish, found) {
+            (_, Err(error)) => self.warning = Some(format!("Could not make the mask: {error}")),
+            (Wish::Subject { inverted }, Ok(Some(found))) => {
+                let smart = match inverted {
+                    true => Smart::Surroundings,
+                    false => Smart::Subject,
+                };
+                let stroke = Stroke::from_found(found, false);
+                self.add_smart_layer(smart, [stroke].into_iter().collect());
+                // To correct it.
+                self.painting.brush.click = false;
+            }
+            (Wish::Subject { .. }, Ok(None)) => {
+                self.warning = Some("No subject was found in this photo".to_owned());
+            }
+            (Wish::Object(click), Ok(Some(found))) => {
+                self.layers.change(click.layer, |layer| {
+                    if let Shape::Brush(strokes) = &mut layer.mask.shape {
+                        strokes.push(Stroke::from_found(found, click.erase));
+                    }
+                });
+            }
+            (Wish::Object(_), Ok(None)) => {
+                self.warning = Some("No object was found at this place".to_owned());
+            }
+            (Wish::Prepare, _) => {}
+        }
+    }
+
+    fn add_smart_layer(&mut self, smart: Smart, strokes: Strokes) {
+        if let Some(id) = self.layers.add_smart(smart, strokes) {
+            self.selected = id;
+            // Otherwise, nothing would seem to happen.
+            self.compare = false;
         }
     }
 
@@ -1077,29 +1230,43 @@ impl App {
         }
     }
 
+    fn show_smart_dialog(&mut self, ctx: &egui::Context) {
+        let Some(smart) = self.confirm_smart else {
+            return;
+        };
+        let network = smart.network();
+        let text = format!(
+            "{} needs the network {}. It is downloaded once from huggingface.co ({} MB). After \
+            that, everything happens on your computer; your photos are never uploaded.",
+            network.task, network.name, network.megabytes
+        );
+        let title = "Download the network for masks?";
+        let (license, page) = (network.license, network.page);
+        match download_dialog(ctx, title, &text, license, page) {
+            None => return,
+            Some(false) => {}
+            Some(true) => {
+                if let (Some(finder), Some(path)) = (&self.mask_finder, &self.current) {
+                    finder.start_download(smart);
+                    self.wanted_smart = Some((path.clone(), smart));
+                }
+            }
+        }
+        self.confirm_smart = None;
+    }
+
     fn show_download_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_download {
             return;
         }
-        let (mut confirmed, mut cancelled) = (false, false);
-        let modal = egui::Modal::new("download".into()).show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.label(RichText::new("Download the denoise model?").size(16.0));
-            ui.add_space(4.0);
-            let text = "Removing noise needs the model Okeinla 1.0. It is downloaded once from \
-                huggingface.co (117 MB). After that, everything happens on your computer; your \
-                photos are never uploaded.";
-            ui.label(RichText::new(text).color(theme::text_dim()));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("License: GPL-3.0").color(theme::text_dim()));
-                ui.hyperlink_to("About the model", "https://github.com/AyedaOk/okeinla");
-            });
-            ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                confirmed = ui.button("Download").clicked();
-                cancelled = ui.button("Cancel").clicked();
-            });
-        });
+        let text = "Removing noise needs the model Okeinla 1.0. It is downloaded once from \
+            huggingface.co (117 MB). After that, everything happens on your computer; your \
+            photos are never uploaded.";
+        let title = "Download the denoise model?";
+        let page = "https://github.com/AyedaOk/okeinla";
+        let Some(confirmed) = download_dialog(ctx, title, text, "GPL-3.0", page) else {
+            return;
+        };
         if confirmed {
             if let Some(denoiser) = &self.denoiser {
                 denoiser.download();
@@ -1110,9 +1277,7 @@ impl App {
                 }
             });
         }
-        if confirmed || cancelled || modal.should_close() {
-            self.confirm_download = false;
-        }
+        self.confirm_download = false;
     }
 
     /// The edits the photo is shown with at the moment.
@@ -1319,6 +1484,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) -> bool {
         if self.confirm_trash.is_some()
             || self.confirm_download
+            || self.confirm_smart.is_some()
             || self.confirm_dust
             || self.confirm_close
             || self.settings.is_open()
@@ -1387,7 +1553,9 @@ impl App {
             if self.can_paint() {
                 let brush = &mut self.painting.brush;
                 if key(ERASE) {
-                    brush.erase = !brush.erase;
+                    // While selecting objects, it goes back to the brush.
+                    brush.erase = !brush.erase || brush.click;
+                    brush.click = false;
                 }
                 for (wanted, change) in [(SMALLER, -WHEEL_STEP), (LARGER, WHEEL_STEP)] {
                     if key(wanted) {
@@ -1559,6 +1727,12 @@ impl App {
         self.settled = edits.clone();
         self.use_edits(edits);
         self.retouch_tool.leave_photo();
+        self.painting.click = None;
+        self.wanted_smart = None;
+        self.confirm_smart = None;
+        if let Some(finder) = &mut self.mask_finder {
+            finder.leave_photo();
+        }
         self.selected = BACKGROUND;
         self.show_mask = false;
         // The view stays, to compare the same place in similar photos.
@@ -1925,6 +2099,19 @@ impl App {
                             layers::edit_mask(ui, area, &place, layer, visible || is_new);
                             self.painting.paint(ui, &response, &place, layer);
                         });
+                        // Until they are found.
+                        let clicks = self.mask_finder.as_ref().map(MaskFinder::clicks);
+                        for click in clicks.into_iter().flatten() {
+                            let [from, to] = click.corners;
+                            let middle = [0, 1].map(|i| (from[i] + to[i]) / 2.0);
+                            let at = place.to_screen(middle);
+                            if area.contains(at) {
+                                show_spinner(ui, at, 10.0);
+                            }
+                        }
+                        if self.painting.click.is_some() {
+                            ui.ctx().request_repaint();
+                        }
                     }
                     let pointer = response.hover_pos().filter(|at| rect.contains(*at));
                     // Of a small area around the pointer.
@@ -2043,6 +2230,33 @@ fn cropped_corners(crop: Option<Crop>, photo: &GpuPhoto) -> Corners {
     let crop = crop.unwrap_or(Crop::WHOLE);
     [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
         .map(|corner| crop.to_shader(corner, photo.size()))
+}
+
+/// Asks before something is downloaded. Returns the answer, once there is one.
+fn download_dialog(
+    ctx: &egui::Context,
+    title: &str,
+    text: &str,
+    license: &str,
+    page: &str,
+) -> Option<bool> {
+    let (mut confirmed, mut cancelled) = (false, false);
+    let modal = egui::Modal::new("download".into()).show(ctx, |ui| {
+        ui.set_width(360.0);
+        ui.label(RichText::new(title).size(16.0));
+        ui.add_space(4.0);
+        ui.label(RichText::new(text).color(theme::text_dim()));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("License: {license}")).color(theme::text_dim()));
+            ui.hyperlink_to("About the model", page);
+        });
+        ui.add_space(8.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            confirmed = ui.button("Download").clicked();
+            cancelled = ui.button("Cancel").clicked();
+        });
+    });
+    (confirmed || cancelled || modal.should_close()).then_some(confirmed)
 }
 
 fn show_spinner(ui: &Ui, center: egui::Pos2, radius: f32) {
@@ -2309,6 +2523,9 @@ fn main() -> eframe::Result {
             app.library.set_grouping(settings.settings.grouping);
             app.settings = settings;
             if dirs::data_dir().is_some() {
+                if let Some(folder) = files.model.parent() {
+                    app.enable_smart_masks(&cc.egui_ctx, folder);
+                }
                 app.enable_denoise(&cc.egui_ctx, files.model, denoised);
             }
             if let Some(folder) = dirs::config_dir() {

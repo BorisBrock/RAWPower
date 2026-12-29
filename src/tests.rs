@@ -5453,6 +5453,15 @@ fn add_layer(h: &mut Harness<'_, App>, shape: Shape) -> LayerId {
     id
 }
 
+/// Adds a layer with the menu.
+fn choose_layer(h: &mut Harness<'_, App>, name: &str) {
+    h.get_by_label("+ Add layer").click();
+    h.run_steps(5);
+    let button = h.get_by_label(name).rect().center();
+    click(h, button);
+    h.run_steps(5);
+}
+
 /// Late enough not to be the second half of a double-click.
 fn slow_click(h: &mut Harness<'_, App>, pos: Pos2) {
     h.run_steps(60);
@@ -6022,10 +6031,8 @@ fn colors_are_picked_as_they_arrive_at_the_layer() {
 #[ignore]
 fn layers_screenshot() {
     let mut h = gpu_app(&colorful_photo());
-    for name in ["+ Linear", "+ Radial"] {
-        let at = h.get_by_label(name).rect().center();
-        click(&mut h, at);
-        h.run();
+    for name in ["Linear gradient", "Radial gradient"] {
+        choose_layer(&mut h, name);
     }
     assert_eq!(h.state().layers.get().len(), 2);
     h.state_mut().change_selected(|values| values[0] = 1.5);
@@ -6070,6 +6077,7 @@ const HARD: Brush = Brush {
     softness: 0.0,
     strength: 100.0,
     erase: false,
+    click: false,
 };
 
 fn strokes(h: &Harness<'_, App>, id: LayerId) -> Strokes {
@@ -6221,9 +6229,7 @@ fn the_photo_can_be_moved_and_the_brush_resized_while_painting() {
 #[ignore]
 fn an_empty_brush_layer_shows_its_mask_until_it_is_used() {
     let mut h = gpu_app(&grey_photo(|_, _| 0.05));
-    let at = h.get_by_label("+ Brush").rect().center();
-    click(&mut h, at);
-    h.run();
+    choose_layer(&mut h, "Custom brush");
     let id = h.state().selected;
     h.state_mut().painting.brush = HARD;
     paint(&mut h, [0.3, 0.5], [0.7, 0.5], Modifiers::NONE);
@@ -6248,6 +6254,258 @@ fn an_empty_brush_layer_shows_its_mask_until_it_is_used() {
     h.get_by_label("Linear").click();
     h.run();
     assert!(h.query_by_label("Clear mask").is_none());
+}
+
+#[test]
+#[ignore]
+fn smart_masks_ask_before_downloading() {
+    let folder = Folder::new("smart");
+    let models = folder.0.join("models");
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    // Without a place for the networks, they cannot be chosen.
+    choose_layer(&mut h, "Subject auto-detection");
+    assert!(h.state().confirm_smart.is_none() && h.state().layers.is_empty());
+    h.key_press(Key::Escape);
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut().enable_smart_masks(&ctx, &models);
+    h.get_by_label("+ Add layer").click();
+    h.run_steps(5);
+    h.render().unwrap().save("target/smart-menu.png").unwrap();
+    h.key_press(Key::Escape);
+    h.run();
+    let title = "Download the network for masks?";
+    for (name, file) in [
+        ("Subject auto-detection", "subject"),
+        ("Assisted object selection", "object"),
+    ] {
+        choose_layer(&mut h, name);
+        h.get_by_label(title);
+        let file = format!("target/smart-dialog-{file}.png");
+        h.render().unwrap().save(file).unwrap();
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(h.query_by_label(title).is_none());
+        assert!(h.state().layers.is_empty() && h.state().wanted_smart.is_none());
+    }
+    // Clicking objects needs the same network.
+    choose_layer(&mut h, "Custom brush");
+    h.get_by_label("Select").click();
+    h.run();
+    h.get_by_label(title);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().painting.brush.click);
+    assert!(!models.exists());
+}
+
+#[test]
+#[ignore]
+fn found_masks_are_layers_that_can_be_corrected() {
+    use crate::{
+        brush::{Found, Stroke},
+        smart::Smart,
+    };
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let left: Vec<u8> = (0..60 * 40)
+        .map(|i| if i % 60 < 30 { 255 } else { 0 })
+        .collect();
+    let found = std::sync::Arc::new(Found::new(&left, [60, 40]).unwrap());
+    let strokes: Strokes = [Stroke::from_found(found, false)].into_iter().collect();
+    h.state_mut()
+        .add_smart_layer(Smart::Subject, strokes.clone());
+    h.state_mut().painting.brush = HARD;
+    h.state_mut().change_selected(|values| values[0] = 2.0);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    let level = |h: &mut Harness<'_, App>, x: f32| pixel(h, x, 0.5)[0];
+    let (bright, dark) = (level(&mut h, 0.3), level(&mut h, 0.7));
+    assert!(bright > dark + 60, "{bright} {dark}");
+    paint(&mut h, [0.3, 0.5], [0.3, 0.5], Modifiers::COMMAND);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    assert_eq!(level(&mut h, 0.3), dark);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(level(&mut h, 0.3), bright);
+
+    h.state_mut()
+        .add_smart_layer(Smart::Surroundings, strokes.clone());
+    h.state_mut().add_smart_layer(Smart::Subject, strokes);
+    let layers = h.state().layers.clone();
+    let names: Vec<_> = layers
+        .get()
+        .iter()
+        .map(|l| (&*l.name, l.mask.inverted))
+        .collect();
+    let expected = [
+        ("Subject", false),
+        ("Surroundings", true),
+        ("Subject 2", false),
+    ];
+    assert_eq!(names, expected);
+
+    // While selecting objects, nothing is painted, and the photo only moves with Space.
+    let id = h.state().selected;
+    h.state_mut().painting.brush.click = true;
+    h.run_steps(60);
+    let view = h.state().view;
+    // The app takes the click on the next frame, so this looks at it before.
+    let select = |h: &mut Harness<'_, App>, places: [[f32; 2]; 2], modifiers| {
+        let [from, to] = places.map(|at| canvas(h).lerp_inside(Vec2::from(at)));
+        h.hover_at(from);
+        h.step();
+        button(h, from, true, modifiers);
+        h.step();
+        for part in [0.3, 1.0] {
+            h.hover_at(from.lerp(to, part));
+            h.step();
+        }
+        h.render()
+            .unwrap()
+            .save("target/smart-rectangle.png")
+            .unwrap();
+        button(h, to, false, modifiers);
+        let mut click = None;
+        for _ in 0..3 {
+            click = click.or(h.state().painting.click);
+            h.step();
+        }
+        h.run_steps(60);
+        click
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| (0..2).all(|i| (a[i] - b[i]).abs() < 0.06);
+    let click = select(&mut h, [[0.5, 0.5]; 2], Modifiers::COMMAND).unwrap();
+    assert!(click.layer == id && click.erase, "{click:?}");
+    assert!(click.corners[0] == click.corners[1] && near(click.corners[0], [0.5, 0.5]));
+    // From the lower right to the upper left.
+    let click = select(&mut h, [[0.7, 0.6], [0.3, 0.4]], Modifiers::NONE).unwrap();
+    let [min, max] = click.corners;
+    assert!(!click.erase && min[0] < max[0] && min[1] < max[1]);
+    assert!(near(
+        [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+        [0.5, 0.5]
+    ));
+    assert!(near([max[0] - min[0], 0.0], [0.42, 0.0]), "{click:?}");
+    assert_eq!(strokes_count(&h, id), 1);
+    assert_eq!(h.state().view, view);
+    press(&mut h, Key::E);
+    assert!(!h.state().painting.brush.click);
+}
+
+fn strokes_count(h: &Harness<'_, App>, id: LayerId) -> usize {
+    strokes(h, id).iter().count()
+}
+
+/// The whole way, with the real networks, which must be in the folder. `SELECT=x,y,x,y` are
+/// two corners around an object in the photo, from 0 to 1. Writes target/smart-*.png.
+/// `RAW_FILE=photo.arw NETWORKS=~/.local/share/raw-power/models cargo test
+/// smart_masks_of_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn smart_masks_of_a_real_photo() {
+    let (Some(raw), Some(networks)) = (std::env::var_os("RAW_FILE"), std::env::var_os("NETWORKS"))
+    else {
+        println!("RAW_FILE or NETWORKS not set, skipped");
+        return;
+    };
+    let folder = Folder::new("smart-real");
+    let photo = folder.0.join("a.ARW");
+    fs::copy(raw, &photo).unwrap();
+    let mut h = gpu_harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .enable_smart_masks(&ctx, &PathBuf::from(networks));
+    h.state_mut().open(&ctx, photo.clone());
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&photo)
+    });
+    h.run_steps(5);
+    let wait = |h: &mut Harness<'_, App>, what: &str, count: usize, strokes: usize| {
+        let start = Instant::now();
+        let mut was_busy = false;
+        loop {
+            let app = h.state();
+            assert_eq!(app.warning, None);
+            let status = app.mask_finder.as_ref().unwrap().status();
+            if let crate::smart::Status::Working { slow } = status {
+                assert!(!slow, "the graphics card failed");
+                if !std::mem::replace(&mut was_busy, true) {
+                    h.render().unwrap().save("target/smart-busy.png").unwrap();
+                }
+            }
+            let layers = h.state().layers.clone();
+            let found = layers
+                .find(h.state().selected)
+                .map(|layer| match &layer.mask.shape {
+                    Shape::Brush(strokes) => strokes.iter().count(),
+                    _ => 0,
+                });
+            if layers.get().len() == count && found == Some(strokes) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(50), "timeout");
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        println!("{what}: {:.2?}", start.elapsed());
+        h.run_steps(5);
+    };
+    let place = std::env::var("SELECT").unwrap_or("0.5,0.5,0.5,0.5".to_owned());
+    let place: Vec<f32> = place.split(',').map(|v| v.parse().unwrap()).collect();
+    let places = [[place[0], place[1]], [place[2], place[3]]].map(Vec2::from);
+    let middle = (places[0] + places[1]) / 2.0;
+    choose_layer(&mut h, "Subject auto-detection");
+    wait(&mut h, "Subject", 1, 1);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run_steps(5);
+    h.render()
+        .unwrap()
+        .save("target/smart-subject.png")
+        .unwrap();
+    h.state_mut().change_selected(|values| values[0] = 2.0);
+    h.state_mut().view.set_zoom(0.35);
+    h.state_mut().view.move_to(middle);
+    h.run_steps(5);
+    h.render()
+        .unwrap()
+        .save("target/smart-subject-detail.png")
+        .unwrap();
+    h.state_mut().view.fit();
+    choose_layer(&mut h, "Surroundings auto-detection");
+    wait(&mut h, "Surroundings", 2, 1);
+    choose_layer(&mut h, "Assisted object selection");
+    wait(&mut h, "Object", 3, 0);
+    for (i, modifiers) in [Modifiers::NONE, Modifiers::COMMAND]
+        .into_iter()
+        .enumerate()
+    {
+        h.run_steps(60);
+        let size = h.state().photo_size().unwrap();
+        let area = canvas(&h).shrink(16.0);
+        let scale = (area.size() / size).min_elem();
+        let photo = Rect::from_center_size(area.center(), size * scale);
+        let [from, to] = places.map(|place| photo.lerp_inside(place));
+        h.hover_at(from);
+        h.step();
+        button(&mut h, from, true, modifiers);
+        h.step();
+        h.hover_at(to);
+        h.step();
+        button(&mut h, to, false, modifiers);
+        h.step();
+        wait(&mut h, "Object", 3, i + 1);
+        h.hover_at(pos2(5.0, 5.0));
+        h.run_steps(5);
+        let file = format!("target/smart-object-{i}.png");
+        h.render().unwrap().save(file).unwrap();
+    }
+    h.state_mut().save();
+    let app = h.state_mut();
+    app.saver = crate::sidecar::Saver::new(&ctx);
+    let bytes = fs::metadata(crate::sidecar::sidecar(&photo)).unwrap().len();
+    println!("sidecar: {} KB", bytes / 1000);
+    assert_eq!(crate::sidecar::load(&photo).unwrap().layers.get().len(), 3);
 }
 
 #[test]
@@ -6377,9 +6635,7 @@ fn brush_screenshot() {
     let mut h = gpu_app(&colorful_photo());
     h.set_size(vec2(SIZE.x, 1000.0));
     h.run();
-    let at = h.get_by_label("+ Brush").rect().center();
-    click(&mut h, at);
-    h.run();
+    choose_layer(&mut h, "Custom brush");
     for (from, to) in [([0.3, 0.4], [0.6, 0.45]), ([0.6, 0.45], [0.5, 0.65])] {
         paint(&mut h, from, to, Modifiers::NONE);
     }

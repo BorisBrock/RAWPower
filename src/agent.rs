@@ -209,7 +209,13 @@ impl Agent {
     fn denoiser(&mut self) -> Result<&Denoiser, String> {
         if self.denoiser.is_none() {
             let (model, cache) = (self.files.model.clone(), self.files.denoised.clone());
-            let denoiser = Denoiser::new(&Context::default(), self.renderer()?, model, cache);
+            let denoiser = Denoiser::new(
+                &Context::default(),
+                self.renderer()?,
+                crate::network::Engine::default(),
+                model,
+                cache,
+            );
             self.denoiser = Some(denoiser);
         }
         Ok(self.denoiser.as_ref().expect("just started"))

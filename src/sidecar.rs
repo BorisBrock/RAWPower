@@ -14,7 +14,7 @@ use eframe::egui::{Context, Rect, pos2};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    brush::{self, Stroke},
+    brush::{self, Found, Stroke},
     color_editor::{ColorEdit, ColorEdits},
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
@@ -235,6 +235,16 @@ fn parse_shape(mask: &Value) -> Option<Shape> {
 
 fn parse_stroke(stroke: &Value) -> Option<Stroke> {
     let number = |name: &str| stroke.get(name)?.as_f64();
+    if let Some(found) = stroke.get("found") {
+        let pair = |name: &str| match found.get(name)?.as_array()?.as_slice() {
+            [x, y] => Some([x.as_u64()? as usize, y.as_u64()? as usize]),
+            _ => None,
+        };
+        let place = [pair("from")?, pair("size")?];
+        let found = Found::parse(found.get("png")?.as_str()?, place)?;
+        let erase = stroke.get("erase").and_then(Value::as_bool) == Some(true);
+        return Some(Stroke::from_found(Arc::new(found), erase));
+    }
     Stroke::parse(
         stroke.get("points")?.as_str()?,
         number("radius")?,
@@ -245,6 +255,13 @@ fn parse_stroke(stroke: &Value) -> Option<Stroke> {
 }
 
 fn stroke_to_json(stroke: &Stroke) -> Value {
+    if let Some(found) = &stroke.found {
+        let [from, size] = found.place();
+        return json!({
+            "found": {"png": found.text(), "from": from, "size": size},
+            "erase": stroke.erase,
+        });
+    }
     json!({
         "points": stroke.points_text(),
         "radius": stroke.radius,
@@ -827,7 +844,7 @@ mod tests {
     /// Runs a test with the path of a photo in an empty temporary folder.
     fn with_photo(name: &str, test: impl FnOnce(&Path)) {
         let id = std::process::id();
-        let folder = std::env::temp_dir().join(format!("raw-power-{name}-{id}"));
+        let folder = std::env::temp_dir().join(format!("raw-power-sidecar-{name}-{id}"));
         fs::create_dir_all(&folder).unwrap();
         test(&folder.join("a.ARW"));
         fs::remove_dir_all(&folder).unwrap();
@@ -1052,6 +1069,8 @@ mod tests {
             let strokes = [
                 Stroke::parse("50000 25000 1000 -500", 0.05, 50.0, 80.0, false),
                 Stroke::parse("-100 0", 0.2, 0.0, 100.0, true),
+                Found::new(&[0, 0, 9, 0, 255, 0], [3, 2])
+                    .map(|found| Stroke::from_found(Arc::new(found), true)),
             ];
             let brush = Shape::Brush(strokes.into_iter().flatten().collect());
             edits.layers.add(brush).unwrap();
@@ -1093,7 +1112,9 @@ mod tests {
             assert_eq!(layer.mask.shape, expected);
             // Only the broken strokes are lost.
             let text = r#"{"version": 1, "edits": {"layers": [{"mask": {"shapes": [
-                {"type": "brush", "strokes": [7, {}, {"points": "1 2 3", "radius": 0.1},
+                {"type": "brush", "strokes": [7, {}, {"found": 1},
+                    {"found": {"png": "x", "from": [0, 0], "size": [9, 9]}},
+                    {"points": "1 2 3", "radius": 0.1},
                     {"points": "1 2"}, {"points": "10 20", "radius": 99}]}]}}]}}"#;
             fs::write(sidecar(photo), text).unwrap();
             let loaded = load(photo).unwrap().layers;

@@ -11,34 +11,21 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 use eframe::{egui::Context, wgpu};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use half::f16;
-use ort::{
-    environment::Environment,
-    ep,
-    session::{Session, builder::SessionBuilder},
-    value::Tensor,
-};
+use ort::value::Tensor;
 use rayon::prelude::*;
-use sha2::{Digest, Sha256};
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::{
     gpu::Renderer,
+    network::{Download, Engine, Model, Runner, Source},
     raw::{self, Mosaic},
     thumbnails::{cache_name, prune},
 };
-
-/// The file of the network, in the version it was tested with.
-struct Source {
-    url: &'static str,
-    bytes: u64,
-    sha256: &'static str,
-}
 
 const MODEL: Source = Source {
     url: "https://huggingface.co/AyedaOk/okeinla/resolve/7d4480d305ac9a425832afb9c110ee0b1af0200a/onnx/model_bayer.onnx",
@@ -78,16 +65,7 @@ pub enum Status {
     Failed(String),
 }
 
-enum Model {
-    Missing(Option<String>),
-    Downloading(f32),
-    Ready,
-}
-
 struct State {
-    model: Model,
-    /// Changes with every download, so that a cancelled one notices it.
-    download: u64,
     /// The photo to work on.
     wanted: Option<PathBuf>,
     progress: f32,
@@ -109,7 +87,8 @@ struct Shared {
     state: Mutex<State>,
     wake: Condvar,
     ctx: Context,
-    /// Where the network is.
+    network: Download,
+    /// Where it is.
     model: PathBuf,
     /// The folder with the results.
     cache: Option<PathBuf>,
@@ -144,20 +123,19 @@ pub struct Denoiser {
 impl Denoiser {
     /// `model` is the file of the network, which may not exist yet, and `cache`
     /// the folder for the results.
-    pub fn new(ctx: &Context, renderer: Renderer, model: PathBuf, cache: Option<PathBuf>) -> Self {
+    pub fn new(
+        ctx: &Context,
+        renderer: Renderer,
+        engine: Engine,
+        model: PathBuf,
+        cache: Option<PathBuf>,
+    ) -> Self {
         let cache = cache.filter(|folder| fs::create_dir_all(folder).is_ok());
         if let Some(folder) = cache.clone() {
             thread::spawn(move || prune(&folder, "bin", MAX_CACHE_BYTES));
         }
-        let complete = fs::metadata(&model).is_ok_and(|file| file.len() == MODEL.bytes);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                model: if complete {
-                    Model::Ready
-                } else {
-                    Model::Missing(None)
-                },
-                download: 0,
                 wanted: None,
                 progress: 0.0,
                 slow: false,
@@ -167,13 +145,14 @@ impl Denoiser {
             }),
             wake: Condvar::new(),
             ctx: ctx.clone(),
+            network: Download::new(vec![(MODEL, model.clone())]),
             model,
             cache,
         });
         let (sender, results) = mpsc::channel();
         let thread = thread::spawn({
             let shared = shared.clone();
-            move || work(&shared, &sender, &renderer)
+            move || work(&shared, &sender, &renderer, engine)
         });
         Self {
             shared,
@@ -206,9 +185,9 @@ impl Denoiser {
     /// `wanted` tells whether this photo should be denoised, but is not yet.
     pub fn status(&self, photo: &Path, wanted: bool) -> Status {
         let state = self.shared.lock();
-        match &state.model {
-            Model::Missing(reason) => return Status::NoModel(reason.clone()),
-            Model::Downloading(progress) => return Status::Downloading(*progress),
+        match self.shared.network.model() {
+            Model::Missing(reason) => return Status::NoModel(reason),
+            Model::Downloading(progress) => return Status::Downloading(progress),
             Model::Ready => {}
         }
         match &state.failed {
@@ -232,44 +211,16 @@ impl Denoiser {
 
     /// Fetches the network from the internet, in the background.
     pub fn download(&self) {
-        let mut state = self.shared.lock();
-        if !matches!(state.model, Model::Missing(_)) {
-            return;
-        }
-        state.model = Model::Downloading(0.0);
-        state.download += 1;
-        let id = state.download;
         let shared = self.shared.clone();
-        // Not waited for when closing the app, as the network may be slow.
-        thread::spawn(move || {
-            let result = download(&MODEL, &shared.model, |progress| {
-                let mut state = shared.lock();
-                let active = !state.closed && state.download == id;
-                if active {
-                    state.model = Model::Downloading(progress);
-                    drop(state);
-                    shared.ctx.request_repaint();
-                }
-                active
-            });
-            let mut state = shared.lock();
-            if state.download == id {
-                state.model = match result {
-                    Ok(()) => Model::Ready,
-                    Err(error) => Model::Missing(Some(error)),
-                };
-                shared.wake.notify_all();
-                shared.ctx.request_repaint();
-            }
+        self.shared.network.start(&self.shared.ctx, move || {
+            // Not while the thread is between looking for the network and waiting.
+            drop(shared.lock());
+            shared.wake.notify_all();
         });
     }
 
     pub fn cancel_download(&self) {
-        let mut state = self.shared.lock();
-        if matches!(state.model, Model::Downloading(_)) {
-            state.download += 1;
-            state.model = Model::Missing(None);
-        }
+        self.shared.network.cancel();
     }
 }
 
@@ -277,6 +228,7 @@ impl Drop for Denoiser {
     /// Waits for the current tile, as the app must not end while the graphics
     /// card is still working for it.
     fn drop(&mut self) {
+        self.shared.network.cancel();
         self.shared.lock().closed = true;
         self.shared.wake.notify_all();
         if let Some(thread) = self.thread.take() {
@@ -302,7 +254,7 @@ impl ExportDenoiser {
         if state.closed {
             return Err(CANCELLED.to_owned());
         }
-        if !matches!(state.model, Model::Ready) {
+        if !self.0.network.is_ready() {
             return Err("Download the model for noise reduction first, in the tab “Detail”".into());
         }
         state.export = Some(Export {
@@ -321,63 +273,9 @@ impl ExportDenoiser {
 
 const CANCELLED: &str = "Cancelled";
 
-/// `progress` gets values from 0 to 1, and returns false to stop.
-fn download(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result<(), String> {
-    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-    let result = fetch(source, &temporary, progress)
-        .and_then(|()| fs::rename(&temporary, file).map_err(|e| e.to_string()));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result.map_err(|error| format!("The download failed: {error}"))
-}
-
-fn fetch(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result<(), String> {
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    }
-    let response = ureq::get(source.url)
-        .config()
-        .timeout_connect(Some(Duration::from_secs(20)))
-        .timeout_per_read(Some(Duration::from_secs(30)))
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .build()
-        .call()
-        .map_err(|e| e.to_string())?;
-    // One byte more shows that a file is too long.
-    let mut body = response.into_body().into_reader().take(source.bytes + 1);
-    let mut output = File::create(file).map_err(|e| e.to_string())?;
-    let (mut hash, mut done) = (Sha256::new(), 0);
-    let mut buffer = vec![0; 1 << 18];
-    loop {
-        let count = body.read(&mut buffer).map_err(|e| e.to_string())?;
-        if count == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..count])
-            .map_err(|e| e.to_string())?;
-        hash.update(&buffer[..count]);
-        done += count as u64;
-        if !progress(done as f32 / source.bytes as f32) {
-            return Err("cancelled".to_owned());
-        }
-    }
-    let sha256: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if sha256 != source.sha256 {
-        return Err("the file is damaged".to_owned());
-    }
-    output.sync_all().map_err(|e| e.to_string())
-}
-
-fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer) {
+fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer, engine: Engine) {
     // Kept for all photos: whether the graphics card works does not change.
-    let mut runtime = Runtime::default();
+    let mut runtime = Runner::new(engine, false);
     loop {
         let job = {
             let mut state = shared.lock();
@@ -387,7 +285,7 @@ fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer) {
                     state.export = None;
                     return;
                 }
-                if matches!(state.model, Model::Ready) {
+                if shared.network.is_ready() {
                     if let Some(photo) = &state.wanted {
                         break Ok(photo.clone());
                     }
@@ -411,7 +309,7 @@ fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer) {
                 let result = process(&export.photo, &|progress, _| {
                     !shared.lock().closed && (export.progress)(progress)
                 });
-                runtime.session = None;
+                runtime.close();
                 let result = result.map(|(image, file)| {
                     if let Some(file) = file {
                         store(&file, &image);
@@ -435,7 +333,7 @@ fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer) {
             wanted
         });
         // Frees the memory of the graphics card.
-        runtime.session = None;
+        runtime.close();
         let (pixels, file) = match result {
             Ok((image, file)) if shared.is_wanted(&photo) => {
                 let view = renderer.upload_denoised(&image);
@@ -479,7 +377,7 @@ pub struct Image {
 /// used. It returns false to stop.
 fn process(
     shared: &Shared,
-    runtime: &mut Runtime,
+    runtime: &mut Runner,
     photo: &Path,
     progress: &dyn Fn(f32, bool) -> bool,
 ) -> Result<(Image, Option<PathBuf>), String> {
@@ -499,7 +397,7 @@ fn process(
             if !progress(done, runtime.slow) {
                 return Err(CANCELLED.to_owned());
             }
-            runtime.run(&shared.model, tile)
+            clean(runtime, &shared.model, tile)
         })
     })?;
     if pixels.len() != width * height {
@@ -508,47 +406,10 @@ fn process(
     Ok((Image { width, pixels }, file))
 }
 
-/// Runs the network, on the graphics card if possible.
-#[derive(Default)]
-struct Runtime {
-    environment: Option<Environment>,
-    session: Option<Session>,
-    /// The graphics card does not work, so the processor is used.
-    slow: bool,
-}
-
-impl Runtime {
-    /// Red, two greens and blue of a tile become red, green and blue with twice
-    /// the width and height.
-    fn run(&mut self, model: &Path, tile: &[f32]) -> Result<Vec<f32>, String> {
-        if !self.slow {
-            match self.try_run(model, tile) {
-                Ok(result) => return Ok(result),
-                Err(error) => {
-                    eprintln!("Denoising on the graphics card failed: {error}");
-                    self.session = None;
-                    self.slow = true;
-                }
-            }
-        }
-        self.try_run(model, tile)
-            .map_err(|error| format!("The denoise model failed: {error}"))
-    }
-
-    fn try_run(&mut self, model: &Path, tile: &[f32]) -> Result<Vec<f32>, String> {
-        let session = match &mut self.session {
-            Some(session) => session,
-            session => {
-                let environment = match &mut self.environment {
-                    Some(environment) => environment,
-                    empty => {
-                        let environment = ort::init().build().map_err(|e| e.to_string())?;
-                        empty.insert(environment)
-                    }
-                };
-                session.insert(open_session(environment, model, self.slow)?)
-            }
-        };
+/// Red, two greens and blue of a tile become red, green and blue with twice the width and
+/// height.
+fn clean(runtime: &mut Runner, model: &Path, tile: &[f32]) -> Result<Vec<f32>, String> {
+    let result = runtime.run(model, |session| {
         let shape = [1, 4, TILE, TILE];
         let input = Tensor::from_array((shape, tile.to_vec())).map_err(|e| e.to_string())?;
         let output = session
@@ -561,23 +422,8 @@ impl Runtime {
             return Err("invalid result".to_owned());
         }
         Ok(values.to_vec())
-    }
-}
-
-fn open_session(environment: &Environment, model: &Path, slow: bool) -> Result<Session, String> {
-    let builder = Session::builder(environment).map_err(|e| e.to_string())?;
-    let mut builder: SessionBuilder = if slow {
-        // Leaves some cores to the UI.
-        let cores = thread::available_parallelism().map_or(4, usize::from);
-        builder
-            .with_intra_threads(cores.saturating_sub(2).max(1))
-            .map_err(|e| e.to_string())?
-    } else {
-        builder
-            .with_execution_providers([ep::WebGPU::default().build().error_on_failure()])
-            .map_err(|e| e.to_string())?
-    };
-    builder.commit_from_file(model).map_err(|e| e.to_string())
+    });
+    result.map_err(|error| format!("The denoise model failed: {error}"))
 }
 
 /// Returns the colours of the sensor for each pixel. `run` gets red, both greens
@@ -942,7 +788,7 @@ fn decompress(bytes: &[u8], width: usize) -> Option<Vec<[f32; 3]>> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, net::TcpListener, time::Instant};
+    use std::{cell::Cell, time::Instant};
 
     use super::*;
 
@@ -1049,46 +895,12 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// Answers a single request.
-    fn serve(content: &'static [u8]) -> &'static str {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 4096]);
-            let length = content.len();
-            let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(content);
-        });
-        format!("http://{address}/model").leak()
-    }
-
-    #[test]
-    fn only_the_right_file_is_downloaded() {
-        let folder = folder("download");
-        let file = folder.join("models/a.onnx");
-        let source = |content| Source {
-            url: serve(content),
-            bytes: 5,
-            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-        };
-        for content in [b"jello".as_slice(), b"hell", b"hello!"] {
-            assert!(download(&source(content), &file, |_| true).is_err());
-        }
-        assert!(download(&source(b"hello"), &file, |_| false).is_err());
-        assert_eq!(fs::read_dir(folder.join("models")).unwrap().count(), 0);
-        download(&source(b"hello"), &file, |_| true).unwrap();
-        assert_eq!(fs::read(&file).unwrap(), b"hello");
-        fs::remove_dir_all(&folder).unwrap();
-    }
-
     /// Needs the internet: `cargo test the_model_is_available -- --ignored`
     #[test]
     #[ignore]
     fn the_model_is_available() {
         let folder = folder("model");
-        download(&MODEL, &folder.join(MODEL_FILE), |_| true).unwrap();
+        crate::network::download(&MODEL, &folder.join(MODEL_FILE), |_| true).unwrap();
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -1132,10 +944,7 @@ mod tests {
         let (photo, model) = (PathBuf::from(photo), PathBuf::from(model));
         let original = raw::load(&photo).unwrap();
         let width = original.width;
-        let mut runtime = Runtime {
-            slow: std::env::var_os("CPU").is_some(),
-            ..Default::default()
-        };
+        let mut runtime = Runner::new(Engine::default(), std::env::var_os("CPU").is_some());
         let slow = runtime.slow;
         let start = Instant::now();
         let mut tiles = 0;
@@ -1143,7 +952,7 @@ mod tests {
         let pixels = raw::denoised(&photo, |mosaic| {
             let clean = denoise(mosaic, |tile, _| {
                 tiles += 1;
-                runtime.run(&model, tile)
+                super::clean(&mut runtime, &model, tile)
             })?;
             println!("{tiles} tiles in {:?}", start.elapsed());
             compare_colors(mosaic, &clean, &mut shifts);

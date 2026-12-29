@@ -3,8 +3,9 @@
 //! They are kept as strokes, so that they are small, fit any size of the photo, and each
 //! stroke can be undone. A `Raster` turns them into pixels.
 
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use eframe::egui::Vec2;
 use rayon::prelude::*;
 
@@ -17,7 +18,120 @@ const RADII: [f64; 2] = [0.001, 0.3];
 /// Distance of the points of a stroke, as a part of its radius.
 const SPACING: f64 = 0.08;
 
-/// One movement with the brush.
+/// The largest mask that can be in a file, in pixels.
+const MAX_FOUND: usize = 8192;
+
+/// An area that a neural network has found. It is kept as pixels, so that the photo stays
+/// the same on another computer, or with a newer network.
+#[derive(PartialEq, Eq)]
+pub struct Found {
+    /// Of the mask for the whole photo.
+    whole: [usize; 2],
+    /// The part with pixels; all others are empty.
+    area: Area,
+    pixels: Vec<u8>,
+    /// The pixels as a PNG file in Base64.
+    text: String,
+}
+
+impl std::fmt::Debug for Found {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Found({:?} of {:?})", self.area, self.whole)
+    }
+}
+
+impl Found {
+    /// From the mask of a whole photo; `None` if it is empty.
+    pub fn new(mask: &[u8], whole: [usize; 2]) -> Option<Self> {
+        let used = |(i, _): (usize, &u8)| [i % whole[0], i / whole[0]];
+        let used = mask.iter().enumerate().filter(|(_, v)| **v > 0).map(used);
+        let area = used.fold(None, |area: Option<Area>, [x, y]| {
+            let pixel = Area {
+                min: [x, y],
+                max: [x + 1, y + 1],
+            };
+            Some(area.map_or(pixel, |area| area.union(pixel)))
+        })?;
+        let rows = mask.chunks_exact(whole[0]);
+        let rows = rows.skip(area.min[1]).take(area.height());
+        let pixels: Vec<u8> = rows
+            .flat_map(|row| &row[area.min[0]..area.max[0]])
+            .copied()
+            .collect();
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, area.width() as u32, area.height() as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&pixels).ok()?;
+        writer.finish().ok()?;
+        Some(Self {
+            whole,
+            area,
+            pixels,
+            text: STANDARD.encode(file),
+        })
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where the pixels start, and the size of the whole mask.
+    pub fn place(&self) -> [[usize; 2]; 2] {
+        [self.area.min, self.whole]
+    }
+
+    /// The other way round; `None` if it makes no sense.
+    pub fn parse(text: &str, [min, whole]: [[usize; 2]; 2]) -> Option<Self> {
+        if whole.iter().any(|size| !(1..=MAX_FOUND).contains(size)) {
+            return None;
+        }
+        let file = STANDARD.decode(text).ok()?;
+        let mut reader = png::Decoder::new(Cursor::new(file)).read_info().ok()?;
+        let info = reader.info();
+        let size = [info.width as usize, info.height as usize];
+        let is_gray =
+            (info.color_type, info.bit_depth) == (png::ColorType::Grayscale, png::BitDepth::Eight);
+        let max = [0, 1].map(|i| min[i].saturating_add(size[i]));
+        if !is_gray || max[0] > whole[0] || max[1] > whole[1] {
+            return None;
+        }
+        let mut pixels = vec![0; size[0] * size[1]];
+        reader.next_frame(&mut pixels).ok()?;
+        Some(Self {
+            whole,
+            area: Area { min, max },
+            pixels,
+            text: text.to_owned(),
+        })
+    }
+
+    fn at(&self, x: isize, y: isize) -> f32 {
+        let place = [x, y].map(|v| usize::try_from(v).unwrap_or(usize::MAX));
+        let inside = |i: usize| (self.area.min[i]..self.area.max[i]).contains(&place[i]);
+        if !inside(0) || !inside(1) {
+            return 0.0;
+        }
+        let [x, y] = [0, 1].map(|i| place[i] - self.area.min[i]);
+        f32::from(self.pixels[y * self.area.width() + x])
+    }
+
+    /// The pixel of a mask with another size.
+    fn scaled(&self, place: [usize; 2], size: [usize; 2]) -> u8 {
+        if size == self.whole {
+            return self.at(place[0] as isize, place[1] as isize) as u8;
+        }
+        let at =
+            [0, 1].map(|i| (place[i] as f32 + 0.5) * self.whole[i] as f32 / size[i] as f32 - 0.5);
+        let [x, y] = at.map(|v| v.floor() as isize);
+        let [right, down] = at.map(|v| v - v.floor());
+        let row = |y| self.at(x, y) * (1.0 - right) + self.at(x + 1, y) * right;
+        (row(y) * (1.0 - down) + row(y + 1) * down + 0.5) as u8
+    }
+}
+
+/// One movement with the brush, or something that was found.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Stroke {
     /// In the upright photo with a corrected lens, before it is cropped. See `UNITS`.
@@ -29,6 +143,8 @@ pub struct Stroke {
     /// From 0 to 100.
     pub strength: f64,
     pub erase: bool,
+    /// Then there are no points.
+    pub found: Option<Arc<Found>>,
 }
 
 /// The first point, and the way from each one to the next. Much shorter than JSON.
@@ -70,7 +186,8 @@ impl Stroke {
     /// Keeps everything within what is possible; `None` without any points or numbers.
     fn limited(self) -> Option<Self> {
         let numbers = [self.radius, self.softness, self.strength];
-        (!self.points.is_empty() && numbers.iter().all(|v| v.is_finite())).then(|| Self {
+        let is_empty = self.points.is_empty() && self.found.is_none();
+        (!is_empty && numbers.iter().all(|v| v.is_finite())).then(|| Self {
             radius: self.radius.clamp(RADII[0], RADII[1]),
             softness: self.softness.clamp(0.0, 100.0),
             strength: self.strength.clamp(0.0, 100.0),
@@ -92,8 +209,20 @@ impl Stroke {
             softness,
             strength,
             erase,
+            found: None,
         };
         stroke.limited()
+    }
+
+    pub fn from_found(found: Arc<Found>, erase: bool) -> Self {
+        Self {
+            points: Vec::new(),
+            radius: 0.0,
+            softness: 0.0,
+            strength: 100.0,
+            erase,
+            found: Some(found),
+        }
     }
 
     pub fn points_text(&self) -> String {
@@ -106,7 +235,8 @@ impl Stroke {
             (a.radius, a.softness, a.strength, a.erase)
                 == (b.radius, b.softness, b.strength, b.erase)
         };
-        same(self, old) && self.points.starts_with(&old.points)
+        let is_painted = self.found.is_none() && old.found.is_none();
+        is_painted && same(self, old) && self.points.starts_with(&old.points)
     }
 }
 
@@ -141,10 +271,15 @@ impl Strokes {
         self.0.is_empty()
     }
 
+    pub fn push(&mut self, stroke: Stroke) {
+        Arc::make_mut(&mut self.0).push(Arc::new(stroke));
+    }
+
     /// Adds a point to the last stroke, unless it is too close to the one before.
     /// `size` is the one of the photo.
     pub fn extend(&mut self, place: [f64; 2], size: Vec2) {
-        let Some(stroke) = self.0.last() else {
+        // Undo may have removed the one that was being painted.
+        let Some(stroke) = self.0.last().filter(|stroke| stroke.found.is_none()) else {
             return;
         };
         let point = to_units(place);
@@ -171,6 +306,8 @@ pub struct Brush {
     pub softness: f64,
     pub strength: f64,
     pub erase: bool,
+    /// Clicks look for objects, instead of painting.
+    pub click: bool,
 }
 
 impl Default for Brush {
@@ -180,6 +317,7 @@ impl Default for Brush {
             softness: 50.0,
             strength: 100.0,
             erase: false,
+            click: false,
         }
     }
 }
@@ -198,18 +336,19 @@ impl Brush {
 
     /// Starts a new stroke at a place in the photo.
     pub fn start(&self, strokes: &mut Strokes, place: [f64; 2], erase: bool) {
-        Arc::make_mut(&mut strokes.0).push(Arc::new(Stroke {
+        strokes.push(Stroke {
             points: vec![to_units(place)],
             radius: self.radius(),
             softness: self.softness,
             strength: self.strength,
             erase,
-        }));
+            found: None,
+        });
     }
 }
 
 /// Columns and rows: the first ones, and the first ones that are no longer part of it.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Area {
     pub min: [usize; 2],
     pub max: [usize; 2],
@@ -379,6 +518,20 @@ impl Raster {
 
     /// What a stroke can reach from this point on; `None` if that is outside.
     fn area(&self, stroke: &Stroke, first: usize) -> Option<Area> {
+        if let Some(found) = &stroke.found {
+            let scale = |i: usize| self.size[i] as f32 / found.whole[i] as f32;
+            // Pixels in between are mixed, so it reaches a bit further.
+            let min = |i| {
+                ((found.area.min[i] as f32 - 1.0) * scale(i))
+                    .floor()
+                    .max(0.0)
+            };
+            let max = |i| ((found.area.max[i] as f32 + 1.0) * scale(i)).ceil();
+            return Some(Area {
+                min: [0, 1].map(|i| min(i) as usize),
+                max: [0, 1].map(|i| (max(i) as usize).min(self.size[i])),
+            });
+        }
         let points = self.points(stroke, first);
         let radius = self.radius(stroke);
         let edge = |i: usize, side: f32| {
@@ -396,6 +549,17 @@ impl Raster {
     /// Adds a stroke to `cover`, from this point on.
     fn draw(&mut self, stroke: &Stroke, first: usize) -> Option<Area> {
         let area = self.area(stroke, first)?;
+        if let Some(found) = &stroke.found {
+            let size = self.size;
+            let rows = &mut self.cover[area.min[1] * size[0]..area.max[1] * size[0]];
+            let rows = rows.par_chunks_exact_mut(size[0]).enumerate();
+            rows.for_each(|(row, pixels)| {
+                for x in area.min[0]..area.max[0] {
+                    pixels[x] = found.scaled([x, area.min[1] + row], size);
+                }
+            });
+            return Some(area);
+        }
         let points = self.points(stroke, first);
         let radius = self.radius(stroke);
         // At least one pixel, or the edge would look jagged.
@@ -583,6 +747,7 @@ mod tests {
                 softness: 30.0 * f64::from(i),
                 strength: 100.0 - 20.0 * f64::from(i),
                 erase: i == 2,
+                click: false,
             };
             let start = [0.2 + 0.1 * f64::from(i), 0.3];
             brush.start(&mut strokes, start, brush.erase);
@@ -607,6 +772,75 @@ mod tests {
         // Completely outside.
         paint(&mut other, hard(10.0), &[[1.9, 1.9]]);
         check(&other);
+    }
+
+    /// An ellipse with a soft edge, in a mask of this size.
+    fn found(center: [f32; 2], [width, height]: [usize; 2]) -> Arc<Found> {
+        let pixel = |i: usize| {
+            let at = [i % width, i / width].map(|v| v as f32 + 0.5);
+            let (x, y) = (at[0] / width as f32, at[1] / height as f32);
+            let away = (x - center[0]).hypot(y - center[1]);
+            ((0.22 - away) / 0.04 * 255.0).clamp(0.0, 255.0) as u8
+        };
+        let mask: Vec<u8> = (0..width * height).map(pixel).collect();
+        Arc::new(Found::new(&mask, [width, height]).unwrap())
+    }
+
+    #[test]
+    fn found_areas_are_part_of_the_strokes() {
+        // The raster is smaller, larger and as large as the mask.
+        for size in [[1200, 800], [300, 200], [600, 400]] {
+            let mut strokes = Strokes::default();
+            strokes.push(Stroke::from_found(found([0.3, 0.5], size), false));
+            let mut raster = drawn(&strokes);
+            for (x, y, expected) in [(0.3, 0.5, 255), (0.45, 0.5, 255), (0.55, 0.5, 0)] {
+                assert_eq!(at(&raster, x, y), expected, "{size:?} {x} {y}");
+            }
+            // Another one adds to it, the next one is taken away, and then the user paints.
+            strokes.push(Stroke::from_found(found([0.6, 0.5], size), false));
+            let two = strokes.clone();
+            raster.update(&strokes);
+            assert_eq!(at(&raster, 0.6, 0.5), 255);
+            strokes.push(Stroke::from_found(found([0.3, 0.5], size), true));
+            raster.update(&strokes);
+            assert_eq!([0.2, 0.7].map(|x| at(&raster, x, 0.5)), [0, 255]);
+            paint(&mut strokes, hard(20.0), &[[0.1, 0.1], [0.2, 0.1]]);
+            raster.update(&strokes);
+            assert_eq!(at(&raster, 0.15, 0.1), 255);
+            let fresh = drawn(&strokes);
+            assert!(raster.pixels(raster.whole()) == fresh.pixels(fresh.whole()));
+            // As with undo.
+            raster.update(&two);
+            let fresh = drawn(&two);
+            assert!(raster.pixels(raster.whole()) == fresh.pixels(fresh.whole()));
+            // Nothing is added to what was found.
+            let mut same = two.clone();
+            same.extend([0.9, 0.9], PHOTO);
+            assert_eq!(same, two);
+        }
+    }
+
+    #[test]
+    fn found_areas_are_saved_exactly() {
+        let found = found([0.9, 0.5], [300, 200]);
+        assert_eq!(
+            Found::parse(found.text(), found.place()).as_ref(),
+            Some(&*found)
+        );
+        let [min, whole] = found.place();
+        assert!(min[0] > 150);
+        assert_eq!(Found::new(&[0; 6], [3, 2]), None);
+        for (text, place) in [
+            ("", [min, whole]),
+            ("nonsense", [min, whole]),
+            // It would reach beyond the mask.
+            (found.text(), [[min[0] + 1, min[1]], whole]),
+            (found.text(), [[usize::MAX, 0], whole]),
+            (found.text(), [min, [1 << 40, 200]]),
+            (found.text(), [[0, 0], [0, 0]]),
+        ] {
+            assert_eq!(Found::parse(text, place), None, "{place:?}");
+        }
     }
 
     #[test]

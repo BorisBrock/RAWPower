@@ -71,6 +71,24 @@ It takes very long
 :   If the graphics card cannot be used, the processor does the work. Updating the
     driver of your graphics card may help.
 
+## The app does not find a mask
+
+"No subject was found in this photo"
+:   Nothing stands out clearly enough. [Select an object](../guide/layers.md#select-an-object)
+    or paint the mask.
+
+"No object was found at this place"
+:   Drag a rectangle around the whole object instead of clicking it.
+
+Only a part of the object is selected
+:   Drag a rectangle around it, or click the missing parts as well.
+
+"The download failed"
+:   Check your internet connection, and choose the mask again.
+
+"Not available on this computer"
+:   These masks need the graphics card for the photo. Update its driver.
+
 ## The export does not work
 
 "Download the model for noise reduction first"

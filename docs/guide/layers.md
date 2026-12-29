@@ -5,20 +5,66 @@ and leave the rest as it is.
 
 ## Add a layer
 
-1.  In the section "Layers" at the right, click "+ Linear", "+ Radial" or
-    "+ Brush".
-2.  Drag the points in the photo, until the layer covers the right part. With the brush,
-    [paint over it](#paint-a-mask).
+1.  In the section "Layers" at the right, click "+ Add layer" and choose a mask.
+2.  Make the layer cover the right part:
+    - "Subject auto-detection" and "Surroundings auto-detection"
+      [find it on their own](#let-the-app-find-the-mask).
+    - With "Assisted object selection", [click it](#select-an-object).
+    - With "Linear gradient" and "Radial gradient", drag the points in the photo.
+    - With "Custom brush", [paint over it](#paint-a-mask).
 3.  Use the tools as usual. They now change **only this layer**.
 
 | Mask | Good for | Covers |
 |---|---|---|
-| Linear | Sky, foreground | Everything on one side, and fades out between the two outer lines |
-| Radial | Faces, single objects | The inside of an oval, and fades out towards its edge |
-| Brush | Everything with another shape | What you paint |
+| Subject auto-detection | People, animals, things in front | What is in the foreground |
+| Surroundings auto-detection | A darker or calmer background | Everything but the subject |
+| Assisted object selection | One of several things | What you click |
+| Linear gradient | Sky, foreground | Everything on one side, and fades out between the two outer lines |
+| Radial gradient | Faces, single objects | The inside of an oval, and fades out towards its edge |
+| Custom brush | Everything with another shape | What you paint |
 
 A new layer changes nothing until you use a tool. "Show mask", or ++m++, paints
-the part it covers in red. For a new brush layer, it is red until you use a tool.
+the part it covers in red. For a new layer with a brush or a mask that the app has found, it is
+red until you use a tool.
+
+## Let the app find the mask
+
+The auto-detection finds what is in the foreground, even fur and feathers. This
+takes a few seconds, and you can go on editing.
+
+The app decides itself what the subject is. If it is wrong, correct the mask
+[with the brush](#paint-a-mask), or select an object instead.
+
+### Select an object
+
+1.  Click "+ Add layer" and choose "Assisted object selection".
+2.  Click the object in the photo. If it is large or has many parts, drag a rectangle
+    around it instead. This is more reliable.
+3.  Click more objects to add them. Hold ++ctrl++ to take one away.
+
+The first click in a photo takes a little longer than the next ones.
+
+To add or remove an object in any other mask with a brush, click "Select" below the sliders.
+"Paint" and "Erase" bring the brush back.
+
+### The first time
+
+These masks need neural networks. The app asks before it downloads them:
+
+| For | Network | Size | License |
+|---|---|---|---|
+| Auto-detection | [BiRefNet-V2 lite](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K) | 72 MB | MIT and DINOv3 License |
+| Assisted object selection | [SAM 2.1 small](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX) | 92 MB | Apache 2.0 |
+
+The DINOv3 License does not allow some uses, such as military ones.
+
+!!! info "Your photos stay with you"
+
+    Only the networks are downloaded, from huggingface.co. The work happens on your
+    computer, and your photos are never uploaded.
+
+The masks are saved with your edits. So the export and other computers do not need the
+networks.
 
 ## Choose what you edit
 
@@ -61,7 +107,8 @@ shows the size of the brush. Inside of the inner one, it has its full strength.
 | Make the edge of the brush softer or harder | Use the slider "Softness" |
 | Paint only a bit | Lower "Strength". Each stroke over the same place then adds more |
 | Move the photo | Hold ++space++ and drag, or drag with the middle mouse button |
-| Take back a stroke | ++ctrl+z++ |
+| Select an object | Click "Select", then [click the object](#select-an-object) |
+| Take back a stroke or an object | ++ctrl+z++ |
 | Start again | Click "Clear mask" |
 
 The mouse wheel still zooms. Size, softness and strength are for the next stroke, and

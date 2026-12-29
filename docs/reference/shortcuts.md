@@ -111,6 +111,15 @@ With a brush layer:
 | Smaller or larger brush | ++bracket-left++ or ++bracket-right++, or ++shift++ and the mouse wheel |
 | Move the photo | ++space++ and drag, or drag with the middle mouse button |
 
+While you select objects:
+
+| Action | Keys or mouse |
+|---|---|
+| Select an object | Click it, or drag a rectangle around it |
+| Take an object away | The same with ++ctrl++ |
+| Back to the brush | ++e++ |
+| Move the photo | ++space++ and drag, or drag with the middle mouse button |
+
 ## Removing spots
 
 | Action | Keys or mouse |
