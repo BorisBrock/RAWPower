@@ -908,6 +908,8 @@ impl Library {
                         let mut above = area;
                         above.max.y = area.top();
                         above.min.y = area.top() - title_height;
+                        // Else, the number would touch the scroll bar.
+                        above.max.x -= BOX_MARGIN;
                         if ui.is_rect_visible(above) {
                             self.title(ui, above, range.clone());
                         }
