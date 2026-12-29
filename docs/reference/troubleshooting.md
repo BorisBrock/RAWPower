@@ -140,7 +140,7 @@ rate photos.
 
 ## Report a problem
 
-[Open an issue on GitHub](https://github.com/BorisBrock/RAWPower/issues) and
+[Open an issue on GitHub](https://github.com/BorisBrock/RawPower/issues) and
 include:
 
 - your system and graphics card

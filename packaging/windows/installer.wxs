@@ -11,7 +11,7 @@
     <!-- Windows expects the ending of the file that a shortcut opens. -->
     <Icon Id="RawPower.exe" SourceFile="$(Assets)\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="RawPower.exe" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/BorisBrock/RAWPower" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/BorisBrock/RawPower" />
 
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(License)" />

@@ -108,4 +108,4 @@ Your originals are never changed.
 !!! note "Raw Power is at an early stage"
 
     Something does not work as it should? Please
-    [report it](https://github.com/BorisBrock/RAWPower/issues).
+    [report it](https://github.com/BorisBrock/RawPower/issues).

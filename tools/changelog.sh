@@ -3,7 +3,7 @@
 set -euo pipefail
 
 tag="$1"
-url="https://github.com/BorisBrock/RAWPower"
+url="https://github.com/BorisBrock/RawPower"
 
 # A stable version lists everything since the last stable one, not since its last rc.
 filter=(--match 'v[0-9]*')

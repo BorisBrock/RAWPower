@@ -13,7 +13,7 @@ Olympus, Pentax, Leica and others. It uses the library
 | Fujifilm with an X-Trans sensor | Not supported yet |
 
 If your camera causes problems, please
-[report it](https://github.com/BorisBrock/RAWPower/issues).
+[report it](https://github.com/BorisBrock/RawPower/issues).
 
 ## JPEG
 

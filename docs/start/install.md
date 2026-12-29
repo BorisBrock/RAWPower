@@ -3,7 +3,7 @@
 ## Download
 
 Get the newest version from the
-[releases](https://github.com/BorisBrock/RAWPower/releases):
+[releases](https://github.com/BorisBrock/RawPower/releases):
 
 === "Windows"
 
@@ -38,7 +38,7 @@ The lens database is not included. Without it, most lenses
 !!! note "Tested on Linux only"
 
     The app may also work on Windows and macOS, but nobody has tested that so
-    far. [Reports are welcome](https://github.com/BorisBrock/RAWPower/issues).
+    far. [Reports are welcome](https://github.com/BorisBrock/RawPower/issues).
 
 ## Build it yourself
 
@@ -77,8 +77,8 @@ optional, but without it most lenses [cannot be corrected](../guide/lens.md).
 ### 2. Build and start
 
 ```sh
-git clone https://github.com/BorisBrock/RAWPower.git
-cd RAWPower
+git clone https://github.com/BorisBrock/RawPower.git
+cd RawPower
 ./linux_run.sh
 ```
 
@@ -96,7 +96,7 @@ To open a folder or a photo directly, add its path:
 ### Add it to the menu on Linux
 
 This adds Raw Power to the menu of your desktop. With Wayland, it is also needed
-for the icon of the window. Run it in the folder `RAWPower`:
+for the icon of the window. Run it in the folder `RawPower`:
 
 ```sh
 data="${XDG_DATA_HOME:-$HOME/.local/share}"

@@ -1,7 +1,7 @@
 # Contributing
 
-Bug reports and ideas are welcome as [issues](https://github.com/BorisBrock/RAWPower/issues).
-To build the app, see [Install](https://borisbrock.github.io/RAWPower/start/install/)
+Bug reports and ideas are welcome as [issues](https://github.com/BorisBrock/RawPower/issues).
+To build the app, see [Install](https://borisbrock.github.io/RawPower/start/install/)
 in the help.
 
 ## Tests
@@ -26,7 +26,7 @@ models of a manufacturer; other cameras use a default curve.
 
 ## Help
 
-The [help](https://borisbrock.github.io/RAWPower/) is made with
+The [help](https://borisbrock.github.io/RawPower/) is made with
 [Zensical](https://zensical.org) from the files in [`docs`](docs), and published
 when they change on `main`. To see your changes while you write:
 

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 description = "Powerful RAW development, lightning fast"
 license = "MIT"
-repository = "https://github.com/BorisBrock/RAWPower"
+repository = "https://github.com/BorisBrock/RawPower"
 
 [dependencies]
 base64 = "0.23"

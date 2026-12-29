@@ -1,14 +1,14 @@
-# The help at https://borisbrock.github.io/RAWPower/
+# The help at https://borisbrock.github.io/RawPower/
 # Preview: pip install -r requirements-docs.txt && zensical serve
 
 [project]
 site_name = "Raw Power"
-site_url = "https://borisbrock.github.io/RAWPower/"
+site_url = "https://borisbrock.github.io/RawPower/"
 site_description = "Help for Raw Power: Powerful RAW development, lightning fast"
 site_author = "Boris Brock"
 copyright = "Copyright &copy; 2026 Boris Brock. Free software under the MIT License."
-repo_url = "https://github.com/BorisBrock/RAWPower"
-repo_name = "BorisBrock/RAWPower"
+repo_url = "https://github.com/BorisBrock/RawPower"
+repo_name = "BorisBrock/RawPower"
 edit_uri = "edit/main/docs/"
 extra_css = ["stylesheets/extra.css"]
 
@@ -82,7 +82,7 @@ toggle.name = "Switch to system preference"
 
 [[project.extra.social]]
 icon = "fontawesome/brands/github"
-link = "https://github.com/BorisBrock/RAWPower"
+link = "https://github.com/BorisBrock/RawPower"
 
 [project.markdown_extensions]
 admonition = {}

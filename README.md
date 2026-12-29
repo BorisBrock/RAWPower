@@ -4,8 +4,8 @@
 
 **Powerful RAW development, lightning fast**
 
-[![CI](https://github.com/BorisBrock/RAWPower/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BorisBrock/RAWPower/actions/workflows/ci.yml)
-[![Help](https://github.com/BorisBrock/RAWPower/actions/workflows/docs.yml/badge.svg?branch=main)](https://borisbrock.github.io/RAWPower/)
+[![CI](https://github.com/BorisBrock/RawPower/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BorisBrock/RawPower/actions/workflows/ci.yml)
+[![Help](https://github.com/BorisBrock/RawPower/actions/workflows/docs.yml/badge.svg?branch=main)](https://borisbrock.github.io/RawPower/)
 [![Rust 1.92 or newer](https://img.shields.io/badge/rust-1.92%2B-orange?logo=rust)](https://rustup.rs)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -18,16 +18,16 @@ A GPU-accelerated RAW photo editor, written in Rust with
   graphics card, and photos appear at once.
 - 🎞️ **Powerful RAW editing:** light, color, color grading, clarity, haze, layers, crop, perspective and lens correction, without ever
   changing the original.
-- 🎭 **Masks with one click:** [finds](https://borisbrock.github.io/RAWPower/guide/layers/#let-the-app-find-the-mask)
+- 🎭 **Masks with one click:** [finds](https://borisbrock.github.io/RawPower/guide/layers/#let-the-app-find-the-mask)
   the subject, its surroundings or any object you click, on your own computer.
-- 🩹 **Spots gone with a click:** [removes](https://borisbrock.github.io/RAWPower/guide/retouch/)
+- 🩹 **Spots gone with a click:** [removes](https://borisbrock.github.io/RawPower/guide/retouch/)
   dust, pimples and scratches, and finds the dust on its own.
-- ✨ **Powerful AI-based denoising:** [one button](https://borisbrock.github.io/RAWPower/guide/detail/#remove-noise)
+- ✨ **Powerful AI-based denoising:** [one button](https://borisbrock.github.io/RawPower/guide/detail/#remove-noise)
   removes noise and keeps the details, on your own computer.
 - 📤 **Flexible export:** JPEG, JPEG XL, AVIF, TIFF and PNG, for one photo or all of
   them, in the background.
 - 🤖 **Ready for AI agents:** let Claude, Codex and others
-  [develop a whole folder](https://borisbrock.github.io/RAWPower/guide/ai-agents/), and
+  [develop a whole folder](https://borisbrock.github.io/RawPower/guide/ai-agents/), and
   check the result.
 - 👌 **Easy to use:** an intuitive, tidy interface, with a search that also understands
   problems, such as "too dark".
@@ -39,31 +39,31 @@ The project is at an early stage.
 ## Get started
 
 Download it for Windows or Linux from the
-[releases](https://github.com/BorisBrock/RAWPower/releases), or install `rawpower-bin` from the
+[releases](https://github.com/BorisBrock/RawPower/releases), or install `rawpower-bin` from the
 AUR.
 
 To build it yourself, with [Rust](https://rustup.rs) 1.92 or newer:
 
 ```sh
-git clone https://github.com/BorisBrock/RAWPower.git
-cd RAWPower
+git clone https://github.com/BorisBrock/RawPower.git
+cd RawPower
 ./linux_run.sh    # On Windows: windows_run.cmd
 ```
 
 You also need CMake and a C++ compiler, and on Linux the development files of
 OpenSSL. The help explains
-[how to install everything](https://borisbrock.github.io/RAWPower/start/install/).
+[how to install everything](https://borisbrock.github.io/RawPower/start/install/).
 So far, the app has only been tested on Linux.
 
 ## Help
 
-The **[help](https://borisbrock.github.io/RAWPower/)** explains everything else, such as:
+The **[help](https://borisbrock.github.io/RawPower/)** explains everything else, such as:
 
-- [First steps](https://borisbrock.github.io/RAWPower/start/first-steps/)
-- [Keyboard and mouse](https://borisbrock.github.io/RAWPower/reference/shortcuts/)
-- [Supported cameras and photos](https://borisbrock.github.io/RAWPower/reference/photos/)
-- [Files and folders](https://borisbrock.github.io/RAWPower/reference/files/)
-- [Troubleshooting](https://borisbrock.github.io/RAWPower/reference/troubleshooting/)
+- [First steps](https://borisbrock.github.io/RawPower/start/first-steps/)
+- [Keyboard and mouse](https://borisbrock.github.io/RawPower/reference/shortcuts/)
+- [Supported cameras and photos](https://borisbrock.github.io/RawPower/reference/photos/)
+- [Files and folders](https://borisbrock.github.io/RawPower/reference/files/)
+- [Troubleshooting](https://borisbrock.github.io/RawPower/reference/troubleshooting/)
 
 To work on the app or the help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

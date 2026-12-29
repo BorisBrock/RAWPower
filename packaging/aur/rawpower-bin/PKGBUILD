@@ -4,7 +4,7 @@ pkgver=0.0.0
 pkgrel=1
 pkgdesc='Fast RAW photo editor that develops photos on the graphics card (prebuilt)'
 arch=('x86_64')
-url='https://github.com/BorisBrock/RAWPower'
+url='https://github.com/BorisBrock/RawPower'
 license=('MIT' 'LGPL-2.1-only' 'BSD-3-Clause')
 # The app is built with OpenSSL 3.
 depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libx11' 'libxcursor' 'libxi' 'libxkbcommon'
