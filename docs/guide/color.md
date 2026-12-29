@@ -43,6 +43,16 @@ Temperature
 Tint
 :   Shifts it towards magenta (right) or green (left).
 
+Pick a gray area
+:   Sets both sliders for you. Click the button or press ++w++, and then click something in
+    the photo that should be gray or white, such as a wall, a shirt or a road.
+
+!!! tip "Which place is best?"
+
+    - Choose something neither very dark nor completely white, as there is no color left there.
+    - Hold ++shift++ to try several places in a row, and press ++esc++ when you are done.
+    - If a slider jumps to its end, the place probably has a color of its own. Try another one.
+
 Start with this tool, as it changes the colors that all others work with. Look at something
 that should be gray or white, such as a wall, a shirt or a cloud.
 
@@ -269,7 +279,3 @@ and "Shadows" in the tool [Tone](light-and-color.md#tone).
 
     Choose the color with a strong tint, as it is easier to see. Then go back towards the
     middle, until you only just notice it.
-
-## Not working yet
-
-Picking a gray area for the white balance is marked with "Soon".

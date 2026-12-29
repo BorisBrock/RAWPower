@@ -87,6 +87,8 @@ const SPOTS = 4.0;
 const LOST_SHADOWS = 5.0;
 const LOST_HIGHLIGHTS = 6.0;
 const LOST_BOTH = 7.0;
+// The colours before the white balance of a layer, as linear light.
+const UNBALANCED = 8.0;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -857,6 +859,9 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         enter(i, masks[i]);
         if part <= 0.0 && i != shown_layer {
             continue;
+        }
+        if params.extras.z == UNBALANCED && i == shown_layer {
+            return vec4f(color, coverage);
         }
         color = change_light(color, select(0.0, clearer, i == 0u));
         if params.extras.z == PICKED && i == shown_layer {

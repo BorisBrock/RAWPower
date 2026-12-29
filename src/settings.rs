@@ -20,7 +20,7 @@ use crate::{
     groups::Grouping,
     icon,
     theme::{self, Accent, Look, Theme},
-    tools::{card, matches, search_field, soon},
+    tools::{card, matches, search_field},
 };
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -48,7 +48,6 @@ impl Group {
 enum Content {
     Theme,
     Accent,
-    Language,
     ReopenFolder,
     /// Position in `SettingsDialog::caches`.
     Cache(usize),
@@ -64,7 +63,7 @@ struct Entry {
     content: Content,
 }
 
-const ENTRIES: [Entry; 8] = [
+const ENTRIES: [Entry; 7] = [
     Entry {
         name: "Theme",
         keywords: "appearance dark light mode color colour",
@@ -76,12 +75,6 @@ const ENTRIES: [Entry; 8] = [
         keywords: "appearance theme colour highlight orange green blue purple pink gray grey",
         group: Group::General,
         content: Content::Accent,
-    },
-    Entry {
-        name: "Language",
-        keywords: "english translation locale",
-        group: Group::General,
-        content: Content::Language,
     },
     Entry {
         name: "Start",
@@ -418,13 +411,6 @@ impl SettingsDialog {
                 });
             }
             Content::Accent => accents(ui, look),
-            Content::Language => {
-                ui.horizontal(|ui| {
-                    ui.label("English");
-                    ui.label(dim("Other languages"));
-                    soon(ui);
-                });
-            }
             Content::ReopenFolder => {
                 ui.checkbox(&mut self.settings.reopen_folder, "Open the last folder");
             }

@@ -12,6 +12,15 @@ use crate::{
 /// While the GPU is still busy, look again after this time.
 const POLL: Duration = Duration::from_millis(8);
 
+/// What a click on the photo picks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Picking {
+    /// A color for the color editor.
+    Color,
+    /// A place that should be gray, for the white balance.
+    Gray,
+}
+
 /// A small area of the photo.
 pub struct Area<'a> {
     pub photo: &'a GpuPhoto,
@@ -20,7 +29,7 @@ pub struct Area<'a> {
     /// Its place in the cropped photo, which is 0 to 1.
     pub in_frame: Rect,
     pub stack: &'a Stack,
-    /// `Picked` for linear light, and `Photo` for the color on the screen.
+    /// `Picked` or `Unbalanced` for linear light, and `Photo` for the color on the screen.
     pub output: Output,
 }
 
@@ -31,8 +40,8 @@ pub struct Picker {
     renderer: Renderer,
     /// What `color`, or the pending one, was read with.
     key: Option<Key>,
-    /// With whether the user has clicked there.
-    pending: Option<(Readback, mpsc::Receiver<bool>, bool)>,
+    /// With the output that the user has clicked, if so.
+    pending: Option<(Readback, mpsc::Receiver<bool>, Option<Output>)>,
     /// The sRGB color below the pointer. See `Area::output`.
     pub color: Option<[f32; 3]>,
 }
@@ -54,21 +63,21 @@ impl Picker {
         self.color = None;
     }
 
-    /// Reads the color at a place, if there is one. Returns the color the user has clicked, a
-    /// few frames later.
+    /// Reads the color at a place, if there is one. Returns the color the user has clicked,
+    /// and its output, a few frames later.
     pub fn update(
         &mut self,
         ctx: &Context,
         place: Option<Area>,
         clicked: bool,
-    ) -> Option<[f32; 3]> {
+    ) -> Option<([f32; 3], Output)> {
         let mut picked = None;
-        if let Some((readback, ready, was_clicked)) = &self.pending {
+        if let Some((readback, ready, clicked)) = &self.pending {
             self.renderer.poll();
             match ready.try_recv() {
                 Ok(true) => {
                     self.color = average(&readback.pixels());
-                    picked = self.color.filter(|_| *was_clicked);
+                    picked = self.color.zip(*clicked);
                     self.pending = None;
                 }
                 Ok(false) | Err(mpsc::TryRecvError::Disconnected) => self.pending = None,
@@ -88,7 +97,7 @@ impl Picker {
             if is_new || clicked {
                 self.key = Some(key);
                 let (readback, ready) = self.renderer.pick(&area);
-                self.pending = Some((readback, ready, clicked));
+                self.pending = Some((readback, ready, clicked.then_some(area.output)));
             }
         }
         if self.pending.is_some() {

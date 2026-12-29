@@ -33,6 +33,7 @@ use crate::{
     layers::{self, BACKGROUND, LayerId, Layers, List, Stack},
     lens::Source,
     navigator::{self, Picture},
+    picker::Picking,
     slider::SettingSlider,
     theme,
     viewer::View,
@@ -757,6 +758,7 @@ enum Shown {
     Only(Vec<usize>),
 }
 
+const WHITE_BALANCE: &str = "White balance";
 const COLOR_EDITOR: &str = "Color editor";
 const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// Tools that had another name in earlier versions, which may be in the file with the
@@ -783,10 +785,10 @@ const TOOLS: [Tool; 19] = [
     ),
     // First what is wrong with all colors, then with some of them, and then the look.
     Tool::new(
-        "White balance",
+        WHITE_BALANCE,
         Tab::Color,
         true,
-        "wb colour cast",
+        "wb colour cast neutral grey pick picker eyedropper pipette",
         Content::WhiteBalance(&[TEMPERATURE, TINT]),
     )
     .hint("Corrects the color of the light, so that white is white"),
@@ -946,10 +948,12 @@ pub struct PanelPhoto<'a> {
     /// Whether there is a photo at all.
     pub is_open: bool,
     pub denoise: Status,
-    /// Whether the user is picking a color in the photo.
-    pub picking: bool,
-    /// Why that is not possible at the moment.
+    /// What the user is picking in the photo.
+    pub picking: Option<Picking>,
+    /// Why no color can be picked at the moment.
     pub pick_problem: Option<&'static str>,
+    /// Why no gray area can be picked at the moment.
+    pub gray_problem: Option<&'static str>,
 }
 
 impl PanelPhoto<'_> {
@@ -973,13 +977,46 @@ impl PanelPhoto<'_> {
     }
 }
 
+/// The white balance that makes a color gray.
+#[derive(Clone, Copy, Debug)]
+pub struct Balance {
+    temperature: f64,
+    tint: f64,
+}
+
+impl Balance {
+    pub fn apply(self, values: &mut Values) {
+        values[TEMPERATURE] = self.temperature;
+        values[TINT] = self.tint;
+    }
+}
+
+/// For a color in linear light, before the white balance. `None` if it is too dark to tell.
+pub fn balance(color: [f32; 3]) -> Option<Balance> {
+    let highest = color.into_iter().fold(0.0, f32::max);
+    if highest < 1e-4 {
+        return None;
+    }
+    let [r, g, b] = color.map(|value| f64::from(value.max(1e-3 * highest)).log2());
+    // The inverse of `change_light` in `develop.wgsl`, where both move a color by up to 0.4
+    // stops: the temperature red and blue in opposite directions, and the tint green.
+    let value = |stops: f64| {
+        // Round numbers are easier to read. Not -0, which would be shown as such.
+        (stops / 0.4 * 100.0).round().clamp(-100.0, 100.0) + 0.0
+    };
+    Some(Balance {
+        temperature: value((b - r) / 2.0),
+        tint: value(g - (r + b) / 2.0),
+    })
+}
+
 /// Something the user wants, which the panel cannot do itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Request {
     Crop,
     Retouch,
-    /// Start or stop picking a color in the photo.
-    PickColor,
+    /// Start or stop picking something in the photo.
+    Pick(Picking),
     /// Needs a download first, which the user has to agree to.
     DownloadModel,
     CancelDownload,
@@ -997,8 +1034,8 @@ pub struct ToolsPanel {
     color_edit: usize,
     /// Whether the photo should show the colors of that edit.
     show_selection: bool,
-    /// Set until the color editor has been scrolled to.
-    reveal_color_editor: bool,
+    /// Name of the tool to scroll to.
+    reveal: Option<&'static str>,
     layers: List,
     layout: PanelLayout,
     /// Where the layout is saved.
@@ -1077,7 +1114,7 @@ impl Default for ToolsPanel {
             curve_color: 0,
             color_edit: 0,
             show_selection: false,
-            reveal_color_editor: false,
+            reveal: None,
             layers: List::default(),
             layout: PanelLayout::default(),
             file: None,
@@ -1099,11 +1136,15 @@ impl ToolsPanel {
     }
 
     /// Shows the color editor, wherever the user is.
-    pub fn open_color_editor(&mut self) {
-        self.reveal_color_editor = true;
+    pub fn open_for(&mut self, picking: Picking) {
+        let name = match picking {
+            Picking::Color => COLOR_EDITOR,
+            Picking::Gray => WHITE_BALANCE,
+        };
+        self.reveal = Some(name);
         self.search.clear();
         self.tab = Tab::Color;
-        self.layout.open.insert(COLOR_EDITOR.to_owned(), true);
+        self.layout.open.insert(name.to_owned(), true);
     }
 
     pub fn select_color_edit(&mut self, index: usize) {
@@ -1396,10 +1437,21 @@ impl ToolsPanel {
                 for i in *settings {
                     SETTINGS[*i].show(ui, &mut photo.values[*i]);
                 }
-                ui.horizontal(|ui| {
-                    ui.add_enabled(false, Button::new("Pick a gray area"));
-                    soon(ui);
-                });
+                let picking = photo.picking == Some(Picking::Gray);
+                let button = Button::new("Pick a gray area").selected(picking);
+                let clicked = ui
+                    .add_enabled(photo.gray_problem.is_none(), button)
+                    .on_hover_text("Click something that should be gray or white (W)")
+                    .on_disabled_hover_text(photo.gray_problem.unwrap_or_default())
+                    .clicked();
+                let hint = match picking {
+                    true => "Click something that should be gray or white",
+                    false => "Finds the right values with one click",
+                };
+                ui.label(RichText::new(hint).color(theme::text_dim()).size(11.0));
+                if clicked {
+                    return Some(Request::Pick(Picking::Gray));
+                }
             }
             (Content::Mixer(_), Shown::All) => {
                 mixer_content(ui, photo.values, &mut self.mixer_color);
@@ -1412,12 +1464,12 @@ impl ToolsPanel {
                     edits: &mut photo.values.color_edits,
                     selected: &mut self.color_edit,
                     show_selection: &mut self.show_selection,
-                    picking: photo.picking,
+                    picking: photo.picking == Some(Picking::Color),
                     problem: photo.pick_problem,
                     names: &MIXER_COLORS,
                 };
                 if editor.ui(ui) {
-                    return Some(Request::PickColor);
+                    return Some(Request::Pick(Picking::Color));
                 }
             }
             (Content::Lens(_), Shown::All) => lens_content(ui, photo),
@@ -1467,9 +1519,8 @@ impl ToolsPanel {
         if !tool.hint.is_empty() {
             response = response.on_hover_text(tool.hint);
         }
-        if matches!(tool.content, Content::ColorEditor)
-            && std::mem::take(&mut self.reveal_color_editor)
-        {
+        if self.reveal == Some(tool.name) {
+            self.reveal = None;
             response.scroll_to_me(Some(Align::TOP));
         }
         if response.clicked() && !searching {
@@ -1707,22 +1758,6 @@ pub fn paint_eye(ui: &Ui, center: Pos2, color: Color32, crossed: bool) {
         painter.line_segment(line, Stroke::new(1.5_f32, color));
     }
     painter.circle_filled(center, 2.4, color);
-}
-
-/// Marks what does not work yet.
-pub fn soon(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
-    let center = rect.center();
-    let rect = Rect::from_center_size(center, vec2(34.0, 16.0));
-    ui.painter().rect_filled(rect, 8.0, theme::outline());
-    let font = FontId::proportional(10.5);
-    ui.painter().text(
-        center,
-        Align2::CENTER_CENTER,
-        "Soon",
-        font,
-        theme::text_dim(),
-    );
 }
 
 fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {

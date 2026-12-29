@@ -92,6 +92,8 @@ pub enum Output {
     Selection(LayerId, usize),
     /// The colors that the color edits of a layer get, as linear light.
     Picked(LayerId),
+    /// The colors before the white balance of a layer, as linear light.
+    Unbalanced(LayerId),
     /// The photo, with the mask of a layer in red.
     Mask(LayerId),
     /// Only what is brighter or darker than its surroundings, much more visible.
@@ -104,7 +106,10 @@ impl Output {
     fn layer(self) -> LayerId {
         match self {
             Self::Photo | Self::Spots | Self::Clipping(_) => BACKGROUND,
-            Self::Selection(layer, _) | Self::Picked(layer) | Self::Mask(layer) => layer,
+            Self::Selection(layer, _)
+            | Self::Picked(layer)
+            | Self::Unbalanced(layer)
+            | Self::Mask(layer) => layer,
         }
     }
 }
@@ -1416,6 +1421,7 @@ impl GpuPhoto {
             Output::Photo => 0.0,
             Output::Selection(..) => 1.0,
             Output::Picked(_) => 2.0,
+            Output::Unbalanced(_) => 8.0,
             Output::Mask(_) => 3.0,
             Output::Spots => 4.0,
             Output::Clipping(clipping) => match (clipping.shadows, clipping.highlights) {

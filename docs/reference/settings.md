@@ -10,9 +10,6 @@ Theme
 Accent color
 :   Orange, green, blue, purple, pink or gray, for everything that is active.
 
-Language
-:   Only English so far.
-
 Start
 :   "Open the last folder" shows the folder you used last when the app starts, if it
     still exists. On by default.

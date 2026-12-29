@@ -34,7 +34,7 @@ use crate::{
     info::Info,
     layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
-    picker::Area,
+    picker::{Area, Picking},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
     settings::SettingsDialog,
@@ -2857,14 +2857,14 @@ fn colors_are_picked_in_the_photo() {
     h.state_mut().values[MIXER + 5 * 3] = 100.0;
     let area = canvas(&h);
     press(&mut h, Key::P);
-    assert!(h.state().picking && h.state().tools.tab == Tab::Color);
+    assert!(h.state().picking.is_some() && h.state().tools.tab == Tab::Color);
     let (blue, red) = (
         area.lerp_inside(vec2(0.45, 0.4)),
         area.lerp_inside(vec2(0.55, 0.4)),
     );
     click(&mut h, blue);
     wait_until(&mut h, |app| edits(app).len() == 1);
-    assert!(!h.state().picking);
+    assert!(h.state().picking.is_none());
     let picked = edits(h.state())[0];
     assert!((picked.hue - 264.0).abs() < 1.0, "{picked:?}");
     assert!(picked.saturation > 99.0, "{picked:?}");
@@ -2893,11 +2893,11 @@ fn colors_are_picked_in_the_photo() {
         wait_until(&mut h, |app| edits(app).len() == count);
     }
     h.input_mut().modifiers = Modifiers::NONE;
-    assert!(h.state().picking);
+    assert!(h.state().picking.is_some());
     assert!((edits(h.state())[2].hue - 29.0).abs() < 1.0, "red");
     h.key_press(Key::Escape);
     h.run();
-    assert!(!h.state().picking);
+    assert!(h.state().picking.is_none());
 
     // Finds the right place in a crop: only the red part.
     h.state_mut().crop = Some(Crop {
@@ -2931,7 +2931,7 @@ fn only_the_selected_colors_can_be_shown() {
         enabled: false,
         ..ColorEdit::around([0.0, 0.0, 0.5])
     });
-    h.state_mut().tools.open_color_editor();
+    h.state_mut().tools.open_for(Picking::Color);
     h.run();
     h.get_by_label("Show selection").click();
     h.run();
@@ -4579,7 +4579,7 @@ fn screenshot() {
         });
     }
     h.state_mut().tools.select_color_edit(1);
-    h.state_mut().tools.open_color_editor();
+    h.state_mut().tools.open_for(Picking::Color);
     h.run_steps(30);
     h.render().unwrap().save("target/color-editor.png").unwrap();
     h.set_size(vec2(SIZE.x, 1500.0));
@@ -5908,6 +5908,72 @@ fn the_mask_and_the_colors_of_a_layer_can_be_shown() {
     assert_eq!(pixel(&mut h, 0.6, 0.6), below);
     press(&mut h, Key::M);
     assert_eq!(pixel(&mut h, 0.4, 0.4), before);
+}
+
+#[test]
+#[ignore]
+fn gray_areas_are_picked_for_the_white_balance() {
+    // Yellowish light, with black on the left.
+    let photo = Photo {
+        pixels: (0..600 * 400)
+            .map(|i| match i % 600 < 200 {
+                true => [0.0; 3],
+                false => [0.2, 0.19, 0.15],
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let mut h = gpu_app(&photo);
+    let area = canvas(&h);
+    let is_gray = |h: &mut Harness<'_, App>| {
+        // `canvas` looks for a slider there.
+        h.state_mut().tools.tab = Tab::Light;
+        h.run_steps(3);
+        let [r, g, b] = pixel(h, 0.6, 0.5);
+        r.abs_diff(g) <= 1 && b.abs_diff(g) <= 1
+    };
+    let balance = |app: &App| (app.values[5], app.values[6]);
+    assert!(!is_gray(&mut h));
+
+    // Neither the old white balance nor other light tools matter.
+    h.state_mut().values[5] = 60.0;
+    h.state_mut().values[6] = -30.0;
+    h.state_mut().values[0] = 0.5;
+    h.run();
+    press(&mut h, Key::W);
+    assert_eq!(h.state().picking, Some(Picking::Gray));
+    assert!(h.state().tools.tab == Tab::Color);
+    click(&mut h, area.lerp_inside(vec2(0.6, 0.5)));
+    wait_until(&mut h, |app| balance(app) != (60.0, -30.0));
+    assert!(h.state().picking.is_none());
+    let found = balance(h.state());
+    assert!(found.0 < 0.0 && found.1 > 0.0, "{found:?}");
+    assert!(is_gray(&mut h), "{found:?}");
+    assert!(h.state().values.color_edits.get().is_empty());
+
+    // Nothing to see in black, so it goes on.
+    press(&mut h, Key::W);
+    click(&mut h, area.lerp_inside(vec2(0.2, 0.5)));
+    wait_until(&mut h, |app| app.picking.is_some());
+    assert_eq!(balance(h.state()), found);
+    press(&mut h, Key::Escape);
+    assert!(h.state().picking.is_none());
+
+    // One step to undo.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(balance(h.state()), (60.0, -30.0));
+
+    // In a layer, it corrects what the background has left over.
+    h.state_mut().values[5] = 20.0;
+    let id = add_layer(&mut h, EVERYWHERE);
+    h.state_mut().selected = id;
+    h.run_steps(3);
+    press(&mut h, Key::W);
+    click(&mut h, area.lerp_inside(vec2(0.6, 0.5)));
+    wait_until(&mut h, |app| *app.selected_values() != UNEDITED);
+    assert_eq!(balance(h.state()), (20.0, -30.0));
+    assert!(is_gray(&mut h));
 }
 
 #[test]

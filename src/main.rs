@@ -79,7 +79,7 @@ use library::{EditsRequest, Library};
 use lines::LineFinder;
 use loader::Loader;
 use navigator::Picture;
-use picker::{Area, Picker};
+use picker::{Area, Picker, Picking};
 use retouch::{Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::SettingsDialog;
@@ -111,6 +111,8 @@ const RETOUCH: Key = Key::H;
 const AUTO: Key = Key::A;
 /// Picks a color for the color editor.
 const PICK: Key = Key::P;
+/// Pick a gray area for the white balance.
+const PICK_GRAY: Key = Key::W;
 /// Shows the mask of the selected layer.
 const MASK: Key = Key::M;
 /// Marks lost shadows and highlights.
@@ -220,8 +222,8 @@ struct App {
     probe: Option<Picker>,
     /// The lost areas that are marked in the photo.
     clipping: Clipping,
-    /// Whether a click on the photo picks a color.
-    picking: bool,
+    /// What a click on the photo picks, if anything.
+    picking: Option<Picking>,
     /// When that happened last.
     last_pick: f64,
     /// Whether a text field had the focus on the previous frame.
@@ -297,7 +299,7 @@ impl App {
             picker: renderer.clone().map(Picker::new),
             probe: renderer.map(Picker::new),
             clipping: Clipping::default(),
-            picking: false,
+            picking: None,
             last_pick: f64::NEG_INFINITY,
             was_typing: false,
             last_change: 0.0,
@@ -529,7 +531,7 @@ impl App {
             });
         self.hidden.update(&self.stack());
         if self.selected != selected {
-            self.picking = false;
+            self.picking = None;
             self.tools.reset_selection();
         }
         // The navigator was drawn before these changes.
@@ -682,7 +684,8 @@ impl App {
                 None => Picture::Nothing,
             },
         };
-        let pick_problem = self.pick_problem();
+        let pick_problem = self.pick_problem(Picking::Color);
+        let gray_problem = self.pick_problem(Picking::Gray);
         let size = self.photo_size();
         let shown = self.shown_stack();
         let layer = self.selected;
@@ -717,6 +720,7 @@ impl App {
             denoise,
             picking: self.picking,
             pick_problem,
+            gray_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
         if let Some(values) = layer_values {
@@ -729,7 +733,7 @@ impl App {
         match request {
             Ok(Some(Request::Crop)) => self.toggle_crop(),
             Ok(Some(Request::Retouch)) => self.toggle_retouch(),
-            Ok(Some(Request::PickColor)) => self.toggle_picking(),
+            Ok(Some(Request::Pick(picking))) => self.toggle_picking(picking),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
             Ok(Some(Request::CancelDownload)) => {
                 if let Some(denoiser) = &self.denoiser {
@@ -749,8 +753,8 @@ impl App {
         }
     }
 
-    /// Why no color can be picked at the moment.
-    fn pick_problem(&self) -> Option<&'static str> {
+    /// Why this cannot be picked at the moment.
+    fn pick_problem(&self, picking: Picking) -> Option<&'static str> {
         let (Some(current), Some(loader)) = (&self.current, &self.loader) else {
             return Some("No photo");
         };
@@ -758,7 +762,7 @@ impl App {
             Some(Err(_)) => Some("No photo"),
             // The preview has other colors.
             _ if !loader.is_complete(current) => Some("Loading…"),
-            _ if self.selected_values().color_edits.is_full() => {
+            _ if picking == Picking::Color && self.selected_values().color_edits.is_full() => {
                 Some("There is no space for more edits")
             }
             _ => None,
@@ -842,8 +846,22 @@ impl App {
         self.hidden.clear();
     }
 
-    fn toggle_picking(&mut self) {
-        self.picking = !self.picking && self.pick_problem().is_none();
+    fn toggle_picking(&mut self, picking: Picking) {
+        let start = self.picking != Some(picking) && self.pick_problem(picking).is_none();
+        self.picking = start.then_some(picking);
+    }
+
+    /// Makes this color gray, which is from before the white balance.
+    fn balance(&mut self, color: [f32; 3]) {
+        let Some(balance) = tools::balance(color) else {
+            // Too dark to tell, so the user can try another place.
+            self.picking = Some(Picking::Gray);
+            return;
+        };
+        self.change_selected(|values| balance.apply(values));
+        // Otherwise, nothing would seem to happen.
+        self.compare = false;
+        self.hidden.clear();
     }
 
     fn add_color_edit(&mut self, color: [f32; 3]) {
@@ -855,7 +873,7 @@ impl App {
             self.compare = false;
         }
         if self.selected_values().color_edits.is_full() {
-            self.picking = false;
+            self.picking = None;
         }
     }
 
@@ -930,7 +948,7 @@ impl App {
         } else if self.photo_size().is_some() {
             self.finish_crop(Some(Action::Done));
             self.retouch_tool.is_open = true;
-            self.picking = false;
+            self.picking = None;
             // The spots would not be seen.
             self.compare = false;
         }
@@ -1353,8 +1371,8 @@ impl App {
                 self.retouch_tool.close();
             }
         } else if self.crop_tool.is_none() {
-            if self.picking && key(Key::Escape) {
-                self.picking = false;
+            if self.picking.is_some() && key(Key::Escape) {
+                self.picking = None;
             }
             if key(CLIPPING) {
                 self.clipping.toggle();
@@ -1376,10 +1394,12 @@ impl App {
             if key(AUTO) {
                 self.start_auto();
             }
-            if key(PICK) {
-                self.toggle_picking();
-                if self.picking {
-                    self.tools.open_color_editor();
+            for (wanted, picking) in [(PICK, Picking::Color), (PICK_GRAY, Picking::Gray)] {
+                if key(wanted) {
+                    self.toggle_picking(picking);
+                    if self.picking.is_some() {
+                        self.tools.open_for(picking);
+                    }
                 }
             }
         }
@@ -1467,7 +1487,7 @@ impl App {
         } else if let Some(size) = self.photo_size() {
             self.retouch_tool.close();
             self.crop_tool = Some(CropTool::new(size, self.crop));
-            self.picking = false;
+            self.picking = None;
         }
     }
 
@@ -1539,7 +1559,7 @@ impl App {
         self.show_mask = false;
         // The view stays, to compare the same place in similar photos.
         self.current = selected;
-        self.picking = false;
+        self.picking = None;
         self.tools.reset_selection();
         if let Some(picker) = &mut self.picker {
             picker.clear();
@@ -1786,7 +1806,7 @@ impl App {
         let layer = self.layers.find(self.selected);
         let is_painted = layer.is_some_and(|layer| matches!(layer.mask.shape, Shape::Brush(_)));
         let is_free = self.crop_tool.is_none() && !self.retouch_tool.is_open;
-        is_painted && !self.picking && !self.compare && is_free
+        is_painted && self.picking.is_none() && !self.compare && is_free
     }
 
     /// Shown instead of a photo. Returns true if the user wants to open a folder.
@@ -1863,7 +1883,7 @@ impl App {
                         true => self.painting.controls(ui),
                         false if retouching => self.retouch_tool.controls(ui),
                         false => Controls {
-                            click: !self.picking && time - self.last_pick > AFTER_PICKING,
+                            click: self.picking.is_none() && time - self.last_pick > AFTER_PICKING,
                             ..Controls::ALL
                         },
                     };
@@ -1893,7 +1913,7 @@ impl App {
                             let spots = &mut self.retouch;
                             (self.retouch_tool).interact(ui, &response, area, &screen, spots);
                         }
-                    } else if !self.picking && !self.compare {
+                    } else if self.picking.is_none() && !self.compare {
                         let place = Place::new(rect, photo.size(), crop);
                         let visible = ui.rect_contains_pointer(area) || show_mask;
                         self.layers.change(self.selected, |layer| {
@@ -1942,26 +1962,29 @@ impl App {
                         }
                     }
                     if let Some(picker) = &mut self.picker {
-                        let pointer = pointer.filter(|_| self.picking);
-                        // Also while comparing, and as it is before the color edits.
+                        let picking = pointer.zip(self.picking);
+                        // Also while comparing, and as it is before what it is for.
                         let stack = self.hidden.apply(&all);
-                        let place = pointer.map(|at| {
+                        let place = picking.map(|(at, picking)| {
                             let (corners, in_frame) = area_at(at);
                             Area {
                                 photo,
                                 corners,
                                 in_frame,
                                 stack: &stack,
-                                output: Output::Picked(self.selected),
+                                output: match picking {
+                                    Picking::Color => Output::Picked(self.selected),
+                                    Picking::Gray => Output::Unbalanced(self.selected),
+                                },
                             }
                         });
-                        let clicked = pointer.is_some() && response.clicked();
+                        let clicked = picking.is_some() && response.clicked();
                         if clicked {
                             self.last_pick = time;
-                            self.picking = ui.input(|i| i.modifiers.shift);
+                            self.picking = self.picking.filter(|_| ui.input(|i| i.modifiers.shift));
                         }
                         picked = picker.update(ui.ctx(), place, clicked);
-                        if let Some(at) = pointer {
+                        if let Some((at, _)) = picking {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                             let color = picker.color.map(color_editor::swatch);
                             color_editor::paint_picker(ui, at, color);
@@ -2003,8 +2026,10 @@ impl App {
             }
         }
         self.finish_crop(action);
-        if let Some(color) = picked {
-            self.add_color_edit(color);
+        match picked {
+            Some((color, Output::Unbalanced(_))) => self.balance(color),
+            Some((color, _)) => self.add_color_edit(color),
+            None => {}
         }
     }
 }

@@ -159,7 +159,7 @@ Undo, autosave, copy and paste, "Hide the effect", reset and search work as for 
 3. **Picker** and "Show selection".
 4. **Fine-tuning** of the defaults on real photos (sky, skin, foliage), and the help.
 
-"Pick a gray area" for the white balance, still marked "Soon", could then reuse the picker.
+"Pick a gray area" for the white balance reuses the picker.
 
 **Tests:** only the chosen color changes; gray stays; no visible edges along all hues (both
 exist for the mixer and can be adapted); a selection survives exposure changes; slices

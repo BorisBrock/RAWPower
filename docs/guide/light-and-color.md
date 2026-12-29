@@ -38,6 +38,7 @@ whatever you like afterwards.
 | Skin or snow looks blue | Temperature to the right |
 | Everything looks yellow | Temperature to the left |
 | There is a green tinge | Tint to the right |
+| White or gray things have a color | [Pick a gray area](color.md#white-balance) |
 | Colors look pale | Vibrance to the right |
 | Only one color is wrong, such as the sky or the grass | [Color mixer](color.md#color-mixer) |
 | Only a very specific color is wrong, such as a shirt or red skin | [Color editor](color.md#color-editor) |

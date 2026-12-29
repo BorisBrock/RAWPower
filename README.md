@@ -29,7 +29,7 @@ A GPU-accelerated RAW photo editor, written in Rust with
 
 ![Raw Power with a folder of photos, the main view and the editing tools](docs/screenshot.png)
 
-The project is at an early stage: some tools do not work yet.
+The project is at an early stage.
 
 ## Get started
 
