@@ -1,0 +1,4 @@
+# Batch files need the line endings of Windows, scripts those of Linux.
+*.cmd text eol=crlf
+*.sh text eol=lf
+PKGBUILD text eol=lf

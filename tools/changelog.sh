@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Prints the changes between a tag and the one before it: tools/changelog.sh v1.2.0
+set -euo pipefail
+
+tag="$1"
+url="https://github.com/BorisBrock/RAWPower"
+
+# A stable version lists everything since the last stable one, not since its last rc.
+filter=(--match 'v[0-9]*')
+if [[ "$tag" != *-* ]]; then
+  filter+=(--exclude '*-*')
+fi
+previous="$(git describe --tags --abbrev=0 "${filter[@]}" "$tag^" 2>/dev/null || true)"
+
+echo "## Changes"
+echo
+git log --no-merges --pretty='- %s (%h)' "${previous:+$previous..}$tag"
+if [[ -n "$previous" ]]; then
+  echo
+  echo "**All details:** $url/compare/$previous...$tag"
+fi

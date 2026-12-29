@@ -2,8 +2,8 @@
 
 ## The app does not start
 
-If you moved the app, the library `webgpu_dawn` is probably missing. Copy it from
-`target/release` to the folder of the app.
+If you moved the app, the library `webgpu_dawn` is probably missing. Copy it to the
+folder of the app, as described [here](../start/install.md#move-the-app).
 
 If the build fails on Linux with a message about OpenSSL, install its
 [development files](../start/install.md#1-prepare-your-system).

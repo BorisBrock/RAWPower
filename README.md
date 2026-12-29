@@ -33,12 +33,16 @@ The project is at an early stage: some tools do not work yet.
 
 ## Get started
 
-With [Rust](https://rustup.rs) 1.92 or newer:
+Download it for Windows or Linux from the
+[releases](https://github.com/BorisBrock/RAWPower/releases), or install `rawpower-bin` from the
+AUR.
+
+To build it yourself, with [Rust](https://rustup.rs) 1.92 or newer:
 
 ```sh
 git clone https://github.com/BorisBrock/RAWPower.git
 cd RAWPower
-cargo run --release
+./linux_run.sh    # On Windows: windows_run.cmd
 ```
 
 You also need CMake and a C++ compiler, and on Linux the development files of

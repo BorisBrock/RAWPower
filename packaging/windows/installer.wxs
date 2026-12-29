@@ -1,0 +1,36 @@
+<!-- The installer for Windows, see package.ps1. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- The UpgradeCode must stay the same forever, so that new versions replace old ones. -->
+  <Package Name="Raw Power" Manufacturer="Boris Brock" Version="$(Version)" Scope="perMachine"
+           UpgradeCode="ABA0A43D-10DE-4E14-82D1-5277E4CA47D9">
+    <!-- 1.0.0-rc1 and 1.0.0 are the same version for the installer. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Raw Power is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Windows expects the ending of the file that a shortcut opens. -->
+    <Icon Id="RawPower.exe" SourceFile="$(Assets)\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RawPower.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/BorisBrock/RAWPower" />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Raw Power" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <Component Directory="INSTALLFOLDER">
+        <File Source="$(App)\raw-power.exe" KeyPath="yes">
+          <Shortcut Name="Raw Power" Description="Powerful RAW development, lightning fast"
+                    Directory="ProgramMenuFolder" WorkingDirectory="INSTALLFOLDER"
+                    Icon="RawPower.exe" Advertise="yes" />
+        </File>
+      </Component>
+      <Files Directory="INSTALLFOLDER" Include="$(App)\**">
+        <Exclude Files="$(App)\raw-power.exe" />
+      </Files>
+    </Feature>
+  </Package>
+</Wix>

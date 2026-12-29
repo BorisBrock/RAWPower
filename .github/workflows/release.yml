@@ -1,0 +1,161 @@
+# Builds the app for Windows and Linux when a tag such as v1.0.0 is pushed, and
+# publishes it on GitHub and in the AUR. See packaging/README.md.
+# Started by hand, it only builds, to try the packages without a release.
+name: Release
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # The tag is the only source of the version.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - id: version
+        run: |
+          version=0.0.0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not a version such as v1.0.0 or v1.0.0-rc1"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Such as 1.0.0-rc1.
+          echo "prerelease=$([[ "$version" == *-* ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    # The app runs on distributions with the glibc of this one, or a newer one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: tools/set-version.sh "$VERSION"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - run: ./linux_build.sh
+      - run: packaging/linux/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: .build/linux/packages/*
+          if-no-files-found: error
+          include-hidden-files: true # As .build is hidden.
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: tools/set-version.sh "$VERSION"
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - run: .\windows_build.cmd
+        shell: cmd
+      - run: packaging\windows\package.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: .build/windows/packages/*
+          if-no-files-found: error
+          include-hidden-files: true
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # The changelog needs all commits and tags.
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - run: |
+          tools/changelog.sh "$GITHUB_REF_NAME" > changelog.md
+          gh release create "$GITHUB_REF_NAME" packages/* --verify-tag \
+            --title "Raw Power $VERSION" --notes-file changelog.md --prerelease="$PRERELEASE"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+
+  aur:
+    name: aur (${{ matrix.package }})
+    # Not for versions such as 1.0.0-rc1. rawpower-bin downloads the files of the release.
+    if: github.ref_type == 'tag' && needs.version.outputs.prerelease == 'false'
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: archlinux:base-devel
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [rawpower, rawpower-bin]
+    # One at a time, as a second one could not push. Never stopped halfway.
+    concurrency:
+      group: aur-${{ matrix.package }}
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PACKAGE: ${{ matrix.package }}
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Check the key for the AUR
+        run: |
+          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "::error::The secret AUR_SSH_PRIVATE_KEY is missing, see packaging/README.md"
+            exit 1
+          fi
+      - run: pacman -Syu --noconfirm --needed git openssh
+      - uses: actions/checkout@v7
+      - name: Install what the package needs
+        shell: bash
+        run: |
+          source "packaging/aur/$PACKAGE/PKGBUILD"
+          pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}"
+      # makepkg does not run as root.
+      - name: Prepare a user with access to the AUR
+        shell: bash
+        run: |
+          useradd -m builder
+          chown -R builder: .
+          install -d -m 700 ~builder/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~builder/.ssh/aur
+          # The key of the server, as published on https://aur.archlinux.org:
+          # SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > ~builder/.ssh/known_hosts
+          printf 'Host aur.archlinux.org\n  IdentityFile ~/.ssh/aur\n  User aur\n' > ~builder/.ssh/config
+          chmod 600 ~builder/.ssh/*
+          chown -R builder: ~builder/.ssh
+      - name: Update the package
+        shell: bash
+        run: |
+          su builder -c '
+            set -euo pipefail
+            unset AUR_SSH_PRIVATE_KEY
+            git config --global user.name "Boris Brock"
+            git config --global user.email "gabrielborisbrock@gmail.com"
+            git config --global init.defaultBranch master
+            git clone "ssh://aur@aur.archlinux.org/$PACKAGE.git" "$HOME/aur"
+            packaging/aur/update.sh "$PACKAGE" "$VERSION" "$HOME/aur"
+            git -C "$HOME/aur" push origin HEAD:master
+          '

@@ -14,6 +14,10 @@ cargo test -- --ignored     # the tests that need a GPU
 For every pull request that changes the code, GitHub Actions runs the tests that do
 not need a GPU, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
 
+## Releases
+
+Push a tag such as `v1.2.0`. See [`packaging`](packaging/README.md).
+
 ## Adding cameras and colour spaces
 
 Tone curves of cameras and the known colour spaces are lists in

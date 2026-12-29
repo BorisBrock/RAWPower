@@ -1,6 +1,6 @@
 [package]
 name = "raw-power"
-version = "0.1.0"
+version = "0.0.0" # Releases take it from the tag, see packaging/README.md.
 edition = "2024"
 rust-version = "1.92"
 description = "Powerful RAW development, lightning fast"
@@ -28,6 +28,9 @@ sha2 = "0.10"
 sysinfo = { version = "0.38", default-features = false, features = ["disk"] } # Newer ones need Rust 1.95.
 trash = { version = "5.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 ureq = { version = "3.3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 egui_kittest = { version = "0.33.3", features = ["eframe", "wgpu", "snapshot"] }
