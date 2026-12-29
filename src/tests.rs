@@ -27,6 +27,7 @@ use crate::{
     export::{Existing, Metadata, Options, Sharpening},
     export_dialog::ExportDialog,
     gpu::{GpuPhoto, Output, Renderer},
+    groups::Grouping,
     heal::{Method, Spot, Spots, to_units},
     histogram::Histogram,
     info::Info,
@@ -1532,7 +1533,7 @@ fn keys_rate_reject_advance_and_undo() {
     press(&mut h, Key::X);
     assert_eq!(current(&h), "c.ARW");
     assert_eq!(h.state().library.shown_count().0, 3);
-    assert!(h.query_by_label("3 of 4").is_some());
+    assert!(h.query_by_label("Showing 3 of 4").is_some());
     assert!(h.query_by_label("b.ARW").is_none());
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
@@ -1780,6 +1781,106 @@ fn filter_and_context_menu() {
     choose(&mut h, "Filter");
     choose(&mut h, "Show rejected (1)");
     assert_eq!(h.state().library.shown_count().0, 4);
+}
+
+#[test]
+fn similar_photos_get_a_box_and_rows_are_followed() {
+    let folder = Folder::new("groups");
+    // One alone, three of the same, and one alone.
+    for (i, color) in [
+        [200, 40, 40],
+        [40, 160, 40],
+        [40, 162, 40],
+        [42, 160, 40],
+        [40, 40, 200],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let raw = fake_raw(color, 1);
+        fs::write(folder.0.join(format!("{i}.ARW")), raw).unwrap();
+    }
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    assert!(h.query_by_label("5 photos").is_some());
+    assert!(h.state().settings.settings.grouping == Grouping::Smart);
+    let top = |h: &Harness<'_, App>, name: &str| h.get_by_label(name).rect().top();
+    let choose = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label("Group").click();
+        h.run_steps(3);
+        h.get_by_label(name).click();
+        h.run_steps(3);
+        wait_until(h, |app| !app.library.is_grouping());
+        h.run_steps(3);
+    };
+
+    choose(&mut h, "No grouping");
+    assert_eq!(top(&h, "0.ARW"), top(&h, "1.ARW"));
+    choose(&mut h, "By similarity");
+    assert!(h.state().settings.settings.grouping == Grouping::Similar);
+    assert!(top(&h, "0.ARW") < top(&h, "1.ARW"));
+    assert_eq!(top(&h, "1.ARW"), top(&h, "2.ARW"));
+    assert!(top(&h, "3.ARW") < top(&h, "4.ARW"));
+    // Down goes to the row below, also if that is shorter.
+    h.get_by_label("2.ARW").click();
+    for name in ["3.ARW", "4.ARW", "4.ARW"] {
+        press(&mut h, Key::ArrowDown);
+        assert_eq!(current(&h), name);
+    }
+    for name in ["3.ARW", "1.ARW", "0.ARW", "0.ARW"] {
+        press(&mut h, Key::ArrowUp);
+        assert_eq!(current(&h), name);
+    }
+    // What is left of a group is a single photo.
+    for name in ["1.ARW", "2.ARW"] {
+        h.get_by_label(name).click();
+        press(&mut h, Key::X);
+    }
+    assert!(h.query_by_label("Showing 3 of 5").is_some());
+    assert_eq!(top(&h, "0.ARW"), top(&h, "3.ARW"));
+
+    // These have no date.
+    choose(&mut h, "By time");
+    assert_eq!(top(&h, "0.ARW"), top(&h, "3.ARW"));
+    // Nothing is known about them, and those left are not similar.
+    choose(&mut h, "Smart");
+    assert_eq!(h.state().library.group_sizes(), [3]);
+    choose(&mut h, "No grouping");
+    assert!(h.state().settings.settings.grouping == Grouping::Off);
+}
+
+/// Writes pictures of the groups in a folder to target.
+/// `RAW_FOLDER=photos cargo test folder_groups -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn folder_groups() {
+    let Some(folder) = std::env::var_os("RAW_FOLDER") else {
+        println!("RAW_FOLDER not set, skipped");
+        return;
+    };
+    let cache = Folder::new("groups-cache");
+    let mut h = gpu_harness(Some(cache.0.clone()));
+    // Only the list matters here, not the main photo.
+    h.state_mut().loader = None;
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, folder.into());
+    wait_until(&mut h, |app| app.library.loaded_count() >= 4);
+    // The start of a folder often has only a few groups.
+    h.state_mut().library.move_selection(33, 0);
+    for grouping in Grouping::ALL {
+        let start = Instant::now();
+        h.state_mut().library.set_grouping(grouping);
+        wait_until(&mut h, |app| !app.library.is_grouping());
+        println!("{} after {:?}", grouping.name(), start.elapsed());
+        println!("{:?}", h.state().library.group_sizes());
+        // Later thumbnails may still be on their way.
+        for _ in 0..60 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let file = format!("target/groups-{grouping:?}.png").to_lowercase();
+        h.render().unwrap().save(file).unwrap();
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@ mod export_dialog;
 mod glide;
 mod gpu;
 mod grading;
+mod groups;
 mod heal;
 mod histogram;
 mod icon;
@@ -419,6 +420,9 @@ impl App {
             self.settings.open(ctx);
         }
         if let Err(error) = self.settings.show(ctx) {
+            self.warning = Some(error);
+        }
+        if let Err(error) = self.settings.set_grouping(self.library.grouping) {
             self.warning = Some(error);
         }
         if self.library.take_trash_request() {
@@ -2134,6 +2138,7 @@ fn main() -> eframe::Result {
             let settings = SettingsDialog::new(file, thumbnails.clone(), denoised.clone());
             theme::apply(&cc.egui_ctx, settings.settings.look);
             let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), thumbnails);
+            app.library.set_grouping(settings.settings.grouping);
             app.settings = settings;
             if let Some(folder) = dirs::data_dir() {
                 let model = folder.join("raw-power/models").join(denoise::MODEL_FILE);

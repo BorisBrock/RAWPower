@@ -2,20 +2,24 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
 };
 
 use eframe::egui::{
-    Align, Align2, Button, Color32, Context, FontId, Layout, Popup, PopupCloseBehavior, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo,
-    WidgetType, pos2, vec2,
+    Align, Align2, Button, Color32, Context, FontId, Frame, Label, Layout, Margin, Popup,
+    PopupCloseBehavior, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, WidgetInfo, WidgetType, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
 };
 
 use crate::{
     COPY, EXPORT, PASTE, file_name,
     glide::Glide,
+    groups::{Grouping, Groups},
     jpeg,
     sidecar::{self, MAX_STARS, Mark},
     theme,
@@ -26,6 +30,14 @@ use crate::{
 const CELL_WIDTH: f32 = 130.0;
 const GAP: f32 = 8.0;
 const NAME_HEIGHT: f32 = 20.0;
+/// Of each line in the title above a group.
+const TITLE_LINE: f32 = 17.0;
+/// Between a title and its photos.
+const TITLE_GAP: f32 = 5.0;
+/// Between groups, in addition to `GAP`.
+const GROUP_SPACE: f32 = 16.0;
+/// Between the box around a group and its photos.
+const BOX_MARGIN: f32 = 6.0;
 /// How much faster than the fingers on a touchpad the photos move. A notch of the mouse
 /// wheel is then about one row.
 const SCROLL_SPEED: f32 = 3.0;
@@ -73,6 +85,23 @@ impl Filter {
     }
 }
 
+/// Photos in the grid that start in a new row.
+struct Section {
+    /// Positions in `shown`.
+    range: Range<usize>,
+    /// Whether these photos get a box, as they are similar.
+    is_boxed: bool,
+    /// The photos the title above this section is for. They can be in several sections.
+    title: Option<Range<usize>>,
+}
+
+/// A row of photos in the grid.
+struct Row {
+    /// Positions in `shown`.
+    range: Range<usize>,
+    top: f32,
+}
+
 /// What the user did with a photo in the grid.
 enum Clicked {
     Select,
@@ -100,6 +129,9 @@ pub struct Library {
     filter: Filter,
     /// Whether rating a photo with the keyboard moves on to the next one.
     advance: bool,
+    pub grouping: Grouping,
+    /// `None` until all photos are compared.
+    groups: Option<Groups>,
     /// Photos with their previous ratings, the latest change last.
     undo: Vec<(usize, Mark)>,
     /// Ratings changed since the start. Files may not be up to date yet.
@@ -126,6 +158,10 @@ pub struct Library {
     /// Photo to select once the folder is read.
     select_after_scan: Option<PathBuf>,
     scroll_to_selected: bool,
+    /// The first photo on screen, and how far below the upper edge it starts.
+    first_visible: Option<(usize, f32)>,
+    /// Set when the rows change, but the user should still see the same photos.
+    keep_place: bool,
     glide: Glide,
     columns: usize,
 }
@@ -140,6 +176,8 @@ impl Library {
             shown: Vec::new(),
             filter: Filter::default(),
             advance: true,
+            grouping: Grouping::default(),
+            groups: None,
             undo: Vec::new(),
             changed: HashMap::new(),
             trash_requested: false,
@@ -156,6 +194,8 @@ impl Library {
             selected: None,
             select_after_scan: None,
             scroll_to_selected: false,
+            first_visible: None,
+            keep_place: false,
             glide: Glide::default(),
             columns: 1,
         }
@@ -214,7 +254,28 @@ impl Library {
         self.cells = self.photos.iter().map(|_| Cell::Empty).collect();
         self.kept.clear();
         self.selected = None;
-        self.thumbnails.open(self.folder_id, self.photos.clone());
+        self.first_visible = None;
+        self.groups = None;
+        self.open_thumbnails();
+    }
+
+    fn open_thumbnails(&mut self) {
+        let group = self.is_grouping();
+        self.thumbnails
+            .open(self.folder_id, self.photos.clone(), group);
+    }
+
+    /// Whether the groups are wanted, but not known yet.
+    pub fn is_grouping(&self) -> bool {
+        self.grouping != Grouping::Off && self.groups.is_none() && !self.photos.is_empty()
+    }
+
+    pub fn set_grouping(&mut self, grouping: Grouping) {
+        if grouping != self.grouping {
+            self.grouping = grouping;
+            self.thumbnails.group(self.is_grouping());
+            self.scroll_to_selected = true;
+        }
     }
 
     fn receive(&mut self, ctx: &Context) {
@@ -237,6 +298,13 @@ impl Library {
                     self.scroll_to_selected = true;
                 }
                 Err(error) => self.error = Some(error),
+            }
+        }
+
+        while let Ok((folder, groups)) = self.thumbnails.groups.try_recv() {
+            if folder == self.folder_id {
+                self.groups = Some(groups);
+                self.keep_place = true;
             }
         }
 
@@ -273,9 +341,64 @@ impl Library {
 
     /// Moves the selection, in photos and rows.
     pub fn move_selection(&mut self, photos: isize, rows: isize) {
-        if let Some(target) = self.neighbour(photos + rows * self.columns as isize) {
+        let target = if rows == 0 {
+            self.neighbour(photos)
+        } else {
+            self.above_or_below(rows)
+        };
+        if let Some(target) = target {
             self.select(target);
         }
+    }
+
+    /// The photo this many rows below the selected one. Rows can be shorter than others.
+    fn above_or_below(&self, offset: isize) -> Option<usize> {
+        let position = self.shown.binary_search(&self.selected?).ok()?;
+        let rows: Vec<_> = self
+            .sections()
+            .into_iter()
+            .flat_map(|section| split(section.range, self.columns))
+            .collect();
+        let row = rows.iter().position(|row| row.contains(&position))?;
+        let target = rows.get(row.checked_add_signed(offset)?)?;
+        let column = position - rows[row].start;
+        self.shown
+            .get((target.start + column).min(target.end - 1))
+            .copied()
+    }
+
+    /// Divides the shown photos into groups. Single photos next to each other share a section,
+    /// as each of them in its own row would waste much space.
+    fn sections(&self) -> Vec<Section> {
+        let (titles, boxes) = match &self.groups {
+            Some(groups) => groups.of(self.grouping),
+            None => (None, None),
+        };
+        let mut sections: Vec<Section> = Vec::new();
+        let mut start = 0;
+        let same = |groups: &[usize], a: &usize, b: &usize| groups[*a] == groups[*b];
+        for photos in self
+            .shown
+            .chunk_by(|a, b| titles.is_none_or(|titles| same(titles, a, b)))
+        {
+            let mut title = titles.map(|_| start..start + photos.len());
+            for photos in photos.chunk_by(|a, b| boxes.is_none_or(|boxes| same(boxes, a, b))) {
+                let range = start..start + photos.len();
+                start = range.end;
+                let is_boxed = boxes.is_some() && photos.len() > 1;
+                match sections.last_mut() {
+                    Some(last) if title.is_none() && !is_boxed && !last.is_boxed => {
+                        last.range.end = range.end;
+                    }
+                    _ => sections.push(Section {
+                        range,
+                        is_boxed,
+                        title: title.take(),
+                    }),
+                }
+            }
+        }
+        sections
     }
 
     fn select(&mut self, index: usize) {
@@ -444,7 +567,10 @@ impl Library {
             .map(|selected| left.partition_point(|index| *index < selected));
         self.changed.retain(|path, _| !gone.contains(path));
         self.folder_id += 1;
-        self.thumbnails.open(self.folder_id, self.photos.clone());
+        if let Some(groups) = &mut self.groups {
+            groups.keep(&left);
+        }
+        self.open_thumbnails();
         self.apply_filter();
         self.scroll_to_selected = true;
     }
@@ -488,29 +614,7 @@ impl Library {
         let open = row.inner;
 
         if let Some(folder) = self.folder.clone() {
-            ui.horizontal(|ui| {
-                // The height of the button, which the count is centred on.
-                ui.set_min_height(26.0);
-                let (shown, all) = (self.shown.len(), self.photos.len());
-                let count = if shown == all {
-                    all.to_string()
-                } else {
-                    format!("{shown} of {all}")
-                };
-                let count = RichText::new(count).color(theme::text_dim());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(count)
-                        .on_hover_text("Number of photos in this folder");
-                    if all > 0 {
-                        self.filter_button(ui);
-                    }
-                    let name = RichText::new(file_name(&folder)).size(14.0);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(eframe::egui::Label::new(name).truncate())
-                            .on_hover_text(folder.display().to_string());
-                    });
-                });
-            });
+            self.header(ui, &folder);
         }
 
         let message = if self.scan.is_some() {
@@ -539,11 +643,93 @@ impl Library {
         open
     }
 
+    /// The name of the folder, the number of photos, and what is shown of them.
+    fn header(&mut self, ui: &mut Ui, folder: &Path) {
+        let frame = Frame::new()
+            .fill(theme::panel())
+            .stroke(Stroke::new(1.0_f32, theme::outline()))
+            .corner_radius(6.0)
+            .inner_margin(Margin::symmetric(10, 8));
+        frame.show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.set_width(ui.available_width());
+            let name = RichText::new(file_name(folder)).size(15.0);
+            ui.add(Label::new(name).truncate())
+                .on_hover_text(folder.display().to_string());
+            if self.photos.is_empty() {
+                return;
+            }
+            self.count(ui);
+            // In narrow panels, the buttons are below each other.
+            ui.horizontal_wrapped(|ui| {
+                self.filter_button(ui);
+                self.group_button(ui);
+            });
+        });
+        ui.add_space(4.0);
+    }
+
+    /// Tells how many photos there are, and stands out if some of them are hidden.
+    fn count(&self, ui: &mut Ui) {
+        let (shown, all) = (self.shown.len(), self.photos.len());
+        let photos = if all == 1 { "photo" } else { "photos" };
+        if shown == all {
+            let text = RichText::new(format!("{all} {photos}")).color(theme::text_dim());
+            ui.label(text);
+            return;
+        }
+        let rejected = if self.filter.rejected {
+            0
+        } else {
+            self.marks.iter().filter(|mark| mark.rejected).count()
+        };
+        let mut hint = format!("The filter hides {} of {all} {photos}", all - shown);
+        if rejected > 0 {
+            hint += &format!(", {rejected} of them rejected");
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let (rect, icon) = ui.allocate_exact_size(vec2(11.0, 11.0), Sense::hover());
+            funnel(ui, rect);
+            let text = RichText::new(format!("Showing {shown} of {all}")).color(theme::accent());
+            icon.union(ui.label(text)).on_hover_text(hint);
+        });
+    }
+
+    fn group_button(&mut self, ui: &mut Ui) {
+        let text = if self.is_grouping() {
+            format!("Group: {} %", self.thumbnails.progress())
+        } else {
+            match self.grouping {
+                Grouping::Off => "Group",
+                Grouping::Smart => "Group: Smart",
+                Grouping::Time => "Group: Time",
+                Grouping::Location => "Group: Location",
+                Grouping::Lens => "Group: Lens",
+                Grouping::Similar => "Group: Similarity",
+            }
+            .to_owned()
+        };
+        let button = menu_button(ui, "Group", &text, false)
+            .on_hover_text("Show which photos belong together");
+        let mut grouping = self.grouping;
+        Popup::menu(&button).show(|ui| {
+            for choice in Grouping::ALL {
+                ui.radio_value(&mut grouping, choice, choice.name())
+                    .on_hover_text(choice.hint());
+                if matches!(choice, Grouping::Smart | Grouping::Similar) {
+                    ui.separator();
+                }
+            }
+        });
+        self.set_grouping(grouping);
+    }
+
     fn filter_button(&mut self, ui: &mut Ui) {
         let active = self.filter != Filter::default();
-        let button = ui
-            .add(Button::new(self.filter.name()).selected(active))
-            .on_hover_text("Choose which photos are shown");
+        let name = self.filter.name();
+        let button =
+            menu_button(ui, &name, &name, active).on_hover_text("Choose which photos are shown");
         let mut filter = self.filter;
         Popup::menu(&button)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -579,29 +765,69 @@ impl Library {
 
     fn grid(&mut self, ui: &mut Ui) {
         // Room for the scroll bar.
-        let width = ui.available_width() - 10.0;
-        self.columns = (((width + GAP) / (CELL_WIDTH + GAP)) as usize).max(1);
+        let full_width = ui.available_width() - 10.0;
+        let sections = self.sections();
+        let has_boxes = sections.iter().any(|section| section.is_boxed);
+        let margin = if has_boxes { BOX_MARGIN } else { 0.0 };
+        let title_height = match self.grouping {
+            _ if sections.iter().all(|section| section.title.is_none()) => 0.0,
+            Grouping::Smart => 2.0 * TITLE_LINE + TITLE_GAP,
+            _ => TITLE_LINE + TITLE_GAP,
+        };
+        let width = full_width - 2.0 * margin;
+        // Not the width without the margin, so that boxes do not cost a column.
+        self.columns = (((full_width + GAP) / (CELL_WIDTH + GAP)) as usize).max(1);
         let cell_width = (width + GAP) / self.columns as f32 - GAP;
         let image_height = (cell_width * 0.75).round();
         let row_height = image_height + NAME_HEIGHT + GAP;
         let columns = self.columns;
-        let rows = self.shown.len().div_ceil(columns);
+        let mut rows = Vec::new();
+        // Top and bottom of each section, without the margin of its box.
+        let mut spans = Vec::with_capacity(sections.len());
+        let mut top = 0.0;
+        for section in &sections {
+            if !rows.is_empty() {
+                top += GROUP_SPACE;
+            }
+            if section.title.is_some() {
+                top += title_height;
+            }
+            top += margin;
+            let start = top;
+            for range in split(section.range.clone(), columns) {
+                rows.push(Row { range, top });
+                top += row_height;
+            }
+            spans.push(start..top - GAP);
+            top += margin;
+        }
+        let height = top;
 
         if self.scroll_to_selected {
             self.glide.stop();
         }
-        let mut output = ScrollArea::vertical()
+        let mut area = ScrollArea::vertical();
+        if std::mem::take(&mut self.keep_place)
+            && let Some((index, below)) = self.first_visible
+            && let Ok(position) = self.shown.binary_search(&index)
+        {
+            let row = rows.partition_point(|row| row.range.end <= position);
+            // At the start, the first title should be visible as well.
+            let offset = if row == 0 { 0.0 } else { rows[row].top - below };
+            area = area.vertical_scroll_offset(offset.max(0.0));
+        }
+        let mut output = area
             .auto_shrink(false)
             .wheel_scroll_multiplier(vec2(1.0, SCROLL_SPEED))
             .show_viewport(ui, |ui, viewport| {
-                ui.set_height(rows as f32 * row_height);
-                ui.set_width(width);
-                let origin = ui.min_rect().min;
+                ui.set_height(height);
+                ui.set_width(full_width);
+                let origin = ui.min_rect().min + vec2(margin, 0.0);
                 let cell_rect = |position: usize| {
-                    let column = (position % columns) as f32;
-                    let row = (position / columns) as f32;
+                    let row = rows.partition_point(|row| row.range.end <= position);
+                    let column = (position - rows[row].range.start) as f32;
                     Rect::from_min_size(
-                        origin + vec2(column * (cell_width + GAP), row * row_height),
+                        origin + vec2(column * (cell_width + GAP), rows[row].top),
                         vec2(cell_width, image_height + NAME_HEIGHT),
                     )
                 };
@@ -610,14 +836,44 @@ impl Library {
                     && let Some(selected) = self.selected
                     && let Ok(position) = self.shown.binary_search(&selected)
                 {
-                    ui.scroll_to_rect(cell_rect(position).expand(GAP), None);
+                    let mut target = cell_rect(position).expand(GAP);
+                    target.min.y -= title_height;
+                    ui.scroll_to_rect(target, None);
                 }
 
                 // Only what is on screen is drawn, however large the folder is.
-                let first = (viewport.top().max(0.0) / row_height) as usize * columns;
-                let last = (viewport.bottom().max(0.0) / row_height).ceil() as usize * columns;
-                let visible = first.min(self.shown.len())..last.min(self.shown.len());
+                let first = rows.partition_point(|row| row.top + row_height <= viewport.top());
+                let last = rows.partition_point(|row| row.top < viewport.bottom());
+                let visible = match rows.get(first..last) {
+                    Some([first, .., last]) => first.range.start..last.range.end,
+                    Some([row]) => row.range.clone(),
+                    _ => 0..0,
+                };
+                self.first_visible = rows
+                    .get(first)
+                    .map(|row| (self.shown[row.range.start], row.top - viewport.top()));
                 self.update_requests(visible.clone());
+
+                for (section, span) in sections.iter().zip(&spans) {
+                    let area = Rect::from_min_max(
+                        origin + vec2(0.0, span.start),
+                        origin + vec2(width, span.end),
+                    );
+                    let area = area.expand(margin);
+                    if section.is_boxed && ui.is_rect_visible(area) {
+                        let line = Stroke::new(1.0_f32, theme::track());
+                        let fill = theme::outline().gamma_multiply(0.6);
+                        ui.painter().rect(area, 8.0, fill, line, StrokeKind::Inside);
+                    }
+                    if let Some(range) = &section.title {
+                        let mut above = area;
+                        above.max.y = area.top();
+                        above.min.y = area.top() - title_height;
+                        if ui.is_rect_visible(above) {
+                            self.title(ui, above, range.clone());
+                        }
+                    }
+                }
 
                 let mut clicked = None;
                 for position in visible {
@@ -657,9 +913,48 @@ impl Library {
         }
     }
 
+    /// Draws what the photos of a group have in common, and how many there are.
+    fn title(&self, ui: &Ui, area: Rect, range: Range<usize>) {
+        let Some(groups) = &self.groups else {
+            return;
+        };
+        let (painter, font) = (ui.painter(), FontId::proportional(12.0));
+        let middle = area.top() + TITLE_LINE / 2.0;
+        let count = painter.text(
+            pos2(area.right(), middle),
+            Align2::RIGHT_CENTER,
+            range.len(),
+            font.clone(),
+            theme::text_dim(),
+        );
+        let draw = |text: String, color, middle: f32, right: f32| {
+            let mut job = LayoutJob::simple_singleline(text, font.clone(), color);
+            job.wrap = TextWrapping::truncate_at_width(right - area.left());
+            let galley = painter.layout_job(job);
+            let end = area.left() + galley.size().x;
+            let top = middle - galley.size().y / 2.0;
+            painter.galley(pos2(area.left(), top), galley, color);
+            end
+        };
+        let (title, details) = groups.title(self.grouping, &self.shown[range]);
+        let end = draw(title, theme::text(), middle, count.left() - GAP);
+        let line = end + GAP..=count.left() - GAP;
+        if line.start() < line.end() {
+            painter.hline(line, middle, Stroke::new(1.0_f32, theme::track()));
+        }
+        if self.grouping == Grouping::Smart {
+            draw(
+                details,
+                theme::text_dim(),
+                middle + TITLE_LINE,
+                area.right(),
+            );
+        }
+    }
+
     /// Requests thumbnails around the visible ones, and drops distant ones.
     /// The range is one of positions in `shown`.
-    fn update_requests(&mut self, visible: std::ops::Range<usize>) {
+    fn update_requests(&mut self, visible: Range<usize>) {
         let around = |screens: usize| {
             let margin = visible.len() * screens;
             visible.start.saturating_sub(margin)..(visible.end + margin).min(self.shown.len())
@@ -748,12 +1043,8 @@ impl Library {
         } else {
             theme::text_dim()
         };
-        let mut job = eframe::egui::text::LayoutJob::simple_singleline(
-            name,
-            FontId::proportional(11.0),
-            color,
-        );
-        job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(rect.width());
+        let mut job = LayoutJob::simple_singleline(name, FontId::proportional(11.0), color);
+        job.wrap = TextWrapping::truncate_at_width(rect.width());
         let galley = painter.layout_job(job);
         let position = pos2(
             rect.center().x - galley.size().x / 2.0,
@@ -817,11 +1108,45 @@ impl Library {
         self.photos.len()
     }
 
+    /// Number of photos in each section of the grid.
+    #[cfg(test)]
+    pub fn group_sizes(&self) -> Vec<usize> {
+        let sections = self.sections().into_iter();
+        sections.map(|section| section.range.len()).collect()
+    }
+
     /// Number of thumbnails on the GPU.
     #[cfg(test)]
     pub fn loaded_count(&self) -> usize {
         let ready = |cell: &&Cell| matches!(cell, Cell::Ready(_));
         self.cells.iter().filter(ready).count()
+    }
+}
+
+/// Divides positions into rows.
+fn split(range: Range<usize>, columns: usize) -> impl Iterator<Item = Range<usize>> {
+    let end = range.end;
+    let starts = range.step_by(columns);
+    starts.map(move |start| start..(start + columns).min(end))
+}
+
+/// A button with an arrow, as it opens a menu. The name is for screen readers.
+fn menu_button(ui: &mut Ui, name: &str, text: &str, selected: bool) -> Response {
+    let button = ui.add(Button::new(format!("{text} ⏷")).selected(selected));
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    button
+}
+
+/// The sign for a filter, as the font has none.
+fn funnel(ui: &Ui, rect: Rect) {
+    let at = |x: f32, y: f32| rect.lerp_inside(vec2(x, y));
+    // Only convex shapes can be filled.
+    for points in [
+        vec![at(0.0, 0.05), at(1.0, 0.05), at(0.6, 0.55), at(0.4, 0.55)],
+        vec![at(0.4, 0.5), at(0.6, 0.5), at(0.6, 0.85), at(0.4, 1.0)],
+    ] {
+        let shape = Shape::convex_polygon(points, theme::accent(), Stroke::NONE);
+        ui.painter().add(shape);
     }
 }
 

@@ -14,8 +14,9 @@
 </div>
 
 1.  **Open folder and settings.** The gear opens the [settings](../reference/settings.md).
-2.  **Filter.** Shows only photos with [certain ratings](../guide/rate.md#filter).
-    The number next to it counts the photos.
+2.  **Folder.** Its name and number of photos. "Filter" shows only photos with
+    [certain ratings](../guide/rate.md#filter), and "Group" shows
+    [which ones belong together](../guide/rate.md#group-photos).
 3.  **Photos.** Right-click one to rate it, or to copy its edits.
 4.  **Toolbar.** Zoom at the left, [export](../guide/export.md) at the right, and the
     [buttons for editing](#the-buttons-for-editing) in the middle.

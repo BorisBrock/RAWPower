@@ -1,7 +1,8 @@
 //! Creates thumbnails on background threads, with a cache on disk.
 //!
 //! Photos on screen always come first, then those just outside of it. When
-//! those are done, the rest of the folder is put into the disk cache.
+//! those are done, the rest of the folder is put into the disk cache. The
+//! thumbnails also tell which photos belong together.
 
 use std::{
     fs,
@@ -15,7 +16,10 @@ use std::{
 use eframe::egui::{ColorImage, Context};
 use image::{ImageReader, RgbImage, codecs::jpeg::JpegEncoder};
 
-use crate::preview;
+use crate::{
+    groups::{Groups, Traits},
+    preview,
+};
 
 const JPEG_QUALITY: u8 = 85;
 /// Increase when thumbnails are made differently.
@@ -43,12 +47,22 @@ struct Queue {
     wanted: Vec<usize>,
     /// Everything before this is cached or being worked on.
     next_uncached: usize,
+    /// Whether the UI wants to know which photos belong together.
+    group: bool,
+    /// Everything before this is compared or being worked on.
+    next_untold: usize,
+    /// What is known about the photos for grouping them.
+    traits: Vec<Option<Traits>>,
+    /// Number of photos in `traits` that are done.
+    told: usize,
     closed: bool,
 }
 
 enum Job {
     Show(usize),
     Cache(usize),
+    /// Find out what is needed to group it.
+    Tell(usize),
 }
 
 impl Queue {
@@ -59,6 +73,13 @@ impl Queue {
                 self.cached[index] = true;
                 return Some(Job::Show(index));
             }
+        }
+        if self.group && self.next_untold < self.traits.len() {
+            let index = self.next_untold;
+            self.next_untold += 1;
+            // This needs the thumbnail, and so caches it.
+            self.cached[index] = true;
+            return Some(Job::Tell(index));
         }
         while self.next_uncached < self.cached.len() {
             let index = self.next_uncached;
@@ -86,6 +107,8 @@ impl Shared {
 pub struct Thumbnails {
     shared: Arc<Shared>,
     pub results: mpsc::Receiver<Thumbnail>,
+    /// The groups of a folder, once all of its photos are compared.
+    pub groups: mpsc::Receiver<(u64, Groups)>,
 }
 
 impl Thumbnails {
@@ -101,24 +124,45 @@ impl Thumbnails {
             cache,
         });
         let (sender, results) = mpsc::channel();
+        let (group_sender, groups) = mpsc::channel();
         // Leave some cores to the UI and the main photo.
         let cores = thread::available_parallelism().map_or(4, usize::from);
         for _ in 0..cores.saturating_sub(2).max(1) {
             let (shared, sender, ctx) = (shared.clone(), sender.clone(), ctx.clone());
-            thread::spawn(move || work(&shared, &sender, &ctx));
+            let groups = group_sender.clone();
+            thread::spawn(move || work(&shared, &sender, &groups, &ctx));
         }
-        Self { shared, results }
+        Self {
+            shared,
+            results,
+            groups,
+        }
     }
 
-    pub fn open(&self, folder: u64, photos: Arc<Vec<PathBuf>>) {
+    /// `group` tells whether to find out which photos belong together.
+    pub fn open(&self, folder: u64, photos: Arc<Vec<PathBuf>>, group: bool) {
         let mut queue = self.shared.lock();
         *queue = Queue {
             folder,
             sent: vec![false; photos.len()],
             cached: vec![false; photos.len()],
+            traits: photos.iter().map(|_| None).collect(),
+            group,
             photos,
             ..Default::default()
         };
+    }
+
+    /// Starts or stops finding out which photos belong together.
+    pub fn group(&self, group: bool) {
+        self.shared.lock().group = group;
+        self.shared.wake.notify_all();
+    }
+
+    /// How many photos are compared already, in percent.
+    pub fn progress(&self) -> usize {
+        let queue = self.shared.lock();
+        queue.told * 100 / queue.traits.len().max(1)
     }
 
     /// Tells which photos are on screen, followed by those that might be soon.
@@ -142,7 +186,12 @@ impl Drop for Thumbnails {
     }
 }
 
-fn work(shared: &Shared, sender: &mpsc::Sender<Thumbnail>, ctx: &Context) {
+fn work(
+    shared: &Shared,
+    sender: &mpsc::Sender<Thumbnail>,
+    groups: &mpsc::Sender<(u64, Groups)>,
+    ctx: &Context,
+) {
     loop {
         let (folder, photos, job) = {
             let mut queue = shared.lock();
@@ -181,6 +230,24 @@ fn work(shared: &Shared, sender: &mpsc::Sender<Thumbnail>, ctx: &Context) {
                 {
                     store(&file, &image);
                 }
+            }
+            Job::Tell(index) => {
+                let traits = Traits::new(&photos[index], load(&photos[index], cache).as_ref());
+                let mut queue = shared.lock();
+                if queue.folder != folder {
+                    continue;
+                }
+                queue.traits[index] = Some(traits);
+                queue.told += 1;
+                // The last one compares them all.
+                if queue.told == queue.traits.len() {
+                    let traits: Vec<_> = queue.traits.iter_mut().filter_map(Option::take).collect();
+                    drop(queue);
+                    if groups.send((folder, Groups::new(&traits))).is_err() {
+                        return;
+                    }
+                }
+                ctx.request_repaint();
             }
         }
     }
@@ -279,6 +346,7 @@ mod tests {
             jobs.push(match job {
                 Job::Show(i) => ("show", i),
                 Job::Cache(i) => ("cache", i),
+                Job::Tell(i) => ("tell", i),
             });
         }
         let show = [4, 5, 3, 6].map(|i| ("show", i));

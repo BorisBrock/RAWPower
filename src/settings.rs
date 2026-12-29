@@ -17,6 +17,7 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
+    groups::Grouping,
     icon,
     theme::{self, Accent, Look, Theme},
     tools::{card, matches, search_field, soon},
@@ -120,6 +121,8 @@ pub struct Settings {
     pub look: Look,
     /// Whether the app starts with the folder opened last.
     pub reopen_folder: bool,
+    /// How the list of photos is divided. Chosen there, not in the dialog.
+    pub grouping: Grouping,
 }
 
 impl Default for Settings {
@@ -127,6 +130,7 @@ impl Default for Settings {
         Self {
             look: Look::default(),
             reopen_folder: true,
+            grouping: Grouping::default(),
         }
     }
 }
@@ -137,6 +141,7 @@ impl Settings {
         let name = |key| json.get(key).and_then(Value::as_str);
         let theme = |theme: &Theme| Some(theme.name()) == name("theme");
         let accent = |accent: &Accent| Some(accent.name()) == name("accent");
+        let grouping = |grouping: &Grouping| Some(grouping.name()) == name("grouping");
         Self {
             look: Look {
                 theme: Theme::ALL.into_iter().find(theme).unwrap_or_default(),
@@ -146,6 +151,7 @@ impl Settings {
                 .get("reopen_folder")
                 .and_then(Value::as_bool)
                 .unwrap_or(Self::default().reopen_folder),
+            grouping: Grouping::ALL.into_iter().find(grouping).unwrap_or_default(),
         }
     }
 
@@ -154,6 +160,7 @@ impl Settings {
             "theme": self.look.theme.name(),
             "accent": self.look.accent.name(),
             "reopen_folder": self.reopen_folder,
+            "grouping": self.grouping.name(),
         })
     }
 }
@@ -258,6 +265,16 @@ impl SettingsDialog {
             let _ = sender.send((index, size(&folder, extension), error));
             ctx.request_repaint();
         });
+    }
+
+    /// Remembers how the list of photos is divided.
+    pub fn set_grouping(&mut self, grouping: Grouping) -> Result<(), String> {
+        if self.settings.grouping == grouping {
+            return Ok(());
+        }
+        self.settings.grouping = grouping;
+        self.save()
+            .map_err(|error| format!("Could not save the settings: {error}"))
     }
 
     fn save(&self) -> io::Result<()> {
@@ -568,6 +585,7 @@ mod tests {
                 accent: Accent::Blue,
             },
             reopen_folder: false,
+            grouping: Grouping::Time,
         };
         assert_eq!(Settings::from_json(&settings.to_json()), settings);
         let odd = json!({"theme": 3, "accent": "Blue"});

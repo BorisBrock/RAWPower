@@ -19,6 +19,35 @@ Go through a folder once, and end up with only the photos you want to edit.
     Zoom to 100% with ++ctrl+1++ before you go through similar photos. The zoom
     and the place stay the same for all of them.
 
+## Group photos
+
+The list shows which photos belong together. Click "Group" above it to choose how.
+
+| Choice | What it does |
+|---|---|
+| Smart | Combines the next four: a title for each time, location and lens, and boxes for similar photos. This is the default |
+| By time | Starts a new group after a break of 30 minutes, and tells when it was |
+| By location | Starts a new group after about 500 meters. The photos need GPS data |
+| By lens | Starts a new group when you changed the lens |
+| By similarity | Puts a box around photos that show nearly the same |
+| No grouping | Shows one list |
+
+- **Boxes** help you to keep only the best photo: go through a box, and press ++x++ on the
+  others. Photos without a box are on their own.
+- **Time** helps with editing, as the light is often the same. Edit one photo, then
+  [copy its edits](copy-and-undo.md) to the others.
+- **Location** shows coordinates, not names. Many cameras save no location, but phones do.
+- **Lens** often shows when you wanted to capture something else, such as close-ups.
+
+The order of the photos stays the same, so only neighbours are grouped. In a folder with
+many new photos, this takes a moment. The button shows the progress. The app remembers
+your choice.
+
+!!! note "Not always right"
+
+    The app compares colors, shapes and the time. It does not know what is in a photo.
+    If the light or the view changes a lot, similar photos can end up in two boxes.
+
 ## Filter
 
 | Choice | Shows |
@@ -30,6 +59,9 @@ Go through a folder once, and end up with only the photos you want to edit.
 - Turn off "Or more stars" to see only photos with exactly that rating.
 - Turn on "Show rejected" to see rejected photos as well.
 - Turn off "Next photo after rating" to stay on a photo after rating it.
+
+The top of the list then tells how many photos you see, such as "Showing 42 of 100".
+It is colored while some photos are hidden. This is also the case for rejected photos.
 
 The filter starts fresh with every folder you open.
 

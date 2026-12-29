@@ -280,7 +280,8 @@ fn iso(exif: &Exif) -> Option<u32> {
         .filter(|iso| *iso > 0)
 }
 
-fn add_location(info: &mut Info, gps: &ExifGPS) {
+/// Latitude and longitude in degrees.
+pub fn position(gps: &ExifGPS) -> Option<(f64, f64)> {
     let degrees = |parts: &Option<[Rational; 3]>, direction: &Option<String>| {
         let [degrees, minutes, seconds] = parts.as_ref()?.each_ref().map(ratio);
         let value = degrees? + minutes? / 60.0 + seconds.unwrap_or(0.0) / 3600.0;
@@ -288,15 +289,16 @@ fn add_location(info: &mut Info, gps: &ExifGPS) {
         let negative = direction.starts_with(['S', 'W', 's', 'w']);
         Some(if negative { -value } else { value })
     };
-    let latitude = degrees(&gps.gps_latitude, &gps.gps_latitude_ref);
-    let longitude = degrees(&gps.gps_longitude, &gps.gps_longitude_ref);
-    let (Some(latitude), Some(longitude)) = (latitude, longitude) else {
+    let latitude = degrees(&gps.gps_latitude, &gps.gps_latitude_ref)?;
+    let longitude = degrees(&gps.gps_longitude, &gps.gps_longitude_ref)?;
+    // Cameras without a signal may write zeros.
+    (latitude != 0.0 || longitude != 0.0).then_some((latitude, longitude))
+}
+
+fn add_location(info: &mut Info, gps: &ExifGPS) {
+    let Some((latitude, longitude)) = position(gps) else {
         return;
     };
-    // Cameras without a signal may write zeros.
-    if latitude == 0.0 && longitude == 0.0 {
-        return;
-    }
     let show = |value: f64, positive, negative| {
         let direction = if value < 0.0 { negative } else { positive };
         format!("{:.5}° {direction}", value.abs())
@@ -319,7 +321,7 @@ fn ratio(value: &Rational) -> Option<f64> {
     (value.d != 0).then(|| f64::from(value.n) / f64::from(value.d))
 }
 
-fn text(value: Option<&str>) -> Option<String> {
+pub fn text(value: Option<&str>) -> Option<String> {
     let value = value?.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     (!value.is_empty()).then(|| value.to_owned())
 }
