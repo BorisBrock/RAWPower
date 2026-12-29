@@ -39,7 +39,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
-const MAX_SETTINGS: usize = 56;
+const MAX_SETTINGS: usize = 68;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
 /// Orientation, visible part, background, frame, haze, and what else there is to
 /// draw.

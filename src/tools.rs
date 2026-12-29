@@ -24,6 +24,7 @@ use crate::{
     crop::Crop,
     curve::{self, Curve, Curves},
     denoise::Status,
+    grading,
     heal::Spots,
     histogram::{self, Bins},
     info::{Info, Row},
@@ -79,6 +80,8 @@ pub enum Kind {
     Effect,
     /// One of several, by its number.
     Choice,
+    /// Hue or strength of a color, which are chosen together on a wheel.
+    Wheel,
 }
 
 /// Something the user can change, whose value is saved with the photo.
@@ -209,11 +212,28 @@ impl Setting {
         }
     }
 
+    /// The direction of a color on a wheel, in degrees.
+    const fn wheel_hue(key: &'static str, name: &'static str) -> Self {
+        Self {
+            limit: 360.0,
+            scale: 1.0,
+            ..Self::wheel_strength(key, name)
+        }
+    }
+
+    /// How far it is from the middle of the wheel.
+    const fn wheel_strength(key: &'static str, name: &'static str) -> Self {
+        Self {
+            kind: Kind::Wheel,
+            ..Self::amount(key, name, "")
+        }
+    }
+
     /// Turns a value from a file into one that is possible here.
     pub fn clamp(&self, value: f64) -> f64 {
         let value = value.clamp(self.lowest, self.limit);
         match self.kind {
-            Kind::Slider => value,
+            Kind::Slider | Kind::Wheel => value,
             _ => value.round(),
         }
     }
@@ -308,6 +328,26 @@ pub const BLACK_WHITE: usize = 43;
 pub const FILTER: usize = 44;
 /// The first of the brightness in black and white, one for each color of the mixer.
 pub const BRIGHTNESSES: usize = 45;
+/// The first of the color grading, which has three for each of its wheels.
+pub const GRADING: usize = 53;
+const GRADING_BLENDING: usize = 65;
+const GRADING_BALANCE: usize = 66;
+const GRADING_SETTINGS: [usize; 14] = [
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    GRADING_BLENDING,
+    GRADING_BALANCE,
+];
 const BLACK_WHITE_SETTINGS: [usize; 2 + MIXER_COLORS.len()] =
     [BLACK_WHITE, FILTER, 45, 46, 47, 48, 49, 50, 51, 52];
 const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
@@ -323,7 +363,7 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 53] = [
+pub const SETTINGS: [Setting; 67] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -418,6 +458,32 @@ pub const SETTINGS: [Setting; 53] = [
     Setting::brightness("black_white_blue", "sky water", 5),
     Setting::brightness("black_white_purple", "violet", 6),
     Setting::brightness("black_white_magenta", "pink flowers", 7),
+    Setting::wheel_hue("grading_shadows_hue", "Hue of the shadows"),
+    Setting::wheel_strength("grading_shadows_strength", "Strength of the shadows"),
+    Setting::percent("grading_shadows_lightness", "Lightness of the shadows", ""),
+    Setting::wheel_hue("grading_midtones_hue", "Hue of the midtones"),
+    Setting::wheel_strength("grading_midtones_strength", "Strength of the midtones"),
+    Setting::percent(
+        "grading_midtones_lightness",
+        "Lightness of the midtones",
+        "",
+    ),
+    Setting::wheel_hue("grading_highlights_hue", "Hue of the highlights"),
+    Setting::wheel_strength("grading_highlights_strength", "Strength of the highlights"),
+    Setting::percent(
+        "grading_highlights_lightness",
+        "Lightness of the highlights",
+        "",
+    ),
+    Setting::wheel_hue("grading_photo_hue", "Hue of the whole photo"),
+    Setting::wheel_strength("grading_photo_strength", "Strength of the whole photo"),
+    Setting::percent(
+        "grading_photo_lightness",
+        "Lightness of the whole photo",
+        "",
+    ),
+    Setting::percent("grading_blending", "Blending", "soft overlap"),
+    Setting::percent("grading_balance", "Balance", ""),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -541,6 +607,7 @@ enum Content {
     Denoise(&'static [usize]),
     Mixer(&'static [usize]),
     BlackWhite(&'static [usize]),
+    Grading(&'static [usize]),
     Curve,
     ColorEditor,
     Crop,
@@ -561,6 +628,8 @@ struct Tool {
     /// Whether it is expanded until the user changes that.
     open: bool,
     content: Content,
+    /// What it is for, if the name does not say it all. Shown when pointing at it.
+    hint: &'static str,
 }
 
 impl Tool {
@@ -577,7 +646,12 @@ impl Tool {
             tab,
             open,
             content,
+            hint: "",
         }
+    }
+
+    const fn hint(self, hint: &'static str) -> Self {
+        Self { hint, ..self }
     }
 
     fn settings(&self) -> &'static [usize] {
@@ -587,7 +661,8 @@ impl Tool {
             | Content::Lens(settings)
             | Content::Denoise(settings)
             | Content::Mixer(settings)
-            | Content::BlackWhite(settings) => settings,
+            | Content::BlackWhite(settings)
+            | Content::Grading(settings) => settings,
             _ => &[],
         }
     }
@@ -661,6 +736,8 @@ impl Tool {
             _ if found.is_empty() => None,
             // Its sliders do nothing without the checkbox.
             Content::BlackWhite(_) => Some(Shown::All),
+            // Hue and strength have no sliders.
+            Content::Grading(_) => Some(Shown::All),
             _ => Some(Shown::Only(found)),
         }
     }
@@ -673,8 +750,12 @@ enum Shown {
 }
 
 const COLOR_EDITOR: &str = "Color editor";
+const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
+/// Tools that had another name in earlier versions, which may be in the file with the
+/// layout of the panel.
+const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
 
-const TOOLS: [Tool; 18] = [
+const TOOLS: [Tool; 19] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -692,27 +773,23 @@ const TOOLS: [Tool; 18] = [
         "gradation contrast s-curve points channels matte faded",
         Content::Curve,
     ),
+    // First what is wrong with all colors, then with some of them, and then the look.
     Tool::new(
         "White balance",
         Tab::Color,
         true,
         "wb colour cast",
         Content::WhiteBalance(&[TEMPERATURE, TINT]),
-    ),
+    )
+    .hint("Corrects the color of the light, so that white is white"),
     Tool::new(
-        "Color",
+        VIBRANCE_AND_SATURATION,
         Tab::Color,
         true,
         "colour",
         Content::Settings(&[VIBRANCE, SATURATION]),
-    ),
-    Tool::new(
-        "Black and white",
-        Tab::Color,
-        false,
-        "b&w bw monochrome grayscale greyscale gray grey film",
-        Content::BlackWhite(&BLACK_WHITE_SETTINGS),
-    ),
+    )
+    .hint("Makes all colors stronger or paler"),
     Tool::new(
         "Color mixer",
         Tab::Color,
@@ -720,14 +797,32 @@ const TOOLS: [Tool; 18] = [
         // Not the names of the colors, to find just their sliders.
         "colour hsl hue saturation lightness luminance",
         Content::Mixer(&MIXER_SETTINGS),
-    ),
+    )
+    .hint("Quickly changes one of eight basic colors, such as all blues"),
     Tool::new(
         COLOR_EDITOR,
         Tab::Color,
         false,
         "colour range pick picker eyedropper pipette wheel replace selective advanced",
         Content::ColorEditor,
-    ),
+    )
+    .hint("Changes exactly the colors that you pick in the photo"),
+    Tool::new(
+        "Black and white",
+        Tab::Color,
+        false,
+        "b&w bw monochrome grayscale greyscale gray grey film",
+        Content::BlackWhite(&BLACK_WHITE_SETTINGS),
+    )
+    .hint("Removes the colors, and controls how bright each one becomes"),
+    Tool::new(
+        "Color grading",
+        Tab::Color,
+        false,
+        "colour wheel look mood cinematic teal orange split toning tint sepia",
+        Content::Grading(&GRADING_SETTINGS),
+    )
+    .hint("Gives the photo a look, by tinting its shadows, midtones and highlights"),
     Tool::new(
         "Clarity & haze",
         Tab::Detail,
@@ -922,18 +1017,22 @@ impl Default for PanelLayout {
 
 impl PanelLayout {
     fn from_json(json: &Value) -> Self {
+        let current = |name: &str| {
+            let renamed = RENAMED.iter().find(|(old, _)| *old == name);
+            renamed.map_or(name, |(_, new)| new).to_owned()
+        };
         let open = json.get("open").and_then(Value::as_object);
         let favorites = json.get("favorites").and_then(Value::as_array);
         Self {
             open: open
                 .into_iter()
                 .flatten()
-                .filter_map(|(name, open)| Some((name.clone(), open.as_bool()?)))
+                .filter_map(|(name, open)| Some((current(name), open.as_bool()?)))
                 .collect(),
             favorites: favorites
                 .into_iter()
                 .flatten()
-                .filter_map(|name| Some(name.as_str()?.to_owned()))
+                .filter_map(|name| Some(current(name.as_str()?)))
                 .collect(),
             histogram: json.get("histogram").and_then(Value::as_bool) != Some(false),
             navigator: json.get("navigator").and_then(Value::as_bool) != Some(false),
@@ -1224,6 +1323,12 @@ impl ToolsPanel {
             (_, Shown::Only(settings)) => show_settings(ui, settings, photo),
             (Content::Settings(settings), Shown::All) => show_settings(ui, settings, photo),
             (Content::BlackWhite(_), Shown::All) => black_white_content(ui, photo.values),
+            (Content::Grading(_), Shown::All) => {
+                grading::show(ui, &mut photo.values[GRADING..GRADING_BLENDING]);
+                for i in [GRADING_BLENDING, GRADING_BALANCE] {
+                    SETTINGS[i].show(ui, &mut photo.values[i]);
+                }
+            }
             (Content::WhiteBalance(settings), Shown::All) => {
                 for i in *settings {
                     SETTINGS[*i].show(ui, &mut photo.values[*i]);
@@ -1295,7 +1400,10 @@ impl ToolsPanel {
         photo: &mut PanelPhoto,
     ) {
         let arrow = (!searching).then_some(open);
-        let (rect, response) = header(ui, tool.name, arrow);
+        let (rect, mut response) = header(ui, tool.name, arrow);
+        if !tool.hint.is_empty() {
+            response = response.on_hover_text(tool.hint);
+        }
         if matches!(tool.content, Content::ColorEditor)
             && std::mem::take(&mut self.reveal_color_editor)
         {

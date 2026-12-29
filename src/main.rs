@@ -11,6 +11,7 @@ mod export;
 mod export_dialog;
 mod glide;
 mod gpu;
+mod grading;
 mod heal;
 mod histogram;
 mod icon;

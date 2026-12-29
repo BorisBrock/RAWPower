@@ -67,6 +67,14 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Change the range | Drag its borders on the wheel, with ++shift++ for fine control |
 | Reset the range | Double-click it |
 
+## Color grading
+
+| Action | Keys or mouse |
+|---|---|
+| Choose a color and its strength | Drag on a wheel, with ++shift++ for fine control |
+| Move the color of the last wheel a little | ++arrow-left++ ++arrow-right++ ++arrow-up++ ++arrow-down++, with ++shift++ for smaller steps |
+| Reset a wheel | Double-click it |
+
 ## Layers
 
 | Action | Keys or mouse |

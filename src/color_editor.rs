@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use eframe::egui::{
-    Align2, Button, Checkbox, Color32, CursorIcon, FontId, Id, Mesh, Pos2, Rect, Response,
+    Align2, Button, Checkbox, Color32, CursorIcon, FontId, Id, Mesh, Painter, Pos2, Rect, Response,
     RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
@@ -302,7 +302,7 @@ fn turn_between(from: f64, to: f64) -> f64 {
     (to - from + 180.0).rem_euclid(360.0) - 180.0
 }
 
-fn round(value: f64) -> f64 {
+pub fn round(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
@@ -647,20 +647,20 @@ impl Drag {
     }
 }
 
-/// Where things are on the screen.
+/// Where a color wheel is on the screen.
 #[derive(Clone, Copy)]
-struct Place {
-    center: Pos2,
-    radius: f32,
+pub struct Place {
+    pub center: Pos2,
+    pub radius: f32,
 }
 
 impl Place {
-    fn at(self, hue: f64, saturation: f64) -> Pos2 {
+    pub fn at(self, hue: f64, saturation: f64) -> Pos2 {
         let (sin, cos) = (hue.to_radians() as f32).sin_cos();
         self.center + vec2(cos, -sin) * (saturation as f32 / 100.0 * self.radius)
     }
 
-    fn position(self, at: Pos2) -> [f64; 2] {
+    pub fn position(self, at: Pos2) -> [f64; 2] {
         let from_center = at - self.center;
         [
             f64::from((-from_center.y).atan2(from_center.x).to_degrees()).rem_euclid(360.0),
@@ -765,6 +765,27 @@ fn on_wheel(ring: usize, spoke: usize) -> [f64; 2] {
     ]
 }
 
+/// Paints all colors. `change` gets the hue and saturation of each one, and how it looks.
+pub fn paint_wheel(painter: &Painter, place: Place, change: impl Fn([f64; 2], Color32) -> Color32) {
+    let mut mesh = Mesh::default();
+    for (i, color) in wheel_colors().iter().enumerate() {
+        let at = on_wheel(i / SPOKES, i % SPOKES);
+        mesh.colored_vertex(place.at(at[0], at[1]), change(at, *color));
+    }
+    for ring in 0..RINGS {
+        for spoke in 0..SPOKES {
+            let corner = |ring: usize, spoke: usize| (ring * SPOKES + spoke % SPOKES) as u32;
+            let (a, b) = (corner(ring, spoke), corner(ring, spoke + 1));
+            let (c, d) = (corner(ring + 1, spoke), corner(ring + 1, spoke + 1));
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, c, d);
+        }
+    }
+    painter.add(mesh);
+    let rim = Stroke::new(1.5_f32, theme::outline());
+    painter.circle_stroke(place.center, place.radius, rim);
+}
+
 /// All colors, with those outside of the range dimmed.
 fn wheel(ui: &mut Ui, edit: &mut ColorEdit) -> Response {
     const HANDLE: f32 = 4.5;
@@ -793,26 +814,10 @@ fn wheel(ui: &mut Ui, edit: &mut ColorEdit) -> Response {
     };
 
     let painter = ui.painter_at(rect);
-    let mut mesh = Mesh::default();
     let dimmed = theme::panel();
-    for (i, color) in wheel_colors().iter().enumerate() {
-        let at = on_wheel(i / SPOKES, i % SPOKES);
-        let part = 0.2 + 0.8 * edit.weight(at) as f32;
-        let color = dimmed.lerp_to_gamma(*color, part);
-        mesh.colored_vertex(place.at(at[0], at[1]), color);
-    }
-    for ring in 0..RINGS {
-        for spoke in 0..SPOKES {
-            let corner = |ring: usize, spoke: usize| (ring * SPOKES + spoke % SPOKES) as u32;
-            let (a, b) = (corner(ring, spoke), corner(ring, spoke + 1));
-            let (c, d) = (corner(ring + 1, spoke), corner(ring + 1, spoke + 1));
-            mesh.add_triangle(a, b, c);
-            mesh.add_triangle(b, c, d);
-        }
-    }
-    painter.add(mesh);
-    let rim = Stroke::new(1.5_f32, theme::outline());
-    painter.circle_stroke(place.center, place.radius, rim);
+    paint_wheel(&painter, place, |at, color| {
+        dimmed.lerp_to_gamma(color, 0.2 + 0.8 * edit.weight(at) as f32)
+    });
 
     let line = theme::thumb();
     let [middle, half] = edit.slice();

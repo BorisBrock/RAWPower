@@ -6,7 +6,8 @@ there, work from top to bottom: first the exposure, then the rest.
 ## Let the app start
 
 Click "Auto" above the photo, or press ++a++. The app looks at the photo and sets
-the sliders of the tools "Tone" and "Color" for you. This is only a starting point: change
+the sliders of the tools "Tone" and
+"Vibrance & saturation" for you. This is only a starting point: change
 whatever you like afterwards.
 
 - It corrects the brightness only if the photo is clearly too dark or too bright.
@@ -38,9 +39,10 @@ whatever you like afterwards.
 | Everything looks yellow | Temperature to the left |
 | There is a green tinge | Tint to the right |
 | Colors look pale | Vibrance to the right |
-| Only one color is wrong, such as the sky or the grass | [Color mixer](#color-mixer) |
-| Only a very specific color is wrong, such as a shirt or red skin | [Color editor](#color-editor) |
-| The photo should be black and white | [Black and white](#black-and-white) |
+| Only one color is wrong, such as the sky or the grass | [Color mixer](color.md#color-mixer) |
+| Only a very specific color is wrong, such as a shirt or red skin | [Color editor](color.md#color-editor) |
+| Everything is correct, but the photo has no mood | [Color grading](color.md#color-grading) |
+| The photo should be black and white | [Black and white](color.md#black-and-white) |
 
 You can also type the problem into the search above the tools.
 
@@ -84,156 +86,20 @@ moves it back to its corner.
 
 The dots above the graph choose what the curve is for: all colors together, or only
 red, green or blue. The curve for all colors keeps their hue. The others tint the
-photo, for example with blue shadows and yellow highlights.
+photo. For blue shadows and yellow highlights,
+[color grading](color.md#color-grading) is easier.
 
 !!! tip "Three common curves"
 
     - **More contrast:** pull a point in the dark tones down a bit, and one in the
       bright tones up. The curve looks like an S.
     - **Faded look:** drag the left end up, so that black becomes gray.
-    - **Tinted black and white:** turn on [black and white](#black-and-white), and bend
-      the curve for red or blue.
+    - **Tinted black and white:** turn on [black and white](color.md#black-and-white), and bend
+      the curve for red or blue. A quicker way is [color grading](color.md#color-grading).
 
 The curve is applied after all other tools.
 
-## White balance
+## Colors
 
-You find it in the tab "Color".
-
-Temperature
-:   Makes the photo warmer (right) or colder (left).
-
-Tint
-:   Shifts it towards magenta (right) or green (left).
-
-## Color
-
-Vibrance
-:   Mostly affects pale colors. Strong ones hardly change, so this is
-    the safer choice.
-
-Saturation
-:   Changes all colors equally. At -100, no color is left. For black and white photos,
-    the [tool for that](#black-and-white) gives you more control.
-
-## Black and white
-
-Turns the photo into a black and white one. You decide how bright each color becomes.
-You find it in the tab "Color".
-
-1.  Expand "Black and white" and check "Convert to black and white".
-2.  Choose a filter. It works like colored glass in front of black and white film: its
-    own color becomes brighter, and the opposite ones become darker.
-3.  Drag the sliders to make single colors brighter or darker.
-
-| Filter | Good for |
-|---|---|
-| None | Colors as bright as they look |
-| Yellow | A slightly darker sky, still natural |
-| Orange | Clear clouds and smooth skin |
-| Red | A dramatic, dark sky and very bright skin |
-| Green | Brighter leaves, darker skin and lips |
-| Blue | A pale sky and more haze, as in very old photos |
-
-Gray and white areas stay as they are, whatever you choose. Pale colors change less than
-strong ones.
-
-Without the check mark, the photo is in color again, but the filter and the sliders are
-kept for later. Vibrance and saturation have no effect in black and white. All other
-tools still work: the [tone curve](#tone-curve) for red or blue can tint the photo.
-
-!!! tip "Dark sky without noise"
-
-    Start with the orange or red filter. Then make blue a bit darker, only if it is not
-    enough. Strong changes with the sliders can make noise visible.
-
-## Color mixer
-
-Changes one color and leaves the others alone. You find it in the tab "Color".
-
-1.  Expand "Color mixer" and click a color, such as blue for the sky.
-2.  Drag its sliders. Their tracks show what each direction does.
-
-A small dot marks the colors you have changed. Neighboring colors blend into each
-other, so that there are no visible edges.
-
-Hue
-:   Shifts the color towards its neighbors, for example green towards yellow or
-    aqua.
-
-Saturation
-:   Makes the color stronger or paler. At -100, it turns gray.
-
-Lightness
-:   Makes the color brighter or darker. Gray areas stay as they are.
-
-!!! tip "Which color is it?"
-
-    Skin is mostly orange, and grass is often between yellow and green. If a slider
-    does too little, try the color next to it.
-
-## Color editor
-
-Changes exactly the colors you choose, up to 30 different ones per photo. You find it
-in the tab "Color". For a quick change of a whole color, the
-[color mixer](#color-mixer) is enough.
-
-1.  Set the white balance first, as it changes all colors.
-2.  Click "Pick color" or press ++p++, and click a color in the photo. Hold ++shift++ to
-    pick several ones.
-3.  Drag the sliders for hue, saturation and lightness.
-4.  If too much or too little changes, adjust the range on the wheel.
-
-### Choose the range
-
-The direction on the wheel is the hue. Colors are pale in the middle and strong at the
-edge. Everything inside of the solid line changes completely. Up to the dashed line, the
-effect fades out.
-
-| To change | Do this |
-|---|---|
-| The hues | Drag the borders at the sides |
-| The saturation | Drag the inner or outer border |
-| The color, together with its range | Drag the bigger dot, or the area around it |
-| Back to the usual range | Double-click the range |
-
-Smoothness
-:   How softly the range fades out. More avoids visible edges, less is more precise.
-
-All saturations
-:   Includes everything from gray to the strongest colors.
-
-Invert
-:   Changes all colors *except* those in the range, for example all but skin.
-
-Show selection
-:   Shows all other colors in gray, to check the range. This is never exported.
-
-"Add all colors" starts with a range that contains everything, without picking.
-
-### The list
-
-Each edit is in the list below the sliders, with its color before and after. Click one to
-change it, use its checkbox to turn it off for a moment, or remove it with the cross.
-
-If ranges overlap, their changes add up. The order does not matter.
-
-!!! tip "Uneven or noisy colors"
-
-    A strong change of the hue with little smoothness can look uneven. Increase the
-    smoothness, or use a smaller change.
-
-!!! note
-
-    The tool only knows colors, not things: a blue car changes together with the blue
-    sky behind it.
-
-!!! example "Turn a blue jacket red"
-
-    Pick the blue of the jacket and drag the hue to about +125. With "Show selection",
-    make the range wide enough for all of the jacket, also its folds. Reduce the
-    smoothness if other colors change, too.
-
-## Not working yet
-
-Picking a gray area for the white balance is marked with "Soon".
+White balance, saturation and all other tools for colors are on the page
+[Color tools](color.md).

@@ -35,8 +35,8 @@ use crate::{
     settings::SettingsDialog,
     theme::{self, Accent, Look, Theme},
     tools::{
-        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, Kind, MIXER,
-        SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING, Kind,
+        MIXER, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values,
     },
 };
 
@@ -241,7 +241,10 @@ fn each_slider_changes_only_its_own_value() {
             h.get_by_label(name.split(' ').next().unwrap()).click();
             h.run();
         }
-        if i >= BRIGHTNESSES {
+        if i >= GRADING {
+            h.get_by_label("Color grading").click();
+            h.run();
+        } else if i >= BRIGHTNESSES {
             h.get_by_label("Black and white").click();
             h.run();
             h.get_by_label("Convert to black and white").click();
@@ -416,6 +419,19 @@ fn layout_of_the_tools_is_kept() {
     assert!(!has_slider(&h, "Temperature"));
     open_tab(&mut h, "Color");
     assert!(has_slider(&h, "Temperature"));
+    drop(h);
+
+    // A tool that had another name.
+    fs::write(
+        &file,
+        r#"{"open": {"Color": false}, "favorites": ["Color"]}"#,
+    )
+    .unwrap();
+    let mut h = start();
+    open_tab(&mut h, "Color");
+    assert!(has_slider(&h, "Temperature") && !has_slider(&h, "Vibrance"));
+    let name = "Remove from favorites: Vibrance & saturation";
+    assert!(h.query_by_label(name).is_some());
     drop(h);
 
     // Damaged files are ignored.
@@ -866,6 +882,75 @@ fn color_edits_are_listed_and_can_be_undone() {
         h.run_steps(5);
     }
     assert_eq!(count(&h), MAX_EDITS);
+}
+
+/// With the wheels visible.
+fn grading_app() -> Harness<'static, App> {
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 1800.0));
+    h.run();
+    open_tab(&mut h, "Color");
+    h.get_by_label("Color grading").click();
+    h.run();
+    h
+}
+
+#[test]
+fn colors_are_graded_with_the_wheels() {
+    let mut h = grading_app();
+    // A place on the wheel for the highlights.
+    let at = |h: &Harness<'_, App>, hue: f32, strength: f32| {
+        let wheel = h.get_by_label("Color of the highlights").rect();
+        let (sin, cos) = hue.to_radians().sin_cos();
+        wheel.center() + vec2(cos, -sin) * (wheel.width() / 2.0 - 6.0) * strength / 100.0
+    };
+    let first = GRADING + 6;
+    let is = |h: &Harness<'_, App>, hue: f64, strength: f64| {
+        let values = &h.state().values;
+        let close = (values[first] - hue).abs() < 2.0 && (values[first + 1] - strength).abs() < 2.0;
+        assert!(close, "{:?}", &values[GRADING..]);
+        let others = (0..SETTINGS.len()).filter(|i| ![first, first + 1].contains(i));
+        assert!(others.into_iter().all(|i| values[i] == 0.0));
+    };
+    // The color can be dragged from anywhere, and stops at the edge.
+    let (from, to) = (at(&h, 0.0, 0.0), at(&h, 60.0, 50.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    is(&h, 60.0, 50.0);
+    let (from, to) = (at(&h, 60.0, 50.0), at(&h, 60.0, 140.0));
+    drag(&mut h, from, to, Modifiers::NONE);
+    is(&h, 60.0, 100.0);
+    let place = at(&h, 240.0, 40.0);
+    click(&mut h, place);
+    h.run();
+    is(&h, 240.0, 40.0);
+    // A tenth of the way.
+    let (from, to) = (at(&h, 240.0, 40.0), at(&h, 240.0, 90.0));
+    drag(&mut h, from, to, Modifiers::SHIFT);
+    is(&h, 240.0, 45.0);
+    // Nothing happens in the corners around the wheel.
+    let corner = h.get_by_label("Color of the highlights").rect().min + vec2(2.0, 2.0);
+    drag(&mut h, corner, corner + vec2(30.0, 30.0), Modifiers::NONE);
+    is(&h, 240.0, 45.0);
+
+    // Wait, so that it is not a triple click.
+    h.run_steps(60);
+    let place = at(&h, 240.0, 45.0);
+    click(&mut h, place);
+    click(&mut h, place);
+    h.run();
+    assert_eq!(h.state().values, UNEDITED);
+
+    for _ in 0..3 {
+        h.key_press(Key::ArrowUp);
+        h.run();
+    }
+    is(&h, 90.0, 3.0);
+    h.get_by_label("Hide the effect of Color grading").click();
+    h.run();
+    assert_eq!(h.state().shown_stack().background, UNEDITED);
+    h.get_by_label("Reset all of Color grading").click();
+    h.run();
+    assert_eq!(h.state().values, UNEDITED);
 }
 
 #[test]
@@ -2235,6 +2320,111 @@ fn black_and_white_has_no_visible_edges() {
     }
 }
 
+/// Settings of the color grading: hue, strength and lightness of a wheel.
+fn graded(wheel: usize, [hue, strength, lightness]: [f64; 3]) -> [(usize, f64); 3] {
+    let first = GRADING + 3 * wheel;
+    [(first, hue), (first + 1, strength), (first + 2, lightness)]
+}
+
+const BLENDING: usize = GRADING + 12;
+const BALANCE: usize = GRADING + 13;
+
+/// Dark at the left, bright at the right, with the same steps for the eye.
+fn gray_ramp() -> Photo {
+    // The tones on the screen, without the curve of the camera.
+    grey_photo(|x, _| DEFAULT_CURVE.invert((x as f32 / 599.0).powf(2.2)))
+}
+
+#[test]
+#[ignore]
+fn color_grading_tints_its_tones() {
+    let renderer = renderer();
+    let photo = gray_ramp();
+    let row = |edits: &[(usize, f64)]| {
+        let pixels = developed(&renderer, &photo, FULL, edits);
+        [60, 180, 300, 420, 540].map(|x| pixels(x, 200))
+    };
+    // How much more red than blue there is.
+    let warmth = |edits: &[(usize, f64)]| row(edits).map(|[r, _, b]| r - b);
+    let orange = [60.0, 80.0, 0.0];
+    assert!(warmth(&[]).iter().all(|warmth| warmth.abs() < 1e-3));
+
+    let shadows = warmth(&graded(0, orange));
+    assert!(shadows[0] > 0.02 && shadows[1] > 0.05, "{shadows:?}");
+    assert!(shadows[3].abs() < 1e-3 && shadows[4].abs() < 1e-3);
+    let midtones = warmth(&graded(1, orange));
+    assert!(midtones[2] > 0.1, "{midtones:?}");
+    // Nearly nothing at both ends.
+    for end in [midtones[0], midtones[4]] {
+        assert!((-1e-3..0.1 * midtones[2]).contains(&end), "{midtones:?}");
+    }
+    let highlights = warmth(&graded(2, orange));
+    assert!(highlights[0].abs() < 1e-3 && highlights[1].abs() < 1e-3);
+    assert!(highlights[3] > 0.05 && highlights[4] > 0.05);
+
+    // The same color for all ranges is the one for the whole photo.
+    let blue = [230.0, 60.0, 30.0];
+    let whole = row(&graded(3, blue));
+    let ranges = row(&[graded(0, blue), graded(1, blue), graded(2, blue)].concat());
+    for (a, b) in whole.as_flattened().iter().zip(ranges.as_flattened()) {
+        assert!((a - b).abs() < 2e-3, "{whole:?} {ranges:?}");
+    }
+
+    // Blending and balance change how far the shadows reach.
+    let reach = |setting: usize, value: f64| {
+        let edits = [&graded(0, orange)[..], &[(setting, value)]].concat();
+        warmth(&edits)[2]
+    };
+    let usual = shadows[2];
+    assert!(reach(BLENDING, -100.0) < usual && reach(BLENDING, 100.0) > usual);
+    assert!(reach(BALANCE, 100.0) < usual && reach(BALANCE, -100.0) > usual);
+    // Alone, they do nothing.
+    assert_eq!(row(&[(BLENDING, 50.0), (BALANCE, 50.0)]), row(&[]));
+
+    // Black and white photos are tinted as well.
+    let edits = [&graded(3, orange)[..], &[(BLACK_WHITE, 1.0)]].concat();
+    assert!(warmth(&edits)[2] > 0.1);
+}
+
+#[test]
+#[ignore]
+fn color_grading_never_inverts_tones() {
+    let renderer = renderer();
+    let photo = renderer.upload(&gray_ramp()).unwrap();
+    for lights in 0..27 {
+        // All combinations of darker, unchanged and brighter.
+        let light = |wheel: u32| f64::from(lights / 3_i32.pow(wheel) % 3 - 1) * 100.0;
+        for blending in [-100.0, 0.0, 100.0] {
+            for balance in [-100.0, 0.0, 100.0] {
+                let mut values = UNEDITED;
+                (values[BLENDING], values[BALANCE]) = (blending, balance);
+                for (wheel, hue) in [(0, 230.0), (1, 140.0), (2, 60.0)] {
+                    for (i, value) in graded(wheel, [hue, 50.0, light(wheel as u32)]) {
+                        values[i] = value;
+                    }
+                }
+                let row = &develop(&renderer, &photo, &values.into())[..600];
+                let tones: Vec<f32> = row
+                    .iter()
+                    .map(|[r, g, b]| {
+                        let linear = [r, g, b].map(|value| value.powf(2.2));
+                        0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+                    })
+                    .collect();
+                for (x, pair) in tones.windows(2).enumerate() {
+                    let step = pair[1] - pair[0];
+                    // Very bright colors are cut off at the end, one after the other.
+                    let least = if x > 480 { -0.002 } else { -1e-4 };
+                    assert!(
+                        step > least && step < 0.03,
+                        "{lights} {blending} {balance} at {x}: {step}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Noise in a pale sky must not turn into bright and dark spots.
 #[test]
 #[ignore]
@@ -2570,6 +2760,20 @@ fn color_edits_speed() {
         ..test_photo(Orientation::Normal)
     };
     let photo = renderer.upload(&photo).unwrap();
+    let speed = |values: Values| {
+        let time = |_| {
+            let start = Instant::now();
+            let picture = renderer.export(&photo, [3840, 2160], |at| at, &values.into());
+            assert!(picture.is_ok());
+            start.elapsed()
+        };
+        (0..5).map(time).min().unwrap()
+    };
+    let mut values = UNEDITED;
+    for (i, value) in graded(0, [215.0, 50.0, 10.0]) {
+        values[i] = value;
+    }
+    println!("color grading: {:?}", speed(values));
     for count in [0, 1, 5, MAX_EDITS] {
         let mut values = UNEDITED;
         for i in 0..count {
@@ -2579,13 +2783,7 @@ fn color_edits_speed() {
                 ..ColorEdit::WHOLE
             });
         }
-        let time = |_| {
-            let start = Instant::now();
-            let picture = renderer.export(&photo, [3840, 2160], |at| at, &values.into());
-            assert!(picture.is_ok());
-            start.elapsed()
-        };
-        println!("{count} edits: {:?}", (0..5).map(time).min().unwrap());
+        println!("{count} edits: {:?}", speed(values));
     }
 }
 
@@ -3836,6 +4034,24 @@ fn screenshot() {
         .unwrap();
     h.set_size(SIZE);
     h.state_mut().values = UNEDITED;
+    for (wheel, values) in [[215.0, 55.0, -30.0], [60.0, 10.0, 0.0], [65.0, 55.0, 20.0]]
+        .into_iter()
+        .enumerate()
+    {
+        for (i, value) in graded(wheel, values) {
+            h.state_mut().values[i] = value;
+        }
+    }
+    h.set_size(vec2(SIZE.x, 1900.0));
+    h.state_mut().tools.search.clear();
+    h.state_mut().tools.tab = Tab::Color;
+    h.run_steps(5);
+    h.get_by_label("Color grading").click();
+    h.run_steps(30);
+    h.render().unwrap().save("target/grading.png").unwrap();
+    h.get_by_label("Color grading").click();
+    h.set_size(SIZE);
+    h.state_mut().values = UNEDITED;
     h.state_mut().tools.search = "tone curve".to_owned();
     let unedited = h.state().values.curves;
     h.state_mut().values.curves[0] =
@@ -4834,7 +5050,11 @@ fn layers_have_all_tools_of_the_background() {
         .map(|(i, setting)| {
             let mut values = UNEDITED;
             values[i] = setting.clamp(40.0);
-            if i >= BRIGHTNESSES {
+            if i >= GRADING {
+                // Hue, blending and balance need a color.
+                values[GRADING + 1] = 40.0;
+                values[GRADING + 7] = 40.0;
+            } else if i >= BRIGHTNESSES {
                 values[BLACK_WHITE] = 1.0;
                 values[FILTER] = 3.0;
             }

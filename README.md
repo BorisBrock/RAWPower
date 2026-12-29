@@ -16,7 +16,7 @@ A GPU-accelerated RAW photo editor, written in Rust with
   [MIT license](LICENSE).
 - ⚡ **Small and blazingly fast:** a lean native app. Edits are applied on the
   graphics card, and photos appear at once.
-- 🎞️ **Powerful RAW editing:** light, color, clarity, haze, layers, crop and lens correction, without ever
+- 🎞️ **Powerful RAW editing:** light, color, color grading, clarity, haze, layers, crop and lens correction, without ever
   changing the original.
 - 🩹 **Spots gone with a click:** [removes](https://borisbrock.github.io/RAWPower/guide/retouch/)
   dust, pimples and scratches, and finds the dust on its own.

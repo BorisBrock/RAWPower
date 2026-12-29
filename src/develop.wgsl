@@ -1,6 +1,6 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
-    values: array<vec4f, 14>,
+    values: array<vec4f, 17>,
     // Orientation: transpose, flip x, flip y; and 1 if the camera has
     // already applied its curve.
     flips: vec4f,
@@ -40,7 +40,7 @@ struct Params {
 
 struct Layer {
     // The same as those of the background, which are in `Params`.
-    values: array<vec4f, 14>,
+    values: array<vec4f, 17>,
     // The place in the photo becomes a distance from the middle, which is 1 at the end
     // of the mask: factors for x and y for both parts of it, and what to add. For a
     // painted mask, the first one is its place in `brushes`.
@@ -108,6 +108,11 @@ const BLACK_WHITE = 43u;
 const FILTER = 44u;
 // Brightness in black and white for each of the colours below.
 const BRIGHTNESSES = 45u;
+// Hue in degrees, strength and lightness for each wheel of the color grading:
+// shadows, midtones, highlights and the whole photo.
+const GRADING = 53u;
+const GRADING_BLENDING = 65u;
+const GRADING_BALANCE = 66u;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
@@ -490,6 +495,47 @@ fn mix_colors(color: vec3f) -> vec3f {
     return mixed * exp2(1.5 * amount.y * colorfulness);
 }
 
+// How much a tone belongs to the shadows, midtones and highlights, which add up to 1.
+// `softness` is how far they reach into each other.
+fn tone_ranges(tone: f32, softness: f32) -> vec3f {
+    let shadows = 1.0 - smoothstep(1.0 / 3.0 - softness, 1.0 / 3.0 + softness, tone);
+    let highlights = smoothstep(2.0 / 3.0 - softness, 2.0 / 3.0 + softness, tone);
+    return vec3f(shadows, 1.0 - shadows - highlights, highlights);
+}
+
+// Tints the shadows, midtones and highlights, and changes their brightness.
+fn grade(color: vec3f) -> vec3f {
+    var tints: array<vec2f, 4>;
+    var lights: vec4f;
+    var is_used = false;
+    for (var i = 0u; i < 4u; i++) {
+        let first = GRADING + 3u * i;
+        let hue = radians(full_value(first));
+        let strength = value(first + 1u);
+        tints[i] = strength * vec2f(cos(hue), sin(hue));
+        lights[i] = value(first + 2u);
+        is_used = is_used || strength != 0.0 || lights[i] != 0.0;
+    }
+    if !is_used {
+        return color;
+    }
+
+    // Moves the ranges, while black and white stay at their ends.
+    let place = pow(clamp(tone(color), 0.0, 1.0), exp2(-full_value(GRADING_BALANCE)));
+    let blending = full_value(GRADING_BLENDING);
+    let softer = 0.3 + 0.2 * max(blending, 0.0);
+    let ranges = tone_ranges(place, softer + 0.15 * min(blending, 0.0));
+    let tint = tints[0] * ranges.x + tints[1] * ranges.y + tints[2] * ranges.z + tints[3];
+    // Narrow ranges with opposite changes would make some tones darker than those
+    // below them.
+    let light = dot(lights, vec4f(tone_ranges(place, softer), 1.0));
+
+    // In proportion to the brightness, which keeps black.
+    let lab = to_oklab(color);
+    let tinted = without_negatives(from_oklab(vec3f(lab.x, lab.yz + 0.1 * lab.x * tint)));
+    return tinted * luminance(color) / luminance(tinted) * exp2(0.5 * light);
+}
+
 // How strong a colour is, from 0 to 1 at the edge of what the screen can show. Like
 // the hue, it stays the same when the colour gets brighter.
 fn color_depth(color: vec3f) -> f32 {
@@ -721,7 +767,8 @@ fn change_colors(original: vec3f) -> vec4f {
         let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
         color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
     }
-    return vec4f(color, selected);
+    // After the colours are removed, so that it can tint black and white photos.
+    return vec4f(grade(color), selected);
 }
 
 // How much brighter or darker a place is than its surroundings, as a grey. `scale` is how

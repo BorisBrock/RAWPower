@@ -39,6 +39,14 @@ Your originals are never changed.
 
     [Light and color](guide/light-and-color.md)
 
+-   :lucide-palette:{ .lg .middle } __Change the colors__
+
+    ---
+
+    Which tool is for what, from white balance to the look of a movie.
+
+    [Color tools](guide/color.md)
+
 -   :lucide-sparkles:{ .lg .middle } __Remove noise__
 
     ---
