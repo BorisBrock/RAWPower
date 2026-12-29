@@ -60,7 +60,7 @@ your choice.
 - Turn on "Show rejected" to see rejected photos as well.
 - Turn off "Next photo after rating" to stay on a photo after rating it.
 
-The top of the list then tells how many photos you see, such as "Showing 42 of 100".
+The top of the list then tells how many photos you see, such as "42 of 100".
 It is colored while some photos are hidden. This is also the case for rejected photos.
 
 The filter starts fresh with every folder you open.

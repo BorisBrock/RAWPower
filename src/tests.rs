@@ -1534,7 +1534,7 @@ fn keys_rate_reject_advance_and_undo() {
     press(&mut h, Key::X);
     assert_eq!(current(&h), "c.ARW");
     assert_eq!(h.state().library.shown_count().0, 3);
-    assert!(h.query_by_label("Showing 3 of 4").is_some());
+    assert!(h.query_by_label("3 of 4").is_some());
     assert!(h.query_by_label("b.ARW").is_none());
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
@@ -1837,7 +1837,7 @@ fn similar_photos_get_a_box_and_rows_are_followed() {
         h.get_by_label(name).click();
         press(&mut h, Key::X);
     }
-    assert!(h.query_by_label("Showing 3 of 5").is_some());
+    assert!(h.query_by_label("3 of 5").is_some());
     assert_eq!(top(&h, "0.ARW"), top(&h, "3.ARW"));
 
     // These have no date.
@@ -1848,6 +1848,44 @@ fn similar_photos_get_a_box_and_rows_are_followed() {
     assert_eq!(h.state().library.group_sizes(), [3]);
     choose(&mut h, "No grouping");
     assert!(h.state().settings.settings.grouping == Grouping::Off);
+}
+
+/// Writes pictures of the box above the photos to target.
+#[test]
+#[ignore]
+fn library_header() {
+    let long = "2026 - A long name of a folder with photos";
+    for (folder, name) in [("Landscapes", "short"), (long, "long")] {
+        // The panel gets at most 40 % of the window.
+        for width in [440.0, 1440.0] {
+            // A new one each time, as the rejected photo is remembered.
+            let photos = rating_folder(&format!("header-{name}-{width}"));
+            let folder = photos.0.join(folder);
+            fs::create_dir(&folder).unwrap();
+            for photo in ["a.ARW", "b.ARW", "c.ARW", "d.ARW"] {
+                fs::rename(photos.0.join(photo), folder.join(photo)).unwrap();
+            }
+            let mut h = gpu_harness(None);
+            h.state_mut().loader = None;
+            h.set_size(vec2(width, 500.0));
+            let ctx = h.ctx.clone();
+            h.state_mut().open(&ctx, folder);
+            wait_until(&mut h, |app| {
+                app.library.loaded_count() >= 4 && !app.library.is_grouping()
+            });
+            h.run_steps(5);
+            let count = h.get_by_label("4 photos").rect();
+            let filter = h.get_by_label("Filter").rect();
+            assert!(count.bottom() <= filter.top());
+            let file = format!("target/header-{name}-{width}.png");
+            h.render().unwrap().save(file).unwrap();
+
+            press(&mut h, Key::X);
+            assert!(h.query_by_label("3 of 4").is_some());
+            let file = format!("target/header-{name}-{width}-filtered.png");
+            h.render().unwrap().save(file).unwrap();
+        }
+    }
 }
 
 /// Writes pictures of the groups in a folder to target.

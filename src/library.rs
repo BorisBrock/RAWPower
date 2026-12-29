@@ -674,17 +674,27 @@ impl Library {
             .fill(theme::panel())
             .stroke(Stroke::new(1.0_f32, theme::outline()))
             .corner_radius(6.0)
-            .inner_margin(Margin::symmetric(10, 8));
+            .inner_margin(Margin::symmetric(10, 6));
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             ui.set_width(ui.available_width());
-            let name = RichText::new(file_name(folder)).size(15.0);
-            ui.add(Label::new(name).truncate())
-                .on_hover_text(folder.display().to_string());
+            // From the right, so that the name gets exactly what the number leaves.
+            let size = vec2(ui.available_width(), 20.0);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                if !self.photos.is_empty() {
+                    self.count(ui);
+                    ui.add_space(4.0);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let name = RichText::new(file_name(folder)).size(15.0);
+                    ui.add(Label::new(name).truncate())
+                        .on_hover_text(folder.display().to_string());
+                });
+            });
             if self.photos.is_empty() {
                 return;
             }
-            self.count(ui);
+            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
             // In narrow panels, the buttons are below each other.
             ui.horizontal_wrapped(|ui| {
                 self.filter_button(ui);
@@ -695,12 +705,13 @@ impl Library {
     }
 
     /// Tells how many photos there are, and stands out if some of them are hidden.
+    /// Goes from right to left.
     fn count(&self, ui: &mut Ui) {
         let (shown, all) = (self.shown.len(), self.photos.len());
         let photos = if all == 1 { "photo" } else { "photos" };
         if shown == all {
-            let text = RichText::new(format!("{all} {photos}")).color(theme::text_dim());
-            ui.label(text);
+            let text = RichText::new(format!("{all} {photos}")).size(12.0);
+            ui.label(text.color(theme::text_dim()));
             return;
         }
         let rejected = if self.filter.rejected {
@@ -712,13 +723,11 @@ impl Library {
         if rejected > 0 {
             hint += &format!(", {rejected} of them rejected");
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let (rect, icon) = ui.allocate_exact_size(vec2(11.0, 11.0), Sense::hover());
-            funnel(ui, rect);
-            let text = RichText::new(format!("Showing {shown} of {all}")).color(theme::accent());
-            icon.union(ui.label(text)).on_hover_text(hint);
-        });
+        let text = RichText::new(format!("{shown} of {all}")).size(12.0);
+        let label = ui.label(text.color(theme::accent()));
+        let (rect, icon) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+        funnel(ui, rect);
+        icon.union(label).on_hover_text(hint);
     }
 
     fn group_button(&mut self, ui: &mut Ui) {
