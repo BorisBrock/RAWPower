@@ -38,7 +38,10 @@ sun, but white things should look white.
 - make sunsets a little warmer
 
 Temperature
-:   Makes the photo warmer (right) or colder (left).
+:   Makes the photo warmer (right) or colder (left). For RAW photos, you also see the
+    temperature of the light in Kelvin (K): about 2,900 K for a light bulb, and 5,500 K for the
+    sun. The whole way from the middle to one end is the difference between a light bulb and
+    daylight, so small steps are often enough.
 
 Tint
 :   Shifts it towards magenta (right) or green (left).
@@ -68,7 +71,7 @@ Makes all colors of the photo stronger or paler.
 
 Vibrance
 :   Mostly affects pale colors. Strong ones hardly change, so this is
-    the safer choice, also for people.
+    the safer choice, also for people. To the right, skin gets only half of the effect.
 
 Saturation
 :   Changes all colors equally. At -100, no color is left. For black and white photos,

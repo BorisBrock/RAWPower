@@ -35,6 +35,19 @@ pub fn gains(raw: &RawImage) -> [f32; 3] {
 /// From linear sRGB to the colours of the sensor after the white balance. `None` if the
 /// camera is unknown, or does not have three colours.
 pub fn srgb_to_camera(raw: &RawImage) -> Option<Matrix> {
+    for_light(&matrices(raw), gains(raw)).map(|(matrix, _)| matrix)
+}
+
+/// The temperature of the light that the white balance of the camera is for. `None` if it is
+/// unknown, or no usual light.
+pub fn kelvin(raw: &RawImage) -> Option<f32> {
+    let [red, ..] = raw.wb_coeffs;
+    let kelvin = for_light(&matrices(raw), gains(raw))?.1?;
+    (!red.is_nan() && (1500.0..=50_000.0).contains(&kelvin)).then_some(kelvin)
+}
+
+/// From XYZ to the sensor for each known temperature, the lowest first.
+fn matrices(raw: &RawImage) -> Vec<(f32, Matrix)> {
     let mut known: Vec<_> = (raw.color_matrix.iter())
         .filter_map(|(light, matrix)| {
             let &[a, b, c, d, e, f, g, h, i] = matrix.as_slice() else {
@@ -46,11 +59,10 @@ pub fn srgb_to_camera(raw: &RawImage) -> Option<Matrix> {
         .collect();
     known.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     known.dedup_by_key(|(temperature, ..)| *temperature);
-    let known: Vec<_> = known
+    known
         .into_iter()
         .map(|(t, _, matrix)| (t, matrix))
-        .collect();
-    for_light(&known, gains(raw))
+        .collect()
 }
 
 /// In Kelvin.
@@ -71,8 +83,10 @@ fn temperature(light: Illuminant) -> f32 {
 
 /// Cameras see colours differently in the light of lamps and of the sun. `known` has matrices
 /// from XYZ to the sensor for some temperatures, the lowest first. The white balance tells
-/// which light there was, as described in the DNG specification.
-fn for_light(known: &[(f32, Matrix)], gains: [f32; 3]) -> Option<Matrix> {
+/// which light there was, as described in the DNG specification. Also returns its temperature,
+/// unless it cannot be a light.
+fn for_light(known: &[(f32, Matrix)], gains: [f32; 3]) -> Option<(Matrix, Option<f32>)> {
+    let mut found = None;
     let mut matrix = known.last()?.1;
     let neutral = gains.map(|gain| 1.0 / gain);
     let white_for = |matrix: Matrix| {
@@ -86,12 +100,14 @@ fn for_light(known: &[(f32, Matrix)], gains: [f32; 3]) -> Option<Matrix> {
     // Which light it was depends on the matrix, and the other way round.
     for _ in 0..10 {
         let Some(([x, y, z], _)) = white_for(matrix) else {
+            found = None;
             break;
         };
         // McCamy's formula.
         let n = (x / (x + y + z) - 0.3320) / (0.1858 - y / (x + y + z));
         let kelvin = ((449.0 * n + 3525.0) * n + 6823.3) * n + 5520.33;
         matrix = between(known, kelvin);
+        found = Some(kelvin);
     }
     let daylight = multiply_row1(&BRADFORD_ADAPTION, &CIE_1931_TRISTIMULUS_D65);
     let cones = white_for(matrix).map_or(daylight, |(_, cones)| cones);
@@ -101,7 +117,7 @@ fn for_light(known: &[(f32, Matrix)], gains: [f32; 3]) -> Option<Matrix> {
     }
     let to_light = multiply(&BRADFORD_ADAPTION_INVERSE, &adapted);
     let to_camera = multiply(&multiply(&matrix, &to_light), &SRGB_TO_XYZ_D65);
-    Some(normalize(to_camera))
+    Some((normalize(to_camera), found))
 }
 
 /// In between, matrices change evenly with one divided by the temperature.
@@ -294,7 +310,7 @@ fn on_screen(value: f32) -> f32 {
 /// other colours.
 const VALUES: usize = 8;
 const START: [f64; VALUES] = [
-    0.438_254_93, // ln(1.55)
+    0.438_254_93,             // ln(1.55)
     -std::f64::consts::LN_10, // ln(0.1)
     0.0,
     0.0,
@@ -573,8 +589,9 @@ mod tests {
         let lamp = gains(&LAMP, rawler::imgop::xyz::CIE_1931_TRISTIMULUS_A);
         let day = gains(&DAYLIGHT, CIE_1931_TRISTIMULUS_D65);
         for (gains, known) in [(lamp, KNOWN[0]), (day, KNOWN[1])] {
-            let found = for_light(&KNOWN, gains).unwrap();
-            let expected = for_light(&[known], gains).unwrap();
+            let (found, kelvin) = for_light(&KNOWN, gains).unwrap();
+            assert!((kelvin.unwrap() / known.0 - 1.0).abs() < 0.02, "{kelvin:?}");
+            let expected = for_light(&[known], gains).unwrap().0;
             assert!(close(found, expected, 0.01), "{found:?} {expected:?}");
             for row in found {
                 assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);
@@ -582,9 +599,9 @@ mod tests {
         }
         // In daylight, nothing has to be adapted.
         let simple = normalize(multiply(&DAYLIGHT, &SRGB_TO_XYZ_D65));
-        assert!(close(for_light(&KNOWN, day).unwrap(), simple, 0.01));
+        assert!(close(for_light(&KNOWN, day).unwrap().0, simple, 0.01));
         // Nonsense, which some files contain.
-        assert!(for_light(&KNOWN, [0.01, 1.0, 50.0]).is_some());
+        assert!(for_light(&KNOWN, [0.01, 1.0, 50.0]).unwrap().1.is_none());
         assert!(for_light(&[], [1.0; 3]).is_none());
     }
 

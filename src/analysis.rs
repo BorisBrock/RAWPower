@@ -324,6 +324,7 @@ mod tests {
             orientation: Orientation::Normal,
             curve: DEFAULT_CURVE,
             has_curve: false,
+            kelvin: None,
             lens: Err(""),
             can_denoise: Ok(()),
         }

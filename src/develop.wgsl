@@ -74,6 +74,8 @@ const MAX_LAYERS = 15u;
 
 // Whether there are layers above the background. Without them, the shader is faster.
 override LAYERED: bool = false;
+// Whether the result gets 8 bits per colour, and needs fine noise against bands in the sky.
+override DITHER: bool = false;
 
 // What to draw instead of the photo: only the colours of one color edit, with the
 // others in grey, the colours that the color edits get, or the photo with the mask
@@ -122,6 +124,9 @@ const BRIGHTNESSES = 45u;
 const GRADING = 53u;
 const GRADING_BLENDING = 65u;
 const GRADING_BALANCE = 66u;
+// 1 for edits from before white balance, highlights, shadows and vibrance were improved,
+// which keep their look.
+const OLD_TOOLS = 67u;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
@@ -165,8 +170,13 @@ struct Sums {
     clarity: f32,
     dehaze: f32,
     exposure: f32,
+    // Whether highlights or shadows are used.
+    ranges: f32,
 }
 var<private> sums: Sums;
+// How many stops brighter this pixel is than its surroundings. Highlights and shadows depend
+// on those, which keeps the details in clouds and dark areas.
+var<private> detail: f32 = 0.0;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -227,6 +237,7 @@ fn add_to_sums() {
     sums.clarity += value(CLARITY);
     sums.dehaze += value(DEHAZE);
     sums.exposure += value(EXPOSURE);
+    sums.ranges += abs(value(HIGHLIGHTS)) + abs(value(SHADOWS));
 }
 
 fn whole_lens(distance: f32) -> vec4f {
@@ -698,6 +709,14 @@ fn change_haze(original: vec3f, guide: vec2f) -> vec3f {
     return from_rec2020(mixed * mixed);
 }
 
+// How many stops a colour is brighter than its surroundings. `guide` turns its brightness
+// into theirs. Strong edges count less and less, or they would get a bright seam.
+fn local_detail(color: vec3f, guide: vec2f) -> f32 {
+    let own = log2(luminance(color) / 0.18);
+    let above = own - (guide.x * own + guide.y);
+    return above / (1.0 + above * above / 2.25);
+}
+
 // How many stops clarity makes a colour brighter. `guide` turns its brightness into
 // that of its surroundings.
 fn clarity(color: vec3f, guide: vec2f) -> f32 {
@@ -718,20 +737,49 @@ fn enter(layer: u32, mask: f32) {
     }
 }
 
+// Changes the colour of the light. Works on the three kinds of cones in the eye (Bradford),
+// scaled so that white is 1 for each of them. In log2, the temperature changes them evenly.
+// Also in tools.rs.
+fn balance_light(color: vec3f) -> vec3f {
+    let temperature = value(TEMPERATURE);
+    let tint = value(TINT);
+    if temperature == 0.0 && tint == 0.0 {
+        return color;
+    }
+    if full_value(OLD_TOOLS) > 0.5 {
+        let warmth = 0.4 * temperature;
+        let gains = exp2(vec3f(warmth, -0.4 * tint, -warmth));
+        return color * gains / luminance(gains);
+    }
+    let gains = exp2(temperature * vec3f(0.347009, -0.208994, -1.708345) - vec3f(0.0, 0.5 * tint, 0.0));
+    let cones = vec3f(
+        dot(color, vec3f(0.4490254, 0.5219146, 0.0290600)),
+        dot(color, vec3f(0.0535360, 0.9241808, 0.0222832)),
+        dot(color, vec3f(0.0196255, 0.0804399, 0.8999346)),
+    );
+    // Dividing by the luminance keeps grey equally bright.
+    return without_negatives(from_cones(cones * gains) / luminance(from_cones(gains)));
+}
+
+fn from_cones(cones: vec3f) -> vec3f {
+    return vec3f(
+        dot(cones, vec3f(2.3893876, -1.3455482, -0.0438394)),
+        dot(cones, vec3f(-0.1374524, 1.1617806, -0.0243282)),
+        dot(cones, vec3f(-0.0398210, -0.0745014, 1.1143224)),
+    );
+}
+
 // The light tools and the white balance of the current layer.
 fn change_light(original: vec3f, clearer: f32) -> vec3f {
-    var color = original;
-    // White balance; dividing by the luminance keeps grey equally bright.
-    let warmth = 0.4 * value(TEMPERATURE);
-    let gains = exp2(vec3f(warmth, -0.4 * value(TINT), -warmth));
-    color *= gains / luminance(gains);
+    var color = balance_light(original);
 
     // The light tools scale the whole colour, which keeps its hue.
     color *= exp2(value(EXPOSURE) + clearer);
 
     // Highlights and shadows: up to 1.5 stops, on their part of the tones only,
-    // as they appear on the screen.
-    let before = tone(color);
+    // as they appear on the screen. The surroundings tell which part that is.
+    let around = select(exp2(-detail), 1.0, full_value(OLD_TOOLS) > 0.5);
+    let before = tone(color * around);
     let highlight_mask = smoothstep(0.4, 1.0, before);
     let shadow_mask = 1.0 - smoothstep(0.0, 0.6, before);
     color *= exp2(1.5 * (value(HIGHLIGHTS) * highlight_mask + value(SHADOWS) * shadow_mask));
@@ -749,6 +797,13 @@ fn change_light(original: vec3f, clearer: f32) -> vec3f {
     // Contrast: a power curve that leaves middle grey (18 %) unchanged.
     color *= pow(luminance(color) / 0.18, exp2(0.6 * value(CONTRAST)) - 1.0);
     return color;
+}
+
+// How much the hue is one that skin has, from 0 to 1.
+fn skin(color: vec3f) -> f32 {
+    let lab = to_oklab(color);
+    let hue = degrees(atan2(lab.z, lab.y + 1e-9));
+    return 1.0 - smoothstep(15.0, 40.0, abs(hue - 52.0));
 }
 
 // Its color tools. Also returns how much the colour belongs to the edit that is shown.
@@ -773,7 +828,11 @@ fn change_colors(original: vec3f) -> vec4f {
         // Vibrance mostly affects colours that are not saturated yet.
         let high = highest(color);
         let saturation = clamp((high - lowest(color)) / max(high, 1e-5), 0.0, 1.0);
-        let amount = (1.0 + value(SATURATION)) * (1.0 + value(VIBRANCE) * (1.0 - saturation));
+        var vibrance = value(VIBRANCE);
+        if vibrance > 0.0 && full_value(OLD_TOOLS) < 0.5 {
+            vibrance *= 1.0 - 0.5 * skin(color);
+        }
+        let amount = (1.0 + value(SATURATION)) * (1.0 + vibrance * (1.0 - saturation));
         color = max(mix(vec3f(luminance(color)), color, amount), vec3f(0.0));
     }
     // After the colours are removed, so that it can tint black and white photos.
@@ -802,6 +861,14 @@ fn spots(uv: vec2f, scale: f32) -> f32 {
     let difference = log2(luminance(own) + 1.0 / 4096.0)
         - log2(luminance(around / count) + 1.0 / 4096.0);
     return clamp(0.5 + 3.5 * difference, 0.0, 1.0);
+}
+
+// From 0 to 1, different for each pixel. Also in encode.rs.
+fn noise(place: vec2u) -> f32 {
+    var n = place.x * 1597334677u + place.y * 3812015801u;
+    n = (n ^ (n >> 15u)) * 2246822519u;
+    n = (n ^ (n >> 13u)) * 3266489917u;
+    return f32((n ^ (n >> 16u)) >> 8u) / 16777216.0;
 }
 
 @fragment
@@ -844,10 +911,11 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     // Before everything else, as the haze was measured without any edits. The
     // corners were as bright as they should be, even if that is turned off.
     var clearer = 0.0;
-    if sums.clarity != 0.0 || sums.dehaze != 0.0 {
+    if sums.clarity != 0.0 || sums.dehaze != 0.0 || sums.ranges != 0.0 {
         let guide = textureSampleLevel(guides, photo_sampler, 0.5 + place, 0.0);
         let corners = whole_lens(distance * distortion).w / correction.w;
         clearer = clarity(color * corners, guide.xy);
+        detail = local_detail(color * corners, guide.xy) + clearer;
         if sums.dehaze != 0.0 {
             color = change_haze(color * corners, guide.zw) / corners;
         }
@@ -903,6 +971,11 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         } else if params.extras.z != LOST_HIGHLIGHTS && highest(shown) < 0.5 / 255.0 {
             shown = vec3f(0.15, 0.35, 1.0);
         }
+    }
+    if DITHER {
+        // Less than half a step, so that exact values stay as they are. The same for all
+        // colours, which keeps grey.
+        shown += 0.998 / 255.0 * (noise(vec2u(in.position.xy)) - 0.5);
     }
     return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
 }

@@ -2149,6 +2149,7 @@ fn test_photo(orientation: Orientation) -> Photo {
         orientation,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
     }
@@ -2340,6 +2341,12 @@ fn portrait_photos_are_rotated() {
 
 /// Grey ramp from black to white; returns the shown brightness along it.
 fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
+    let exact = exact_ramp(edit).into_iter();
+    exact.map(|value| value.round() as u8).collect()
+}
+
+/// The average of many rows, as there is fine noise.
+fn exact_ramp(edit: impl Fn(&mut App)) -> Vec<f32> {
     let photo = Photo {
         width: 1024,
         height: 64,
@@ -2349,6 +2356,7 @@ fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
     };
@@ -2359,7 +2367,10 @@ fn ramp(edit: impl Fn(&mut App)) -> Vec<u8> {
     let canvas = canvas(&h).shrink(20.0);
     let y = canvas.center().y as u32;
     (canvas.left() as u32..canvas.right() as u32)
-        .map(|x| image.get_pixel(x, y).0[0])
+        .map(|x| {
+            let rows = (y - 15..y + 15).map(|y| f32::from(image.get_pixel(x, y).0[0]));
+            rows.sum::<f32>() / 30.0
+        })
         .collect()
 }
 
@@ -2407,7 +2418,7 @@ fn extreme_settings_never_invert_tones() {
         (-100.0, -100.0, 100.0),
         (100.0, 100.0, -100.0),
     ] {
-        let tones = ramp(|a| {
+        let tones = exact_ramp(|a| {
             // The opposite directions, where they squeeze the tones most.
             a.values[9] = highlights;
             a.values[10] = shadows;
@@ -2416,7 +2427,7 @@ fn extreme_settings_never_invert_tones() {
             a.values[4] = shadows;
         });
         assert!(
-            tones.is_sorted(),
+            tones.is_sorted_by(|a, b| b - a > -0.4),
             "{contrast} {highlights} {shadows}: {tones:?}"
         );
     }
@@ -3398,6 +3409,7 @@ fn clarity_and_haze_look_the_same_at_all_sizes_and_for_jpegs() {
             .map(|pixel| pixel.map(|v| DEFAULT_CURVE.apply(v)))
             .collect(),
         has_curve: true,
+        kelvin: None,
         ..hazy_photo()
     };
     let raw = developed(&renderer, &photo, FULL, &edits);
@@ -4645,6 +4657,7 @@ fn screenshot() {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        kelvin: None,
         can_denoise: Ok(()),
         lens: Ok(Lens {
             distortion: Some([1.0; KNOTS]),
@@ -6099,6 +6112,220 @@ fn the_mask_and_the_colors_of_a_layer_can_be_shown() {
     assert_eq!(pixel(&mut h, 0.4, 0.4), before);
 }
 
+/// Writes the photo to `target/improved-*.png`: without edits, with the old tools, and the new ones.
+/// `RAW_FILE=photo.arw cargo test --release improved_tools_on -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn improved_tools_on_a_real_photo() {
+    let Some(path) = std::env::var_os("RAW_FILE").map(PathBuf::from) else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let photo = raw::load(&path).unwrap();
+    println!("{:?} K", photo.kelvin);
+    let renderer = renderer();
+    let loaded = renderer.upload(&photo).unwrap();
+    let size = loaded.size();
+    let height = (800.0 * size.y / size.x) as u32;
+    let name = path.file_stem().unwrap().to_string_lossy();
+    for (tool, settings) in [
+        ("tone", &[(3, -100.0), (4, 100.0)][..]),
+        ("warm", &[(5, 40.0)]),
+        ("cold", &[(5, -40.0)]),
+        ("vibrance", &[(7, 80.0)]),
+    ] {
+        let mut result = image::RgbImage::new(2400, height);
+        for i in 0..3 {
+            let mut values = UNEDITED;
+            for (setting, value) in settings.iter().filter(|_| i > 0) {
+                values[*setting] = *value;
+            }
+            values.old_tools = i == 1;
+            let picture = renderer.export(&loaded, [800, height], uncropped, &values.into());
+            for (at, pixel) in picture.unwrap().pixels.iter().enumerate() {
+                let (x, y) = (at as u32 % 800 + 800 * i, at as u32 / 800);
+                result.put_pixel(x, y, image::Rgb(pixel.map(|v| (v * 255.0).round() as u8)));
+            }
+        }
+        result
+            .save(format!("target/improved-{name}-{tool}.png"))
+            .unwrap();
+    }
+}
+
+/// The colors that the photo gets with these settings.
+fn with_settings(
+    renderer: &Renderer,
+    photo: &GpuPhoto,
+    edit: impl Fn(&mut Values),
+) -> Vec<[f32; 3]> {
+    let mut values = UNEDITED;
+    edit(&mut values);
+    develop(renderer, photo, &values.into())
+}
+
+#[test]
+#[ignore]
+fn highlights_and_shadows_keep_details() {
+    let renderer = renderer();
+    // Dark and bright halves with a fine pattern.
+    let light = |x: usize| if x < 300 { 0.05 } else { 0.18 };
+    let photo = grey_photo(|x, y| light(x) * if (x / 3 + y / 3) % 2 == 0 { 1.15 } else { 0.87 });
+    let photo = renderer.upload(&photo).unwrap();
+    // Contrast of the pattern in stops, far from the edge, and the average.
+    let measure = |pixels: &[[f32; 3]], first: usize| {
+        let row = &pixels[200 * 600 + first..][..100];
+        let light: Vec<f32> = (row.iter())
+            .map(|p| DEFAULT_CURVE.invert(crate::resize::to_linear(p[0])).log2())
+            .collect();
+        let average = light.iter().sum::<f32>() / 100.0;
+        (
+            light.iter().map(|v| (v - average).abs()).sum::<f32>() / 50.0,
+            average,
+        )
+    };
+    let before = with_settings(&renderer, &photo, |_| {});
+    for (setting, value, first) in [(3, -100.0, 420), (4, 100.0, 80)] {
+        let new = with_settings(&renderer, &photo, |values| values[setting] = value);
+        let old = with_settings(&renderer, &photo, |values| {
+            values[setting] = value;
+            values.old_tools = true;
+        });
+        let [before, new, old] = [&before, &new, &old].map(|pixels| measure(pixels, first));
+        assert!(
+            new.0 > 0.9 * before.0 && old.0 < 0.75 * before.0,
+            "{before:?} {new:?} {old:?}"
+        );
+        // As strong as before for the whole area.
+        assert!(
+            (new.1 - before.1).abs() > 0.5 && (new.1 - old.1).abs() < 0.1,
+            "{new:?} {old:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn white_balance_reaches_from_lamps_to_daylight() {
+    let renderer = renderer();
+    let plain = |color: [f32; 3]| {
+        let photo = Photo {
+            pixels: vec![color; 600 * 400],
+            ..test_photo(Orientation::Normal)
+        };
+        renderer.upload(&photo).unwrap()
+    };
+    // White paper below a light bulb, in linear sRGB for daylight.
+    let lamp = [0.3691, 0.1653, 0.0466];
+    for (color, sign) in [
+        (lamp, -1.0),
+        ([0.17, 0.18, 0.24], 1.0),
+        ([0.2, 0.25, 0.2], 0.0),
+    ] {
+        for old_tools in [false, true] {
+            let mut values = UNEDITED;
+            values.old_tools = old_tools;
+            crate::tools::balance(color, old_tools)
+                .unwrap()
+                .apply(&mut values);
+            assert!(values[5] * sign >= 0.0, "{color:?}");
+            let [r, g, b] = develop(&renderer, &plain(color), &values.into())[0];
+            let is_gray = (r - g).abs().max((b - g).abs()) < 0.012;
+            // The old one could not do that much.
+            assert_eq!(
+                is_gray,
+                !(old_tools && color == lamp),
+                "{color:?} {r} {g} {b}"
+            );
+        }
+    }
+    // Gray stays as bright.
+    let gray = plain([0.18; 3]);
+    let light = |pixel: [f32; 3]| {
+        let [r, g, b] = pixel.map(|v| DEFAULT_CURVE.invert(crate::resize::to_linear(v)));
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    for (setting, value) in [(5, 60.0), (5, -60.0), (6, 100.0), (6, -100.0)] {
+        let pixel = with_settings(&renderer, &gray, |values| values[setting] = value)[0];
+        assert!(
+            (light(pixel) - 0.18).abs() < 0.004,
+            "{setting} {value}: {pixel:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn vibrance_is_gentle_with_skin() {
+    let renderer = renderer();
+    let spread = |color: [f32; 3], vibrance: f64, old_tools: bool| {
+        let photo = Photo {
+            pixels: vec![color; 600 * 400],
+            ..test_photo(Orientation::Normal)
+        };
+        let photo = renderer.upload(&photo).unwrap();
+        let [r, g, b] = with_settings(&renderer, &photo, |values| {
+            values[7] = vibrance;
+            values.old_tools = old_tools;
+        })[0];
+        r.max(g).max(b) - r.min(g).min(b)
+    };
+    let change = |color, vibrance, old| spread(color, vibrance, old) - spread(color, 0.0, old);
+    let (skin, sky) = ([0.45, 0.27, 0.19], [0.19, 0.27, 0.45]);
+    let part = change(skin, 80.0, false) / change(skin, 80.0, true);
+    assert!((0.4..0.65).contains(&part), "{part}");
+    // All others, and less vibrance, are as before.
+    assert_eq!(change(sky, 80.0, false), change(sky, 80.0, true));
+    assert_eq!(change(skin, -80.0, false), change(skin, -80.0, true));
+}
+
+#[test]
+#[ignore]
+fn smooth_areas_have_no_steps_on_the_screen() {
+    // From one value to the next but one, over the whole width.
+    let mut h = gpu_app(&grey_photo(|x, _| 0.1 + 0.0008 * x as f32 / 600.0));
+    let image = h.render().unwrap();
+    let area = canvas(&h).shrink(30.0);
+    let columns = |x: f32| {
+        let x = (area.left() + x * area.width()) as u32;
+        let pixels = (x..x + 12).flat_map(|x| {
+            let rows = area.center().y as u32 - 40..area.center().y as u32 + 40;
+            rows.map(move |y| (x, y))
+        });
+        let values: Vec<f32> = pixels
+            .map(|(x, y)| f32::from(image.get_pixel(x, y).0[0]))
+            .collect();
+        values.iter().sum::<f32>() / values.len() as f32
+    };
+    let averages: Vec<f32> = (2..8).map(|i| columns(i as f32 / 10.0)).collect();
+    assert!(
+        averages
+            .windows(2)
+            .all(|pair| pair[1] > pair[0] && pair[1] < pair[0] + 0.5),
+        "{averages:?}"
+    );
+}
+
+#[test]
+#[ignore]
+fn tools_of_earlier_versions_can_be_updated() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    h.state_mut().tools.tab = Tab::Light;
+    h.state_mut().values[3] = -50.0;
+    h.state_mut().values.old_tools = true;
+    h.run();
+    h.get_by_label("Update").click();
+    h.run();
+    assert!(!h.state().values.old_tools);
+    assert_eq!(h.state().values[3], -50.0);
+    assert!(h.query_by_label("Update").is_none());
+    // Without anything to keep, they are updated anyway.
+    h.state_mut().values.old_tools = true;
+    h.state_mut().values[3] = 0.0;
+    h.run();
+    assert_eq!(h.state().values, UNEDITED);
+}
+
 #[test]
 #[ignore]
 fn gray_areas_are_picked_for_the_white_balance() {
@@ -6292,7 +6519,7 @@ fn masks_are_painted_erased_and_undone() {
     h.run();
     let bright = pixel(&mut h, 0.5, 0.5)[0];
     assert!(bright > dark + 60, "{bright} {dark}");
-    assert_eq!(pixel(&mut h, 0.5, 0.68)[0], dark);
+    assert!(pixel(&mut h, 0.5, 0.68)[0].abs_diff(dark) <= 1);
 
     // Erasing with the key, or for as long as Ctrl is held.
     press(&mut h, Key::E);
@@ -6326,7 +6553,7 @@ fn masks_are_painted_erased_and_undone() {
         h.hover_at(pos2(5.0, 5.0));
         h.run();
         assert_eq!(strokes(&h, id).iter().count(), count);
-        assert_eq!(pixel(&mut h, x, 0.5)[0], expected, "{count}");
+        assert!(pixel(&mut h, x, 0.5)[0].abs_diff(expected) <= 1, "{count}");
     }
 }
 

@@ -64,13 +64,22 @@ Contrast
 :   Makes bright areas brighter and dark ones darker, or the opposite.
 
 Highlights
-:   Changes the bright areas only, such as the sky.
+:   Changes the bright areas only, such as the sky. Details stay clear, for example in clouds.
 
 Shadows
-:   Changes the dark areas only.
+:   Changes the dark areas only. Their details stay clear, too.
 
 Whites and Blacks
 :   Change the very ends: the brightest and the darkest areas.
+
+### Photos from earlier versions { #earlier-versions }
+
+Some tools have been improved: white balance, highlights, shadows and vibrance. Photos that you
+have edited with them before keep their look. For these photos, the tools say "Works as in
+earlier versions".
+
+Click "Update" next to it to use the improved tools for the photo and all of its layers. The
+photo will look different, so you may have to adjust the sliders again. ++ctrl+z++ takes it back.
 
 ## Tone curve
 

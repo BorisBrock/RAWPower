@@ -297,6 +297,11 @@ impl Setting {
     }
 
     fn show(&self, ui: &mut Ui, value: &mut f64) {
+        self.show_with(ui, value, self.unit);
+    }
+
+    /// `unit` is what to show next to the name.
+    fn show_with(&self, ui: &mut Ui, value: &mut f64, unit: &str) {
         if matches!(self.kind, Kind::Correction | Kind::Effect) {
             let on_at_zero = self.kind == Kind::Correction;
             let mut on = (*value == 0.0) == on_at_zero;
@@ -308,7 +313,7 @@ impl Setting {
         // Keeps the slider's state when others are filtered out.
         ui.push_id(self.key, |ui| {
             let mut slider = SettingSlider::new(value, self.lowest..=self.limit, self.name)
-                .unit(self.unit)
+                .unit(unit)
                 .step(self.step)
                 .decimals(self.decimals);
             if let Some(colors) = self.track {
@@ -552,12 +557,30 @@ pub struct Values {
     pub settings: [f64; SETTINGS.len()],
     pub curves: Curves,
     pub color_edits: ColorEdits,
+    /// Whether the tools in `IMPROVED` work as in earlier versions, which keeps the look of
+    /// photos that were edited with those.
+    pub old_tools: bool,
+}
+
+/// They have another effect than in earlier versions.
+const IMPROVED: [usize; 5] = [HIGHLIGHTS, SHADOWS, TEMPERATURE, TINT, VIBRANCE];
+
+impl Values {
+    pub fn uses_improved_tools(&self) -> bool {
+        IMPROVED.iter().any(|setting| self[*setting] != 0.0)
+    }
+
+    /// Uses the new tools once there is no look to keep any more.
+    pub fn forget_old_tools(&mut self) {
+        self.old_tools &= self.uses_improved_tools();
+    }
 }
 
 pub const UNEDITED: Values = Values {
     settings: [0.0; SETTINGS.len()],
     curves: curve::UNEDITED,
     color_edits: ColorEdits::NONE,
+    old_tools: false,
 };
 
 impl<I: SliceIndex<[f64]>> Index<I> for Values {
@@ -979,7 +1002,11 @@ const AGENT_NOTES: [(&str, &str); 15] = [
     ("shadows", "Dark areas only; positive brightens them"),
     ("whites", "The brightest areas"),
     ("blacks", "The darkest areas; negative makes them deeper"),
-    ("temperature", "Positive is warmer, negative is colder"),
+    (
+        "temperature",
+        "Positive is warmer, negative is colder. Small steps are enough: 100 turns daylight into \
+         the light of a bulb",
+    ),
     ("tint", "Positive is more magenta, negative is greener"),
     ("vibrance", "Mostly pale colors, so safer for people"),
     ("vignette", "Negative makes the corners darker"),
@@ -1076,6 +1103,18 @@ impl PanelPhoto<'_> {
         result
     }
 
+    /// For the whole photo, as layers build on the background.
+    fn update_tools(&mut self) {
+        self.values.old_tools = false;
+        if let Some(background) = self.background.as_deref_mut() {
+            background.old_tools = false;
+        }
+        let ids: Vec<LayerId> = self.layers.get().iter().map(|layer| layer.id).collect();
+        for id in ids {
+            (self.layers).change(id, |layer| layer.values.old_tools = false);
+        }
+    }
+
     fn swap_background(&mut self) {
         if let Some(background) = self.background.as_deref_mut() {
             std::mem::swap(self.values, background);
@@ -1097,23 +1136,59 @@ impl Balance {
     }
 }
 
+/// From linear sRGB to the cones of the eye, and what the sliders do to them at 100, in stops.
+/// The same as in `develop.wgsl`, which tells more.
+const TO_CONES: [[f64; 3]; 3] = [
+    [0.4490254, 0.5219146, 0.0290600],
+    [0.0535360, 0.9241808, 0.0222832],
+    [0.0196255, 0.0804399, 0.8999346],
+];
+const WARMER: [f64; 3] = [0.347009, -0.208994, -1.708345];
+const MORE_MAGENTA: f64 = -0.5;
+/// How much the temperature slider changes one million divided by the Kelvin, at 100. That is
+/// the distance between a light bulb and daylight.
+const MAX_MIRED: f64 = 200.0;
+
 /// For a color in linear light, before the white balance. `None` if it is too dark to tell.
-pub fn balance(color: [f32; 3]) -> Option<Balance> {
+/// `old_tools` is that of `Values`.
+pub fn balance(color: [f32; 3], old_tools: bool) -> Option<Balance> {
     let highest = color.into_iter().fold(0.0, f32::max);
     if highest < 1e-4 {
         return None;
     }
-    let [r, g, b] = color.map(|value| f64::from(value.max(1e-3 * highest)).log2());
-    // The inverse of `change_light` in `develop.wgsl`, where both move a color by up to 0.4
-    // stops: the temperature red and blue in opposite directions, and the tint green.
-    let value = |stops: f64| {
+    let color = color.map(|value| f64::from(value.max(1e-3 * highest)));
+    let slider = |value: f64| {
         // Round numbers are easier to read. Not -0, which would be shown as such.
-        (stops / 0.4 * 100.0).round().clamp(-100.0, 100.0) + 0.0
+        (value * 100.0).round().clamp(-100.0, 100.0) + 0.0
     };
+    // The inverse of `balance_light` in `develop.wgsl`.
+    if old_tools {
+        let [r, g, b] = color.map(f64::log2);
+        return Some(Balance {
+            temperature: slider((b - r) / 2.0 / 0.4),
+            tint: slider((g - (r + b) / 2.0) / 0.4),
+        });
+    }
+    let [l, m, s] = TO_CONES.map(|row| {
+        let cone: f64 = row.iter().zip(color).map(|(a, b)| a * b).sum();
+        cone.log2()
+    });
+    let temperature = (s - l) / (WARMER[0] - WARMER[2]);
+    // What the first and the second kind have to change by, apart from the brightness.
+    let tint = (l - m + temperature * (WARMER[0] - WARMER[1])) / MORE_MAGENTA;
     Some(Balance {
-        temperature: value((b - r) / 2.0),
-        tint: value(g - (r + b) / 2.0),
+        temperature: slider(temperature),
+        tint: slider(tint),
     })
+}
+
+/// The temperature of the light that the slider stands for, if the camera has assumed this one.
+fn kelvin(camera: f32, slider: f64) -> String {
+    let mired = 1e6 / f64::from(camera) - slider / 100.0 * MAX_MIRED;
+    if mired < 20.0 {
+        return "> 50000 K".to_owned();
+    }
+    format!("{} K", (1e6 / mired / 50.0).round() * 50.0)
 }
 
 /// Something the user wants, which the panel cannot do itself.
@@ -1547,9 +1622,7 @@ impl ToolsPanel {
                 }
             }
             (Content::WhiteBalance(settings), Shown::All) => {
-                for i in *settings {
-                    SETTINGS[*i].show(ui, &mut photo.values[*i]);
-                }
+                show_settings(ui, settings, photo);
                 let picking = photo.picking == Some(Picking::Gray);
                 let button = Button::new("Pick a gray area").selected(picking);
                 let clicked = ui
@@ -2053,6 +2126,25 @@ fn rows(ui: &mut Ui, photo: &PanelPhoto, choose: fn(&Info) -> &Vec<Row>, missing
 }
 
 fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
+    let is_old = |i: &usize| IMPROVED.contains(i) && photo.values[*i] != 0.0;
+    if photo.values.old_tools && settings.iter().any(is_old) {
+        ui.horizontal(|ui| {
+            let text = RichText::new("Works as in earlier versions").size(11.0);
+            ui.label(text.color(theme::text_dim()));
+            let hint = "Use the improved white balance, highlights, shadows and vibrance. This \
+                        changes the look of the photo";
+            if ui.small_button("Update").on_hover_text(hint).clicked() {
+                photo.update_tools();
+            }
+        });
+    }
+    // Layers only change what the background has left over.
+    let light = match photo.picture {
+        Picture::Photo(loaded) if photo.layer == BACKGROUND && !photo.values.old_tools => {
+            loaded.kelvin()
+        }
+        _ => None,
+    };
     // Nothing brings the colors back above a background without any.
     let shown = [
         Some(&photo.shown.background),
@@ -2065,7 +2157,14 @@ fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
     let unused = |i: usize| gray && matches!(i, VIBRANCE | SATURATION);
     for &i in settings {
         ui.add_enabled_ui(!unused(i), |ui| {
-            SETTINGS[i].show(ui, &mut photo.values[i]);
+            let value = &mut photo.values[i];
+            match light {
+                Some(light) if i == TEMPERATURE => {
+                    let unit = kelvin(light, *value);
+                    SETTINGS[i].show_with(ui, value, &unit);
+                }
+                _ => SETTINGS[i].show(ui, value),
+            }
         });
     }
     if settings.iter().any(|i| unused(*i)) {

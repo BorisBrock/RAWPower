@@ -18,7 +18,7 @@ use rawler::{
     pixarray::{Color2D, PixF32},
     rawimage::{RawImage, RawImageData, RawPhotometricInterpretation},
     rawsource::RawSource,
-    tags::TiffCommonTag,
+    tags::{DngTag, TiffCommonTag},
 };
 use rayon::prelude::*;
 
@@ -40,6 +40,8 @@ pub struct Photo {
     pub curve: ToneCurve,
     /// The camera has already applied the curve.
     pub has_curve: bool,
+    /// The temperature of the light that the camera has assumed, if it is known.
+    pub kelvin: Option<f32>,
     /// How to correct the lens, or why that is not possible.
     pub lens: Result<Lens, &'static str>,
     /// Or why `denoised` cannot work.
@@ -129,7 +131,8 @@ pub fn denoised(
         .crop_area
         .or(raw.active_area)
         .map_or(whole, |crop| crop.adapt(&raw.active_area.unwrap_or(crop)));
-    let look = find_look(&raw, (&image, area), reference(path, &source).as_ref());
+    let reference = reference(path, &source);
+    let look = find_look(&raw, (&image, area), reference.as_ref(), brighter(&source));
 
     let clean = denoise(&mosaic)?;
     let overexposed = overexposed(&mosaic);
@@ -352,11 +355,28 @@ fn reference(path: &Path, source: &RawSource) -> Option<Reference> {
     catch_unwind(|| preview::reference(path)).ok().flatten()
 }
 
-/// `area` is the part of the image that belongs to the photo.
+/// How many stops brighter a DNG file wants to be shown.
+fn brighter(source: &RawSource) -> f32 {
+    let stops = |root: &IFD| {
+        let tags = [DngTag::BaselineExposure, DngTag::BaselineExposureOffset];
+        let values = tags.map(|tag| root.get_entry(tag)?.value.get_f32(0).ok().flatten());
+        values.into_iter().flatten().sum::<f32>()
+    };
+    let stops = IFD::new_root(&mut source.reader(), 0).map_or(0.0, |root| stops(&root));
+    if stops.is_finite() {
+        stops.clamp(-4.0, 4.0)
+    } else {
+        0.0
+    }
+}
+
+/// `area` is the part of the image that belongs to the photo, and `brighter` how many stops
+/// it has to change by if there is nothing to compare it with.
 fn find_look(
     raw: &RawImage,
     (image, area): (&Color2D<f32, 3>, Rect),
     reference: Option<&Reference>,
+    brighter: f32,
 ) -> Look {
     let find = || {
         let sensor = Sensor {
@@ -369,7 +389,9 @@ fn find_look(
     };
     find().unwrap_or(Look {
         curve: tone_curve(&raw.make, &raw.model),
-        ..NO_LOOK
+        matrix: NO_LOOK
+            .matrix
+            .map(|row| row.map(|value| value * brighter.exp2())),
     })
 }
 
@@ -412,7 +434,12 @@ fn decode(path: &Path) -> Result<Photo, String> {
 
     let (image, look) = develop(&raw, |image| {
         let reference = reference(path, &source);
-        find_look(&raw, (image, image.rect()), reference.as_ref())
+        find_look(
+            &raw,
+            (image, image.rect()),
+            reference.as_ref(),
+            brighter(&source),
+        )
     })?;
 
     let (width, height) = (image.dim().w, image.dim().h);
@@ -440,6 +467,7 @@ fn decode(path: &Path) -> Result<Photo, String> {
         orientation,
         curve: look.curve,
         has_curve: false,
+        kelvin: colors::kelvin(&raw),
         lens,
         can_denoise,
     })
@@ -450,6 +478,23 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn dng_files_tell_how_bright_they_should_be() {
+        // A little-endian TIFF file with one tag: a signed fraction, which is behind it.
+        let file = |tag: u16, [top, bottom]: [i32; 2]| {
+            let mut bytes = b"II\x2a\0\x08\0\0\0\x01\0".to_vec();
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend([10, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+            bytes.extend([top, bottom].map(i32::to_le_bytes).as_flattened());
+            RawSource::new_from_slice(&bytes)
+        };
+        assert_eq!(brighter(&file(50730, [3, 4])), 0.75);
+        assert_eq!(brighter(&file(51109, [-1, 2])), -0.5);
+        assert_eq!(brighter(&file(50730, [100, 1])), 4.0);
+        assert_eq!(brighter(&file(50730, [1, 0])), 0.0);
+        assert_eq!(brighter(&file(271, [3, 4])), 0.0);
+    }
 
     /// Tells how far the colours are from those of the camera, without and with its look, and
     /// writes both next to the JPEG to target/looks if `PICTURES` is set.

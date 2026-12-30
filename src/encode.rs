@@ -153,11 +153,25 @@ pub fn encode(
     Ok(file)
 }
 
+/// Fine noise hides the steps between the values, which would be bands in a clear sky. It is
+/// less than half a step, so that exact values stay as they are.
 fn to_bytes(picture: &Picture) -> Vec<[u8; 3]> {
-    let pixels = picture.pixels.par_iter();
+    let pixels = picture.pixels.par_iter().enumerate();
     pixels
-        .map(|pixel| pixel.map(|value| (value * 255.0).round() as u8))
+        .map(|(i, pixel)| {
+            let noise = 0.998 * (noise(i % picture.width, i / picture.width) - 0.5);
+            pixel.map(|value| (value * 255.0 + noise).round() as u8)
+        })
         .collect()
+}
+
+/// From 0 to 1, different for each pixel. The same as in `develop.wgsl`.
+fn noise(x: usize, y: usize) -> f32 {
+    let x = (x as u32).wrapping_mul(1_597_334_677);
+    let n = x.wrapping_add((y as u32).wrapping_mul(3_812_015_801));
+    let n = (n ^ (n >> 15)).wrapping_mul(2_246_822_519);
+    let n = (n ^ (n >> 13)).wrapping_mul(3_266_489_917);
+    ((n ^ (n >> 16)) >> 8) as f32 / 16_777_216.0
 }
 
 fn to_words(picture: &Picture) -> Vec<[u16; 3]> {
@@ -401,9 +415,9 @@ mod tests {
         let picture = picture();
         for (format, deep, limit) in [
             (Format::Jpeg, false, 0.03),
-            (Format::Png, false, 0.5 / 255.0),
+            (Format::Png, false, 1.0 / 255.0),
             (Format::Png, true, 0.5 / 65535.0),
-            (Format::Tiff, false, 0.5 / 255.0),
+            (Format::Tiff, false, 1.0 / 255.0),
             (Format::Tiff, true, 0.5 / 65535.0),
         ] {
             let file = encode(&picture, format, 95, deep, Some(&metadata())).unwrap();
@@ -420,6 +434,23 @@ mod tests {
             let difference = largest_difference(&picture, &image);
             assert!(difference <= limit + 1e-6, "{format:?}: {difference}");
         }
+    }
+
+    #[test]
+    fn noise_hides_steps_but_keeps_exact_values() {
+        let plain = |value: f32| Picture {
+            width: 200,
+            height: 200,
+            pixels: vec![[value; 3]; 200 * 200],
+        };
+        for value in [0, 1, 77, 255] {
+            let bytes = to_bytes(&plain(value as f32 / 255.0));
+            assert!(bytes.iter().all(|pixel| *pixel == [value; 3]), "{value}");
+        }
+        let bytes = to_bytes(&plain(77.3 / 255.0));
+        assert!(bytes.iter().all(|[r, g, b]| r == g && g == b));
+        let average = bytes.iter().map(|pixel| f64::from(pixel[0])).sum::<f64>() / 40_000.0;
+        assert!((average - 77.3).abs() < 0.02, "{average}");
     }
 
     #[test]

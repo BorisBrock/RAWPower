@@ -24,7 +24,7 @@ also have an effect. There are some exceptions:
 - If the JPEG is black and white, the photo starts in color, as the RAW data has all colors.
 - If the camera has brightened only parts of the JPEG, those can look darker.
 - Without a useful JPEG, or if an Adobe app has written the file, the photo starts with
-  standard colors.
+  standard colors. DNG files can also say how bright they should be, which is respected.
 
 ### Very bright areas
 

@@ -45,7 +45,9 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 68;
-const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
+/// Tells the shader about `Values::old_tools`.
+const OLD_TOOLS: usize = 67;
+const _: () = assert!(SETTINGS.len() <= OLD_TOOLS && OLD_TOOLS < MAX_SETTINGS);
 /// Orientation, visible part, background, frame, haze, and what else there is to
 /// draw.
 const PLACE: usize = 32;
@@ -244,53 +246,62 @@ impl Renderer {
         let develop_layout = pipeline_layout(&groups);
         let downsample_layout = pipeline_layout(&groups[..1]);
         let pipeline_device = device.clone();
-        let pipeline = move |entry_point, format: wgpu::TextureFormat, layered: bool| {
-            let layout = match entry_point {
-                "fs_develop" => &develop_layout,
-                _ => &downsample_layout,
-            };
-            pipeline_device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry_point),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("LAYERED", f64::from(u8::from(layered)))],
-                        ..Default::default()
+        let pipeline =
+            move |entry_point, format: wgpu::TextureFormat, layered: bool, dither: bool| {
+                let layout = match entry_point {
+                    "fs_develop" => &develop_layout,
+                    _ => &downsample_layout,
+                };
+                pipeline_device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry_point),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
                     },
-                    targets: &[Some(format.into())],
-                }),
-                multiview: None,
-                cache: None,
-            })
-        };
-        let develop = |format| {
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry_point),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &[
+                                ("LAYERED", f64::from(u8::from(layered))),
+                                ("DITHER", f64::from(u8::from(dither))),
+                            ],
+                            ..Default::default()
+                        },
+                        targets: &[Some(format.into())],
+                    }),
+                    multiview: None,
+                    cache: None,
+                })
+            };
+        let has_8_bits = matches!(
+            state.target_format.remove_srgb_suffix(),
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+        );
+        let develop = |format, dither| {
             let pipeline = pipeline.clone();
             Pipelines {
-                plain: pipeline("fs_develop", format, false),
+                plain: pipeline("fs_develop", format, false, dither),
                 layered: Arc::new(LazyLock::new(Box::new(move || {
-                    pipeline("fs_develop", format, true)
+                    pipeline("fs_develop", format, true, dither)
                 }))),
             }
         };
         Self {
             // The shader applies the sRGB curve itself, as egui picks a target
             // format without one wherever it can.
-            develop: develop(state.target_format),
-            develop_small: develop(READBACK_FORMAT),
-            develop_exact: develop(EXPORT_FORMAT),
-            downsample: pipeline("fs_downsample", FORMAT, false),
-            downsample_preview: pipeline("fs_downsample", PREVIEW_FORMAT, false),
+            develop: develop(state.target_format, has_8_bits),
+            // To be measured, or shown to others in a small size.
+            develop_small: develop(READBACK_FORMAT, false),
+            develop_exact: develop(EXPORT_FORMAT, false),
+            downsample: pipeline("fs_downsample", FORMAT, false, false),
+            downsample_preview: pipeline("fs_downsample", PREVIEW_FORMAT, false, false),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
@@ -367,7 +378,10 @@ impl Renderer {
         };
         let around = light.measure([photo.width, photo.height], |i| photo.pixels[i]);
         let textures = (&texture, &around);
-        Ok(self.finish(textures, flips, size, curve, lens, photo.can_denoise))
+        Ok(GpuPhoto {
+            kelvin: photo.kelvin,
+            ..self.finish(textures, flips, size, curve, lens, photo.can_denoise)
+        })
     }
 
     /// Reads a photo back in its full size. Not for the thread of the user interface.
@@ -883,6 +897,7 @@ impl Renderer {
             curve,
             has_curve,
             is_preview: false,
+            kelvin: None,
             lens_params: Arc::new(lens_params(lens.as_ref().ok())),
             lens: lens.map(Arc::new),
             size: if transpose { size.yx() } else { size },
@@ -1228,6 +1243,7 @@ pub struct GpuPhoto {
     /// The camera has already applied the curve.
     has_curve: bool,
     is_preview: bool,
+    kelvin: Option<f32>,
     lens: Result<Arc<Lens>, &'static str>,
     lens_params: Arc<[f32; LENS]>,
     size: Vec2,
@@ -1277,6 +1293,11 @@ impl GpuPhoto {
 
     pub fn curve(&self) -> ToneCurve {
         self.curve
+    }
+
+    /// The temperature of the light that the camera has assumed. `None` if it is unknown.
+    pub fn kelvin(&self) -> Option<f32> {
+        self.kelvin
     }
 
     pub fn is_denoised(&self) -> bool {
@@ -1423,7 +1444,7 @@ impl GpuPhoto {
         let [corner, right, down] = corners;
         let [right, down] = [right, down].map(|to| [0, 1, 2].map(|i| to[i] - corner[i]));
         let mut params = [0.0; PARAMS];
-        params[..SETTINGS.len()].copy_from_slice(&self.settings(values));
+        params[..MAX_SETTINGS].copy_from_slice(&self.settings(values));
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);
@@ -1507,7 +1528,7 @@ impl GpuPhoto {
             }
             tables.extend_from_slice(&table);
 
-            target[..SETTINGS.len()].copy_from_slice(&self.settings(&layer.values));
+            target[..MAX_SETTINGS].copy_from_slice(&self.settings(&layer.values));
             let place = places.iter().find(|(id, _)| *id == layer.id);
             let (x, y, start, kind) = match layer.mask.shape.distance(self.size) {
                 Some(distance) => {
@@ -1549,8 +1570,10 @@ impl GpuPhoto {
         }
     }
 
-    fn settings(&self, values: &Values) -> [f32; SETTINGS.len()] {
-        let mut settings = shader_values(values);
+    fn settings(&self, values: &Values) -> [f32; MAX_SETTINGS] {
+        let mut settings = [0.0; MAX_SETTINGS];
+        settings[..SETTINGS.len()].copy_from_slice(&shader_values(values));
+        settings[OLD_TOOLS] = f32::from(values.old_tools);
         if self.is_preview {
             // Its pixels are bigger, and the camera has already sharpened them.
             settings[SHARPENING] = 0.0;

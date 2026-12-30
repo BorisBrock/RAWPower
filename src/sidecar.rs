@@ -140,9 +140,16 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
     })
 }
 
+/// Edits without this entry were made before some tools were improved, and keep their look. A
+/// higher `VERSION` would keep earlier versions of the app from opening any of the edits.
+const TOOLS: &str = "tools";
+const NEW_TOOLS: u64 = 2;
+
 /// Without a value, or with one that makes no sense, a setting is neutral.
 fn parse_values(edits: Option<&Value>) -> Values {
-    Values {
+    let tools = edits.and_then(|edits| edits.get(TOOLS)?.as_u64());
+    let mut values = Values {
+        old_tools: tools.is_none_or(|tools| tools < NEW_TOOLS),
         settings: std::array::from_fn(|i| {
             edits
                 .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
@@ -156,7 +163,9 @@ fn parse_values(edits: Option<&Value>) -> Values {
         color_edits: edits
             .and_then(|edits| edits.get("color_edits"))
             .map_or(ColorEdits::NONE, parse_color_edits),
-    }
+    };
+    values.forget_old_tools();
+    values
 }
 
 /// Replaces the values in `edits`, and keeps everything else.
@@ -167,6 +176,11 @@ fn insert_values(edits: &mut Map<String, Value>, values: &Values) {
         } else {
             edits.insert(setting.key.to_owned(), json!(value));
         }
+    }
+    if values.uses_improved_tools() && !values.old_tools {
+        edits.insert(TOOLS.to_owned(), json!(NEW_TOOLS));
+    } else {
+        edits.remove(TOOLS);
     }
     for (name, curve) in CURVES.into_iter().zip(&values.curves) {
         if *curve == Curve::NEUTRAL {
@@ -992,6 +1006,33 @@ mod tests {
             save(photo, &Edits::default()).unwrap();
             assert_eq!(fs::read_dir(photo.parent().unwrap()).unwrap().count(), 0);
             assert_eq!(load(photo).unwrap(), Edits::default());
+        });
+    }
+
+    #[test]
+    fn edits_from_earlier_versions_keep_their_look() {
+        with_photo("tools", |photo| {
+            let text = r#"{"version": 1, "edits": {"highlights": -50, "layers": [{
+                "mask": {"shapes": [{"type": "linear", "from": [0, 0], "to": [0, 1]}]},
+                "edits": {"exposure": 1}
+            }]}}"#;
+            fs::write(sidecar(photo), text).unwrap();
+            let mut edits = load(photo).unwrap();
+            assert!(edits.values.old_tools);
+            // It has none of the improved tools.
+            assert!(!edits.layers.get()[0].values.old_tools);
+            edits.values[crate::tools::EXPOSURE] = 1.0;
+            save(photo, &edits).unwrap();
+            assert_eq!(load(photo).unwrap(), edits);
+
+            edits.values.old_tools = false;
+            save(photo, &edits).unwrap();
+            assert_eq!(load(photo).unwrap(), edits);
+            let text = fs::read_to_string(sidecar(photo)).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["edits"]["tools"],
+                2
+            );
         });
     }
 

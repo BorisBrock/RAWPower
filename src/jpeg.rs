@@ -67,6 +67,7 @@ pub fn load(path: &Path) -> Result<Photo, String> {
         orientation: Orientation::from_u16(jpeg.orientation.to_exif().into()),
         curve: jpeg.curve,
         has_curve: true,
+        kelvin: None,
         lens: Err("Cameras have corrected their JPEGs already"),
         can_denoise: Err("Only works with RAW photos"),
     })
