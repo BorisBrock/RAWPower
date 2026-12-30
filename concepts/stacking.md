@@ -1,10 +1,11 @@
 # Concept: Merging photos (panorama, HDR, focus, stars)
 
-> **Status:** steps 1 (base and HDR) and 3 (focus) are built, see `merge/`, `src/merged.rs`,
-> `src/merge_dialog.rs` and the [help](../docs/guide/merge.md). There is no preview in the window, no
-> "Show photos", and the symbol has no number. Focus has no options, as none were needed in the
-> trial. Panorama and stars are not built. Decided: HDR first, virtual photos, tone mapping as a tool
-> for all photos, and the name "Merge…".
+> **Status:** steps 1 (base and HDR), 3 (focus) and 4 (stars) are built, see `merge/`,
+> `src/merged.rs`, `src/merge_dialog.rs` and the [help](../docs/guide/merge.md). There is no preview
+> in the window, no "Show photos", and the symbol has no number. Focus has no options, as none were
+> needed in the trial. The ground below the stars is found without a brush to correct it. Panorama
+> is not built. Decided: HDR first, virtual photos, tone mapping as a tool for all photos, and the
+> name "Merge…".
 
 | Question | Answer |
 |---|---|

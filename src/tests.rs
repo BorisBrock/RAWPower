@@ -8831,6 +8831,7 @@ fn exposures_are_merged_to_a_new_photo() {
         assert!(start.elapsed() < Duration::from_secs(20));
         h.step();
     }
+    h.run_steps(3);
     h.get_by_label("High").click();
     h.run_steps(3);
     h.get_by_label("Create HDR photo").click();
@@ -8870,6 +8871,7 @@ fn exposures_are_merged_to_a_new_photo() {
         assert!(start.elapsed() < Duration::from_secs(20));
         h.step();
     }
+    h.run_steps(3);
     h.get_by_label("Off").click();
     h.run_steps(3);
     h.get_by_label("Merge again").click();
@@ -8930,6 +8932,8 @@ fn a_focus_stack_is_sharp_everywhere() {
         h.step();
     }
     assert!(h.query_by_label("Remove ghosts").is_none());
+    // The window gets its size.
+    h.run_steps(3);
     h.get_by_label("Create focus stack").click();
     wait_until(&mut h, |app| app.library.photo_count() == 4);
     h.run_steps(3);
@@ -8978,6 +8982,134 @@ fn a_focus_stack_is_sharp_everywhere() {
     assert!(h.state().merge_dialog.is_none());
 }
 
+/// JPEGs of a night without a moon: stars that move over a ground with structures, and noise.
+fn stars_folder(name: &str) -> Folder {
+    let folder = Folder::new(name);
+    for (i, name) in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]
+        .into_iter()
+        .enumerate()
+    {
+        let picture = crate::resize::Picture {
+            width: 600,
+            height: 400,
+            pixels: (0..600 * 400)
+                .map(|at| {
+                    let (x, y) = (at % 600, at / 600);
+                    let grain = (at * 5 + i).wrapping_mul(2_654_435_761) >> 9 & 0xff;
+                    [(night_light(x, y, i) + 0.12 * (grain as f32 / 255.0 - 0.5)).max(0.0); 3]
+                })
+                .collect(),
+        };
+        let ratio = |n, d| Some(rawler::formats::tiff::Rational { n, d });
+        let metadata = rawler::decoders::RawMetadata {
+            exif: rawler::exif::Exif {
+                exposure_time: ratio(10, 1),
+                fnumber: ratio(2, 1),
+                iso_speed_ratings: Some(1600),
+                ..Default::default()
+            },
+            make: "Test".to_owned(),
+            model: "Test".to_owned(),
+            lens: None,
+            unique_image_id: None,
+            rating: None,
+        };
+        let bytes = crate::encode::encode(&picture, Format::Jpeg, 98, false, Some(&metadata));
+        fs::write(folder.0.join(name), bytes.unwrap()).unwrap();
+    }
+    folder
+}
+
+/// As shown, without noise.
+fn night_light(x: usize, y: usize, photo: usize) -> f32 {
+    let (across, down) = (x as f32, y as f32);
+    if down > 280.0 + 8.0 * (across / 13.0).sin() {
+        let fine = (across / 1.9).sin() * (down / 2.3).sin();
+        return 0.15 + 0.05 * fine + 0.04 * (across / 7.0 + (down / 9.0).sin()).sin();
+    }
+    // The stars move by 5 pixels to the right between the photos. One is in each square.
+    let x = x as f32 + 100.0 - 5.0 * photo as f32;
+    let (column, row) = ((x / 25.0) as usize, y / 25);
+    let random = (column * 31 + row * 17 + 7).wrapping_mul(2_654_435_761) >> 11;
+    let star = [random % 13, random / 13 % 13].map(|at| at as f32 + 6.0);
+    let far = (x % 25.0 - star[0]).powi(2) + (y as f32 % 25.0 - star[1]).powi(2);
+    0.3 + 0.6 * (-far / 3.0).exp()
+}
+
+#[test]
+fn stars_are_merged_over_a_sharp_ground() {
+    let folder = stars_folder("stars");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    click_with(&mut h, "e.jpg", Modifiers::SHIFT);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    // Such long exposures are only possible at night.
+    let start = Instant::now();
+    while h.query_by_label("Create star photo").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    // The window gets its size.
+    h.run_steps(3);
+    h.get_by_label("Create star photo").click();
+    h.run_steps(2);
+    assert!(h.state().merge_dialog.is_none(), "not clicked");
+    wait_until(&mut h, |app| app.library.photo_count() == 6);
+    h.run_steps(3);
+    assert_eq!(current(&h), "a-Stars.rawpower");
+    assert_eq!(h.state().values, UNEDITED);
+
+    let path = folder.0.join("a-Stars.rawpower");
+    let recipe = Recipe::read(&path).unwrap();
+    let kind = merged::Kind::Stars(merged::Stars::default());
+    assert_eq!((recipe.photos.len(), recipe.kind), (5, kind));
+    assert_eq!(recipe.main(&path), folder.0.join("c.jpg"));
+    // The usual difference to the scene without noise.
+    let error = |photo: &raw::Photo, rows: std::ops::Range<usize>| {
+        let mut errors: Vec<f32> = (rows.start * 600..rows.end * 600)
+            .filter(|i| (40..560).contains(&(i % 600)))
+            .map(|i| {
+                let light = photo.pixels[i][1];
+                let light = match photo.has_curve {
+                    true => light,
+                    false => photo.curve.apply(light),
+                };
+                let shown = 1.055 * light.max(0.0031308).powf(1.0 / 2.4) - 0.055;
+                (shown - night_light(i % 600, i / 600, 2)).abs()
+            })
+            .collect();
+        let half = errors.len() / 2;
+        *errors.select_nth_unstable_by(half, f32::total_cmp).1
+    };
+    let single = raw::load(&folder.0.join("c.jpg")).unwrap();
+    let merged = raw::load(&path).unwrap();
+    for rows in [10..260, 300..390] {
+        let [before, after] = [&single, &merged].map(|photo| error(photo, rows.clone()));
+        assert!(after < 0.6 * before, "{rows:?}: {before} {after}");
+    }
+
+    // Let the ground move with the stars.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    let start = Instant::now();
+    while h.query_by_label("Sharp ground").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    h.run_steps(3);
+    h.get_by_label("Sharp ground").click();
+    h.run_steps(3);
+    h.get_by_label("Merge again").click();
+    h.run_steps(3);
+    wait_until(&mut h, |app| app.merging.is_none());
+    let merged::Kind::Stars(stars) = Recipe::read(&path).unwrap().kind else {
+        panic!("another kind");
+    };
+    assert!(!stars.sharp_ground && stars.remove_satellites);
+    let blurred = raw::load(&path).unwrap();
+    let errors = [&merged, &blurred].map(|photo| error(photo, 300..390));
+    assert!(errors[1] > 1.5 * errors[0], "{errors:?}");
+}
+
 #[test]
 fn photos_of_other_scenes_are_not_merged() {
     let folder = bracket_folder("no-merge", &[0]);
@@ -8999,6 +9131,9 @@ fn photos_of_other_scenes_are_not_merged() {
         &|_| true,
     );
     assert!(error.unwrap_err().contains("not show the same"));
+    let stars = merged::Kind::Stars(merged::Stars::default());
+    let error = merged::create(&[photo("a.jpg"), photo("c.jpg")], stars, &|_| true);
+    assert!(error.unwrap_err().contains("the same stars"));
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 3);
 }
 
@@ -9098,6 +9233,12 @@ fn merge_screenshot() {
     }
     h.run_steps(20);
     h.render().unwrap().save("target/merge-dialog.png").unwrap();
+    h.get_by_label("Stars").click();
+    h.run_steps(20);
+    let picture = h.render().unwrap();
+    picture.save("target/merge-dialog-stars.png").unwrap();
+    h.get_by_label("HDR").click();
+    h.run_steps(5);
     h.get_by_label("Create HDR photo").click();
     wait_until(&mut h, |app| app.library.photo_count() == 4);
     wait_until(&mut h, |app| {

@@ -45,8 +45,9 @@ It keeps what was there before, so that the agent can take its changes back.
 ## Merged photos
 
 A [merged photo](../guide/merge.md) is a small file with the ending `.rawpower`, such as
-`DSC00412-HDR.rawpower` or `DSC00412-Focus.rawpower`. Keep it in the same folder as the photos it
-was made of, and do not rename those. It has its own file with edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
+`DSC00412-HDR.rawpower`, `DSC00412-Focus.rawpower` or `DSC00412-Stars.rawpower`. Keep
+it in the same folder as the photos it was made of, and do not rename those. It has its own file with
+edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
 
 ## Files of the app
 

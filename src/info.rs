@@ -168,6 +168,7 @@ fn read_merged(path: &Path) -> Info {
         let kind = match recipe.kind {
             Kind::Hdr(_) => "HDR",
             Kind::Focus => "Focus stack",
+            Kind::Stars(_) => "Stars",
         };
         let text = format!("{kind} from {} photos", recipe.photos.len());
         rows.push(("Merged", text));

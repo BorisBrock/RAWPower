@@ -17,7 +17,7 @@ use eframe::egui::{
 
 use crate::{
     file_name, info,
-    merged::{self, Created, Ghosts, Kind, Recipe},
+    merged::{self, Created, Ghosts, Kind, Recipe, Stars},
     theme,
     tools::card,
 };
@@ -25,6 +25,8 @@ use crate::{
 const WIDTH: f32 = 400.0;
 /// With less than this many stops between the photos, there is not more light in the result.
 const SAME: f32 = 0.3;
+/// From this exposure on, it must be night: 5 seconds with f/2 and ISO 400.
+const NIGHT: f32 = 2.3;
 
 /// What to merge.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,11 +53,20 @@ struct Facts {
     is_same: bool,
 }
 
+/// The kind without its settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Purpose {
+    Hdr,
+    Focus,
+    Stars,
+}
+
 pub struct MergeDialog {
     task: Task,
     /// Known when the photos have been read, unless the user is faster.
-    is_focus: Option<bool>,
+    purpose: Option<Purpose>,
     ghosts: Ghosts,
+    stars: Stars,
     facts: Option<Result<Facts, String>>,
     reading: mpsc::Receiver<Result<Facts, String>>,
 }
@@ -74,8 +85,9 @@ impl MergeDialog {
         });
         Self {
             task,
-            is_focus: None,
+            purpose: None,
             ghosts: Ghosts::default(),
+            stars: Stars::default(),
             facts: None,
             reading,
         }
@@ -85,9 +97,17 @@ impl MergeDialog {
     pub fn show(&mut self, ctx: &Context) -> Option<Option<Order>> {
         if let Ok(facts) = self.reading.try_recv() {
             if let Ok(facts) = &facts {
-                self.is_focus.get_or_insert(facts.kind == Kind::Focus);
-                if let (Kind::Hdr(ghosts), Task::Change(_)) = (facts.kind, &self.task) {
-                    self.ghosts = ghosts;
+                self.purpose.get_or_insert(match facts.kind {
+                    Kind::Hdr(_) => Purpose::Hdr,
+                    Kind::Focus => Purpose::Focus,
+                    Kind::Stars(_) => Purpose::Stars,
+                });
+                if let Task::Change(_) = self.task {
+                    match facts.kind {
+                        Kind::Hdr(ghosts) => self.ghosts = ghosts,
+                        Kind::Focus => {}
+                        Kind::Stars(stars) => self.stars = stars,
+                    }
                 }
             }
             self.facts = Some(facts);
@@ -95,7 +115,7 @@ impl MergeDialog {
         let is_new = matches!(self.task, Task::New(_));
         // Focus stacks have no settings.
         let is_ready =
-            matches!(self.facts, Some(Ok(_))) && (is_new || self.is_focus == Some(false));
+            matches!(self.facts, Some(Ok(_))) && (is_new || self.purpose != Some(Purpose::Focus));
         // Otherwise, Enter belongs to a button.
         let enter = ctx.memory(|m| m.focused()).is_none()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
@@ -115,20 +135,24 @@ impl MergeDialog {
             if is_new {
                 card(ui, |ui| self.kinds(ui));
             }
-            match self.is_focus {
-                Some(false) => {
+            match self.purpose {
+                Some(Purpose::Hdr) => {
                     card(ui, |ui| self.ghosts(ui));
                 }
-                Some(true) if !is_new => {
+                Some(Purpose::Stars) => {
+                    card(ui, |ui| self.stars(ui));
+                }
+                Some(Purpose::Focus) if !is_new => {
                     ui.label(dim("Focus stacks have no settings to change."));
                 }
                 _ => {}
             }
             let layout = Layout::right_to_left(Align::Center);
             ui.allocate_ui_with_layout(vec2(WIDTH, 26.0), layout, |ui| {
-                let text = match (&self.task, self.is_focus) {
-                    (Task::New(_), Some(true)) => "Create focus stack",
-                    (Task::New(_), Some(false)) => "Create HDR photo",
+                let text = match (&self.task, self.purpose) {
+                    (Task::New(_), Some(Purpose::Focus)) => "Create focus stack",
+                    (Task::New(_), Some(Purpose::Hdr)) => "Create HDR photo",
+                    (Task::New(_), Some(Purpose::Stars)) => "Create star photo",
                     (Task::New(_), None) => "Create",
                     (Task::Change(_), _) => "Merge again",
                 };
@@ -141,8 +165,9 @@ impl MergeDialog {
         if confirmed && is_ready {
             return Some(Some(Order {
                 task: self.task.clone(),
-                kind: match self.is_focus {
-                    Some(true) => Kind::Focus,
+                kind: match self.purpose {
+                    Some(Purpose::Focus) => Kind::Focus,
+                    Some(Purpose::Stars) => Kind::Stars(self.stars),
                     _ => Kind::Hdr(self.ghosts),
                 },
             }));
@@ -153,11 +178,16 @@ impl MergeDialog {
     fn kinds(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label("Merge to");
-            ui.radio_value(&mut self.is_focus, Some(false), "HDR");
-            ui.radio_value(&mut self.is_focus, Some(true), "Focus stack");
+            ui.radio_value(&mut self.purpose, Some(Purpose::Hdr), "HDR");
+            ui.radio_value(&mut self.purpose, Some(Purpose::Focus), "Focus stack");
+            ui.radio_value(&mut self.purpose, Some(Purpose::Stars), "Stars");
         });
-        ui.label(dim(match self.is_focus {
-            Some(true) => {
+        ui.label(dim(match self.purpose {
+            Some(Purpose::Stars) => {
+                "For photos of the night sky, taken one after the other. The stars are moved so that \
+                    they meet. There is much less noise."
+            }
+            Some(Purpose::Focus) => {
                 "For photos with a different focus. Each part comes from the photo in which it is \
                     the sharpest."
             }
@@ -175,6 +205,20 @@ impl MergeDialog {
         let note = "Ghosts are things that moved between the photos, such as people or leaves. \
             “High” finds more of them, but there may be more noise.";
         ui.label(dim(note));
+    }
+
+    fn stars(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.stars.sharp_ground, "Sharp ground");
+        ui.label(dim(
+            "The ground does not move with the stars. Needs a tripod.",
+        ));
+        ui.checkbox(
+            &mut self.stars.remove_satellites,
+            "Remove satellites and planes",
+        );
+        ui.label(dim(
+            "Leaves out what is bright in only one photo. Needs at least four.",
+        ));
     }
 
     fn photos(&self, ui: &mut Ui) {
@@ -206,7 +250,7 @@ impl MergeDialog {
                     });
                 }
             });
-        if facts.is_same && self.is_focus == Some(false) {
+        if facts.is_same && self.purpose == Some(Purpose::Hdr) {
             let note = "These photos have the same exposure. The result has less noise, but no \
                 more light in it.";
             ui.label(RichText::new(note).size(11.0).color(theme::accent()));
@@ -243,6 +287,7 @@ fn read(task: &Task) -> Result<Facts, String> {
     let all_known = known().count() == photos.len();
     let suggested = match all_known && range >= SAME {
         true => Kind::Hdr(Ghosts::default()),
+        false if all_known && known().all(|stops| stops > NIGHT) => Kind::Stars(Stars::default()),
         false => Kind::Focus,
     };
     Ok(Facts {

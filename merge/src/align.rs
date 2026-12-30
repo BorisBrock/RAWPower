@@ -38,7 +38,7 @@ const MOVED: usize = 2;
 /// Size and turn. The numbers are combined differently here.
 const RESIZED: usize = 4;
 const SKEWED: usize = 6;
-const ALL: usize = 8;
+pub(crate) const ALL: usize = 8;
 
 /// What is compared: copies of a photo, from the largest to the smallest.
 pub struct Outline {
@@ -235,13 +235,13 @@ pub fn align(first: &Outline, second: &Outline, start: Option<Matrix>) -> Option
 
 /// Between pixels of the photo and units in which all numbers of the matrix are similar: from
 /// the middle, where 1 is half of the long edge.
-struct Units {
+pub(crate) struct Units {
     middle: [f64; 2],
-    size: f64,
+    pub size: f64,
 }
 
 impl Units {
-    fn new([width, height]: [usize; 2]) -> Self {
+    pub fn new([width, height]: [usize; 2]) -> Self {
         Self {
             middle: [width as f64 / 2.0, height as f64 / 2.0],
             size: width.max(height) as f64 / 2.0,
@@ -262,18 +262,34 @@ impl Units {
         ]
     }
 
-    fn enlarge(&self, matrix: &Matrix) -> Matrix {
+    pub fn enlarge(&self, matrix: &Matrix) -> Matrix {
         normalized(multiply(
             &self.to_pixels(),
             &multiply(matrix, &self.from_pixels()),
         ))
     }
 
-    fn shrink(&self, matrix: &Matrix) -> Matrix {
+    pub fn shrink(&self, matrix: &Matrix) -> Matrix {
         normalized(multiply(
             &self.from_pixels(),
             &multiply(matrix, &self.to_pixels()),
         ))
+    }
+
+    /// From a place in pixels.
+    pub fn near(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        [
+            (x - self.middle[0]) / self.size,
+            (y - self.middle[1]) / self.size,
+        ]
+    }
+
+    /// To a place in pixels.
+    pub fn far(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        [
+            x * self.size + self.middle[0],
+            y * self.size + self.middle[1],
+        ]
     }
 
     /// Of the middle of a pixel of a copy.
@@ -338,16 +354,16 @@ fn try_shifts(a: &Level, b: &Level, units: &Units, reach: f64) -> Option<Matrix>
 
 /// What all pixels together tell about the change of each number.
 #[derive(Clone)]
-struct Equations {
-    left: [[f64; ALL]; ALL],
-    right: [f64; ALL],
+pub(crate) struct Equations {
+    pub left: [[f64; ALL]; ALL],
+    pub right: [f64; ALL],
     /// Sum of the differences and of the trust.
     difference: f64,
     trust: f64,
 }
 
 impl Equations {
-    const NONE: Self = Self {
+    pub const NONE: Self = Self {
         left: [[0.0; ALL]; ALL],
         right: [0.0; ALL],
         difference: 0.0,
@@ -453,7 +469,7 @@ fn improve(a: &Level, b: &Level, units: &Units, matrix: &mut Matrix, free: usize
 }
 
 /// `left` only has its lower half.
-fn solve(mut sums: Equations, count: usize) -> Option<[f64; ALL]> {
+pub(crate) fn solve(mut sums: Equations, count: usize) -> Option<[f64; ALL]> {
     let (left, right) = (&mut sums.left, &mut sums.right);
     for i in 0..count {
         for j in 0..i {

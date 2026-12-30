@@ -1,4 +1,5 @@
-//! Photos merged from others: HDR photos from different exposures, and focus stacks.
+//! Photos merged from others: HDR photos from different exposures, focus stacks, and stars with
+//! less noise.
 //!
 //! A merged photo is a small file next to its photos. It tells which ones were used and how
 //! they fit, so its pixels can be made again at any time. They are kept in a cache.
@@ -15,8 +16,9 @@ use std::{
 };
 
 use raw_power_merge::{
-    Alignment, Exposure, FocusMerger, HotPixels, Matrix, Merger, Outline, Sharpness, Summary,
-    align, apply, ghosts, inverse, multiply, prepare, repair, sharpest, stops_between,
+    Alignment, Exposure, FocusMerger, HotPixels, Matrix, Merger, Movement, Outline, Sharpness, Sky,
+    Small, StarMerger, Summary, align, apply, faults, find_stars, follow_stars, ghosts, inverse,
+    multiply, prepare, repair, sharpest, stops_between,
 };
 use rawler::Orientation;
 use serde_json::{Value, json};
@@ -77,6 +79,24 @@ impl Ghosts {
     }
 }
 
+/// How to merge photos of the stars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stars {
+    /// The ground does not move with the stars.
+    pub sharp_ground: bool,
+    /// Also planes, and everything else that is only bright in one photo.
+    pub remove_satellites: bool,
+}
+
+impl Default for Stars {
+    fn default() -> Self {
+        Self {
+            sharp_ground: true,
+            remove_satellites: true,
+        }
+    }
+}
+
 /// Why photos are merged.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -84,6 +104,8 @@ pub enum Kind {
     Hdr(Ghosts),
     /// Different focus, to make everything sharp.
     Focus,
+    /// Stars, for less noise.
+    Stars(Stars),
 }
 
 impl Kind {
@@ -92,6 +114,7 @@ impl Kind {
         match self {
             Self::Hdr(_) => "HDR",
             Self::Focus => "Focus",
+            Self::Stars(_) => "Stars",
         }
     }
 }
@@ -105,7 +128,9 @@ pub struct Recipe {
     pub kind: Kind,
     /// Position of the photo that decides about the brightness and where things are.
     main: usize,
-    /// From the longest to the shortest exposure, or in the order of their focus.
+    /// How much the lens bends the sky.
+    bend: f64,
+    /// From the longest to the shortest exposure, or in the order of their names.
     pub photos: Vec<Part>,
 }
 
@@ -140,6 +165,7 @@ pub fn label(path: &Path) -> &'static str {
     match () {
         () if name.contains("-Focus") => "Focus",
         () if name.contains("-HDR") => "HDR",
+        () if name.contains("-Stars") => "Stars",
         // The user has renamed it.
         () => "Merged",
     }
@@ -156,7 +182,9 @@ impl Recipe {
 
     fn parse(text: &str) -> Result<Self, String> {
         let json: Value = serde_json::from_str(text).map_err(|_| DAMAGED)?;
-        let is_known = json["kind"] == "hdr" || json["kind"] == "focus";
+        let is_known = ["hdr", "focus", "stars"]
+            .iter()
+            .any(|kind| json["kind"] == *kind);
         if json["version"].as_u64().is_some_and(|v| v > VERSION) || !is_known {
             return Err("This merged photo needs a newer version of Raw Power.".to_owned());
         }
@@ -185,16 +213,20 @@ impl Recipe {
                 exposure: Exposure { matrix, stops },
             })
         });
+        let kind = match json["kind"].as_str()? {
+            "focus" => Kind::Focus,
+            "stars" => Kind::Stars(Stars {
+                sharp_ground: json["sharp_ground"].as_bool()?,
+                remove_satellites: json["remove_satellites"].as_bool()?,
+            }),
+            _ => Kind::Hdr(*(Ghosts::ALL.iter()).find(|ghosts| json["ghosts"] == ghosts.name())?),
+        };
         let recipe = Self {
             id: id.to_owned(),
             size: [number(&json["width"])?, number(&json["height"])?],
-            kind: match json["kind"] == "focus" {
-                true => Kind::Focus,
-                false => {
-                    Kind::Hdr(*(Ghosts::ALL.iter()).find(|ghosts| json["ghosts"] == ghosts.name())?)
-                }
-            },
+            kind,
             main: number(&json["main"])?,
+            bend: json["bend"].as_f64().unwrap_or(0.0),
             photos: photos.collect::<Option<_>>()?,
         };
         (is_plain && recipe.main < recipe.photos.len()).then_some(recipe)
@@ -219,8 +251,14 @@ impl Recipe {
             "main": self.main,
             "photos": photos,
         });
-        if let Kind::Hdr(ghosts) = self.kind {
-            json["ghosts"] = json!(ghosts.name());
+        match self.kind {
+            Kind::Hdr(ghosts) => json["ghosts"] = json!(ghosts.name()),
+            Kind::Focus => {}
+            Kind::Stars(stars) => {
+                json["sharp_ground"] = json!(stars.sharp_ground);
+                json["remove_satellites"] = json!(stars.remove_satellites);
+                json["bend"] = json!(self.bend);
+            }
         }
         json
     }
@@ -328,6 +366,9 @@ impl Series {
     /// `progress` gets values from 0 to 1, and returns false to stop.
     fn merge(&mut self, recipe: &Recipe, progress: &dyn Fn(f32) -> bool) -> Result<Photo, String> {
         let count = recipe.photos.len();
+        if let Kind::Stars(stars) = recipe.kind {
+            return self.merge_stars(recipe, stars, progress);
+        }
         let mut seen = Vec::new();
         let [width, height] = recipe.size;
         let mut hot = HotPixels::new(width, height);
@@ -344,7 +385,7 @@ impl Series {
             let pixels = &photo.pixels;
             seen.push(match recipe.kind {
                 Kind::Hdr(_) => (i, Some(Summary::new(pixels, lost, width, false).0), None),
-                Kind::Focus => {
+                _ => {
                     hot.look(pixels);
                     (i, None, Some(Sharpness::new(pixels, width)))
                 }
@@ -357,11 +398,80 @@ impl Series {
                 let summaries: Vec<Summary> = seen.into_iter().filter_map(|seen| seen.1).collect();
                 self.add_up(recipe, ghosts, &summaries, &progress)
             }
-            Kind::Focus => {
+            _ => {
                 let sharpness = seen.into_iter().filter_map(|seen| seen.2).collect();
                 self.blend(recipe, sharpness, &hot.found(), &progress)
             }
         }
+    }
+
+    fn merge_stars(
+        &mut self,
+        recipe: &Recipe,
+        stars: Stars,
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Photo, String> {
+        let count = recipe.photos.len();
+        let mut night = Night::new(count, recipe.main);
+        for done in 0..count {
+            // The main one decides about the colours.
+            let i = (recipe.main + done) % count;
+            if !progress(0.5 * done as f32 / count as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            let photo = &self.load(i)?.photo;
+            if [photo.width, photo.height] != recipe.size {
+                return Err("The photos do not have the same size any more.".to_owned());
+            }
+            night.look(i, photo);
+        }
+        self.add_nights(recipe, stars, night, &|done| progress(0.5 + 0.5 * done))
+    }
+
+    /// For stars.
+    fn add_nights(
+        &mut self,
+        recipe: &Recipe,
+        stars: Stars,
+        night: Night,
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Photo, String> {
+        let movements: Vec<Movement> = (recipe.photos.iter())
+            .map(|part| Movement {
+                matrix: part.exposure.matrix,
+                bend: recipe.bend,
+            })
+            .collect();
+        let hot = night.hot.map_or(Vec::new(), HotPixels::found);
+        let faults = faults(hot, recipe.size, &movements);
+        let mut order: Vec<usize> = (0..recipe.photos.len()).collect();
+        order.sort_by_key(|i| *i != recipe.main);
+        let sky = match stars.sharp_ground {
+            true => {
+                let small = order
+                    .iter()
+                    .filter_map(|i| Some((night.small[*i].as_ref()?, movements[*i])));
+                Sky::find(&small.collect::<Vec<_>>(), recipe.size, &faults)
+            }
+            false => Sky::everywhere(recipe.size),
+        };
+        let mut merger = StarMerger::new(recipe.size, sky, faults, stars.remove_satellites);
+        let mut main = None;
+        for (done, i) in order.iter().enumerate() {
+            if !progress(done as f32 / order.len() as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            self.load(*i)?;
+            let (_, Exposed { mut photo, .. }) = self.loaded.take().ok_or(CANCELLED)?;
+            let gain = (-recipe.photos[*i].exposure.stops).exp2();
+            merger.add(&mut photo.pixels, &movements[*i], gain);
+            if *i == recipe.main {
+                main = Some(photo.without_pixels());
+            }
+        }
+        let mut photo = main.ok_or(DAMAGED)?;
+        photo.pixels = merger.finish();
+        Ok(photo)
     }
 
     /// For a focus stack.
@@ -446,6 +556,32 @@ impl Series {
         let mut photo = main.ok_or(DAMAGED)?;
         photo.pixels = merger.finish();
         Ok(photo)
+    }
+}
+
+/// What has to be known about photos of the stars before merging them.
+struct Night {
+    main: usize,
+    small: Vec<Option<Small>>,
+    hot: Option<HotPixels>,
+}
+
+impl Night {
+    fn new(count: usize, main: usize) -> Self {
+        Self {
+            main,
+            small: (0..count).map(|_| None).collect(),
+            hot: None,
+        }
+    }
+
+    fn look(&mut self, i: usize, photo: &Photo) {
+        if Small::is_needed(i, self.small.len(), self.main) {
+            self.small[i] = Some(Small::new(&photo.pixels, photo.width));
+        }
+        (self.hot)
+            .get_or_insert_with(|| HotPixels::new(photo.width, photo.height))
+            .look(&photo.pixels);
     }
 }
 
@@ -560,6 +696,9 @@ pub fn create(
     if photos.len() < 2 {
         return Err(TOO_FEW.to_owned());
     }
+    if let Kind::Stars(stars) = kind {
+        return create_stars(photos, stars, progress);
+    }
     let is_focus = kind == Kind::Focus;
     let mut ordered = Vec::new();
     for photo in photos {
@@ -626,12 +765,13 @@ pub fn create(
         size,
         kind,
         main,
+        bend: 0.0,
         photos: parts,
     };
     let progress = |done: f32| progress(0.5 + 0.45 * done);
     let photo = match kind {
         Kind::Hdr(ghosts) => series.add_up(&recipe, ghosts, &summaries, &progress)?,
-        Kind::Focus => {
+        _ => {
             // The main photo decides about the colours, now that it is known.
             series.colors = None;
             series.loaded = None;
@@ -643,13 +783,98 @@ pub fn create(
     if !progress(1.0) {
         return Err(CANCELLED.to_owned());
     }
-    keep(&recipe, &photo);
+    finish(&series, &recipe, &photo, left_out)
+}
+
+fn finish(
+    series: &Series,
+    recipe: &Recipe,
+    photo: &Photo,
+    left_out: Vec<String>,
+) -> Result<Created, String> {
+    keep(recipe, photo);
     let first = series.paths.iter().min().ok_or(TOO_FEW)?;
     Ok(Created {
-        path: write_new(first, &recipe)?,
-        kind,
+        path: write_new(first, recipe)?,
+        kind: recipe.kind,
         left_out,
     })
+}
+
+fn create_stars(
+    photos: &[PathBuf],
+    stars: Stars,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Created, String> {
+    // Stars move step by step, and the names are in the order of the time.
+    let mut paths = photos.to_vec();
+    paths.sort();
+    let stops: Vec<Option<f32>> = paths.iter().map(|path| exposure(path)).collect();
+    let middle = paths.len() / 2;
+
+    let _lock = MERGING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut series = Series::new(paths.clone());
+    let mut night = Night::new(paths.len(), middle);
+    let mut places = vec![Vec::new(); paths.len()];
+    let mut size = None;
+    for done in 0..paths.len() {
+        if !progress(0.5 * done as f32 / paths.len() as f32) {
+            return Err(CANCELLED.to_owned());
+        }
+        let i = (middle + done) % paths.len();
+        let photo = &series.load(i)?.photo;
+        let own = [photo.width, photo.height];
+        if *size.get_or_insert(own) != own {
+            return Err("All photos need to have the same size.".to_owned());
+        }
+        places[i] = find_stars(&photo.pixels, photo.width);
+        night.look(i, photo);
+    }
+    let size = size.ok_or(TOO_FEW)?;
+    let found = follow_stars(&places, size, middle);
+    if found.iter().flatten().count() < 2 {
+        return Err("The app did not find the same stars in these photos.".to_owned());
+    }
+    let (mut parts, mut left_out, mut small) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut used, mut main, mut bend) = (Vec::new(), 0, 0.0);
+    for (i, (found, own)) in found.into_iter().zip(night.small).enumerate() {
+        let name = file_name(&paths[i]);
+        let Some(movement) = found else {
+            left_out.push(name);
+            continue;
+        };
+        if i == middle {
+            main = parts.len();
+        }
+        bend = movement.bend;
+        // Cameras do what they say in the dark, where nothing else can be measured.
+        let difference = stops[i].zip(stops[middle]).map(|(own, main)| own - main);
+        parts.push(Part {
+            name,
+            exposure: Exposure {
+                matrix: movement.matrix,
+                stops: difference.unwrap_or(0.0),
+            },
+        });
+        small.push(own);
+        used.push(paths[i].clone());
+    }
+    night.small = small;
+    series.paths = used;
+    series.loaded = None;
+    let recipe = Recipe {
+        id: new_id(&paths),
+        size,
+        kind: Kind::Stars(stars),
+        main,
+        bend,
+        photos: parts,
+    };
+    let photo = series.add_nights(&recipe, stars, night, &|done| progress(0.5 + 0.45 * done))?;
+    if !progress(1.0) {
+        return Err(CANCELLED.to_owned());
+    }
+    finish(&series, &recipe, &photo, left_out)
 }
 
 /// The view changes a bit with the focus, from the first photo to the last one. All others show
@@ -828,6 +1053,7 @@ mod tests {
             size: [6, 4],
             kind: Kind::Hdr(Ghosts::High),
             main: 1,
+            bend: 0.0,
             photos: vec![part("b.ARW", 2.1), part("a.ARW", 0.0)],
         }
     }
@@ -841,6 +1067,15 @@ mod tests {
             ..recipe.clone()
         };
         assert_eq!(Recipe::parse(&text(&focus)), Ok(focus));
+        let stars = Recipe {
+            kind: Kind::Stars(Stars {
+                sharp_ground: false,
+                remove_satellites: true,
+            }),
+            bend: -0.031,
+            ..recipe.clone()
+        };
+        assert_eq!(Recipe::parse(&text(&stars)), Ok(stars));
         let main = recipe.main("/photos/a-HDR.rawpower".as_ref());
         assert_eq!(main, Path::new("/photos/a.ARW"));
     }
@@ -907,7 +1142,7 @@ mod tests {
     }
 
     /// Merges real photos, and writes the result next to them.
-    /// With `MERGE_KIND=focus`, as a focus stack.
+    /// With `MERGE_KIND=focus`, as a focus stack, or with `stars`.
     /// `MERGE_FOLDER=photos cargo test merge_real_photos -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -924,6 +1159,7 @@ mod tests {
         let start = std::time::Instant::now();
         let kind = match std::env::var("MERGE_KIND").as_deref() {
             Ok("focus") => Kind::Focus,
+            Ok("stars") => Kind::Stars(Stars::default()),
             _ => Kind::Hdr(Ghosts::Low),
         };
         let created = create(&photos, kind, &|_| true).unwrap();
@@ -950,8 +1186,8 @@ mod tests {
         picture.save(created.path.with_extension("jpg")).unwrap();
     }
 
-    /// Merges a photo again, and writes a part of it to target.
-    /// `MERGED_FILE=photo.rawpower PART=0.6,0.1 cargo test merged_details -- --ignored`
+    /// Merges a photo again, and writes parts of it to target, with the main photo above.
+    /// `MERGED_FILE=photo.rawpower PARTS="0.6,0.1 0.2,0.5" cargo test merged_details -- --ignored`
     #[test]
     #[ignore]
     fn merged_details() {
@@ -959,18 +1195,28 @@ mod tests {
             println!("MERGED_FILE not set, skipped");
             return;
         };
-        let part = std::env::var("PART").unwrap_or("0.5,0.5".to_owned());
-        let part: Vec<f64> = part.split(',').map(|v| v.parse().unwrap()).collect();
-        // Without a cache.
-        let photo = load(&path).unwrap();
-        let [left, top] = [part[0] * photo.width as f64, part[1] * photo.height as f64];
-        let picture = image::RgbImage::from_fn(1400, 800, |x, y| {
-            let (x, y) = (left as usize + x as usize, top as usize + y as usize);
-            let pixel =
-                photo.pixels[y.min(photo.height - 1) * photo.width + x.min(photo.width - 1)];
-            let shown = pixel.map(|v| DEFAULT_CURVE.apply(0.5 * v).min(1.0).powf(1.0 / 2.2));
-            image::Rgb(shown.map(|v| (v * 255.0) as u8))
-        });
-        picture.save("target/merged-details.png").unwrap();
+        set_cache(Some("target/merged-cache".into()));
+        let number =
+            |name: &str, usual: f32| std::env::var(name).map_or(usual, |v| v.parse().unwrap());
+        let (gain, zoom) = (number("GAIN", 0.5), number("ZOOM", 1.0));
+        let merged = load(&path).unwrap();
+        let main = raw::load(&Recipe::read(&path).unwrap().main(&path)).unwrap();
+        let parts = std::env::var("PARTS").unwrap_or("0.5,0.5".to_owned());
+        for (i, part) in parts.split(' ').enumerate() {
+            let part: Vec<f64> = part.split(',').map(|v| v.parse().unwrap()).collect();
+            let [left, top] = [part[0] * main.width as f64, part[1] * main.height as f64];
+            let picture = image::RgbImage::from_fn(1400, 1200, |x, y| {
+                let photo = [&main, &merged][y as usize / 600];
+                let x = left as usize + (x as f32 / zoom) as usize;
+                let y = top as usize + ((y % 600) as f32 / zoom) as usize;
+                let pixel =
+                    photo.pixels[y.min(photo.height - 1) * photo.width + x.min(photo.width - 1)];
+                let shown = pixel.map(|v| DEFAULT_CURVE.apply(gain * v).min(1.0).powf(1.0 / 2.2));
+                image::Rgb(shown.map(|v| (v * 255.0) as u8))
+            });
+            picture
+                .save(format!("target/merged-details-{i}.png"))
+                .unwrap();
+        }
     }
 }

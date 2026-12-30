@@ -6,17 +6,19 @@ Some scenes do not fit into one photo. Take several, and merge them:
 |---|---|---|
 | **HDR** | Have different exposures | Shows the bright sky and the dark ground |
 | **Focus stack** | Have a different focus | Is sharp from front to back |
+| **Stars** | Show the same night sky, one after the other | Has much less noise, and sharp stars |
 
 ## Merge them
 
 1.  Click the first photo in the list. Hold ++shift++ and click the last one. To add or remove
     a single photo, hold ++ctrl++ and click it.
 2.  Press ++ctrl+m++, or right-click one of them and choose "Merge photos…".
-3.  Choose "HDR" or "Focus stack". The app suggests one: HDR if the exposures differ.
-4.  Click "Create HDR photo" or "Create focus stack".
+3.  Choose "HDR", "Focus stack" or "Stars". The app suggests one: HDR if the exposures differ, and
+    stars if they are as long as at night.
+4.  Click the button "Create…".
 
 You can go on working in the meantime. The list shows the progress, and the new photo appears
-next to the others. It has a small symbol with "HDR" or "Focus" in its corner.
+next to the others. It has a small symbol with "HDR", "Focus" or "Stars" in its corner.
 
 !!! tip "Similar photos"
 
@@ -70,6 +72,37 @@ sharpest.
 
 The view gets a bit wider or narrower with the focus. The new photo shows the narrowest one. More
 photos take longer: 31 photos with 17 megapixels took about half a minute on a laptop.
+
+## Stars
+
+Photos of the night sky have much noise, and with a long exposure, the stars become lines. Take many
+short exposures instead. The app moves them so that the stars meet, and takes the average. With 10
+photos, there is about a third of the noise, and faint stars become visible.
+
+- Use a tripod, and do not touch the camera between the photos.
+- Use the same exposure for all photos. Common are 5 to 20 seconds with a wide lens, an open aperture
+  and a high ISO.
+- Take at least 5 photos, better 10 to 30, without long breaks.
+- Do not rename single photos. The app expects them in the order of their names.
+- Choose RAW. The dark parts of JPEGs have lost too much.
+
+The new photo shows the view of the photo in the middle of the series. Close to the edges, fewer photos
+overlap, so there is a bit more noise. 10 photos with 24 megapixels took about half a minute on a
+laptop.
+
+| Option | What it does |
+|---|---|
+| **Sharp ground** | The ground stays where it is while the stars are moved. The app finds the ground by itself. Turn it off if there is only sky, or if your camera followed the stars |
+| **Remove satellites and planes** | Leaves out what is bright in only one photo. This needs at least four photos |
+
+To change them later, select the merged photo, and press ++ctrl+m++ again. Your edits stay.
+
+Bright pixels of the sensor are removed as well, if there are at least five photos. You do not need dark
+frames, and the app cannot use them.
+
+!!! tip "Edit the new photo"
+
+    It looks as dark as a single one. Raise "Exposure" and "Contrast" to bring out the Milky Way.
 
 ## Keep the original photos
 

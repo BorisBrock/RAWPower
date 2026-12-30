@@ -147,7 +147,7 @@ impl Near {
 }
 
 /// The highest value within `reach` areas in each direction.
-fn highest(values: &[f32], width: usize, reach: usize) -> Vec<f32> {
+pub(crate) fn highest(values: &[f32], width: usize, reach: usize) -> Vec<f32> {
     let height = values.len() / width;
     let around = |at: usize, size: usize| at.saturating_sub(reach)..(at + reach + 1).min(size);
     let max = |values: &mut dyn Iterator<Item = f32>| values.fold(0.0, f32::max);

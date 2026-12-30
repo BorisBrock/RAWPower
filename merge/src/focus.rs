@@ -21,7 +21,7 @@ const ENOUGH: usize = 5;
 /// fault: the part of their light, and in addition to that.
 const HOT: [f32; 2] = [0.03, 0.001];
 /// Single areas that differ from those around them are errors. This is how far these are.
-const EVEN: usize = 2;
+pub(crate) const EVEN: usize = 2;
 /// How much sharper than the usual photo the sharpest one has to be, so that it is not chosen
 /// by noise, and so that this is certain.
 const CERTAIN: [f32; 2] = [1.5, 2.5];
@@ -84,7 +84,7 @@ impl HotPixels {
 
 /// The average of the pixels at a distance of two, as the colours of a hot pixel have spread to
 /// its neighbours.
-fn ring(pixels: &[[f32; 3]], [width, height]: [usize; 2], i: usize) -> [f32; 3] {
+pub(crate) fn ring(pixels: &[[f32; 3]], [width, height]: [usize; 2], i: usize) -> [f32; 3] {
     const RING: [[isize; 2]; 12] = [
         [-2, -1],
         [-2, 0],
@@ -256,7 +256,7 @@ pub fn sharpest(photos: &[(&Sharpness, Matrix)], main: usize) -> Vec<u16> {
 
 /// Continues what is certain into the areas around it. Gets values times how certain they are,
 /// and that.
-fn fill(found: Layer<2>) -> Vec<u16> {
+pub(crate) fn fill(found: Layer<2>) -> Vec<u16> {
     let mut levels = vec![found];
     while let Some(last) = levels.last()
         && last.width.max(last.height) > 1
@@ -300,10 +300,10 @@ pub struct FocusMerger {
     levels: Vec<Layer<3>>,
 }
 
-struct Layer<const N: usize> {
-    width: usize,
-    height: usize,
-    pixels: Vec<[f32; N]>,
+pub(crate) struct Layer<const N: usize> {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<[f32; N]>,
 }
 
 impl FocusMerger {
