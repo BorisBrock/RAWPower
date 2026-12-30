@@ -23,6 +23,7 @@ use rawler::{
 use crate::{
     jpeg, lens,
     merged::{self, Kind, Recipe},
+    variants,
 };
 
 /// A name and its value.
@@ -104,6 +105,12 @@ impl InfoLoader {
 }
 
 pub fn read(path: &Path) -> Info {
+    if let Some(number) = variants::number(path) {
+        let mut info = read(&variants::original(path));
+        let row = ("Variant", number.to_string());
+        info.file.insert(info.file.len().min(1), row);
+        return info;
+    }
     if merged::is_merged(path) {
         return read_merged(path);
     }
@@ -235,6 +242,7 @@ fn jpeg_metadata(exif: Vec<u8>) -> Option<RawMetadata> {
 
 /// What the camera has saved, in the form for writing it to another file.
 pub fn metadata(path: &Path) -> Option<RawMetadata> {
+    let path = &*variants::original(path);
     // Some unusual files make rawler panic; that must not end the thread.
     let main = Recipe::read(path).ok().map(|recipe| recipe.main(path));
     let path = main.as_deref().unwrap_or(path);

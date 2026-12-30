@@ -26,6 +26,7 @@ use crate::{
     preview::{self, THUMBNAIL_SIZE},
     sidecar::Look,
     tools::LUT_STRENGTH,
+    variants::original,
 };
 
 const JPEG_QUALITY: u8 = 85;
@@ -363,8 +364,9 @@ fn cache_file(cache: &Path, photo: &Path) -> Option<PathBuf> {
 }
 
 /// The name depends on the photo's path, size and time, so that changed photos
-/// are not mixed up with what was cached for them before.
+/// are not mixed up with what was cached for them before. Variants share it with their photo.
 pub fn cache_name(photo: &Path, version: u32) -> Option<String> {
+    let photo = &*original(photo);
     let metadata = fs::metadata(photo).ok()?;
     let mut hasher = DefaultHasher::new();
     version.hash(&mut hasher);

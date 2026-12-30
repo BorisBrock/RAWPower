@@ -2375,6 +2375,143 @@ fn rejected_photos_are_moved_to_the_trash() {
 }
 
 #[test]
+fn variants_are_edited_rated_and_trashed_on_their_own() {
+    let folder = rating_folder("variants");
+    let trash = folder.0.join("trash");
+    fs::create_dir(&trash).unwrap();
+    let path = |name: &str| folder.0.join(name);
+    let choose = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    let create = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(name).click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Create variant").click();
+        h.run_steps(3);
+    };
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    wait_until(&mut h, |app| !app.library.is_grouping());
+    choose(&mut h, "b.ARW");
+    h.state_mut().library.rate(4);
+    choose(&mut h, "b.ARW");
+    h.state_mut().values[0] = 1.0;
+
+    // It starts with the same edits and stars, and is opened.
+    create(&mut h, "b.ARW");
+    assert_eq!(current(&h), "b.ARW (Variant 1)");
+    assert_eq!(h.state().values[0], 1.0);
+    // Nothing has to be compared again.
+    assert!(!h.state().library.is_grouping());
+    assert_eq!(h.state().library.group_sizes(), [5]);
+    h.state_mut().values[0] = 2.0;
+    // Variants of variants are not different from others.
+    create(&mut h, "b.ARW (Variant 1)");
+    assert_eq!(current(&h), "b.ARW (Variant 2)");
+    assert_eq!(h.state().values[0], 2.0);
+    let shown = h.state().library.shown_paths();
+    let shown: Vec<_> = shown.iter().map(|path| crate::file_name(path)).collect();
+    let expected = [
+        "a.ARW",
+        "b.ARW",
+        "b.ARW (Variant 1)",
+        "b.ARW (Variant 2)",
+        "c.ARW",
+        "d.ARW",
+    ];
+    assert_eq!(shown, expected);
+    // Pasting to all does not make the variants the same.
+    let scopes = h.state().library.paste_scopes(&path("b.ARW"));
+    assert_eq!(scopes.last().unwrap().1.len(), 3);
+    // Without any edits and stars, it is still there after a restart.
+    h.state_mut().reset_edits();
+    h.state_mut().library.rate(0);
+    h.run_steps(3);
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+    // This one has lost its photo.
+    fs::write(path("x.ARW.variant-1.rawpower.json"), "{}").unwrap();
+
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    assert_eq!(h.state().library.photo_count(), 6);
+    let first = path("b.ARW.variant-1");
+    let second = path("b.ARW.variant-2");
+    assert_eq!(crate::sidecar::load(&path("b.ARW")).unwrap().values[0], 1.0);
+    assert_eq!(crate::sidecar::load(&first).unwrap().values[0], 2.0);
+    assert_eq!(crate::sidecar::load_mark(&first).stars, 4);
+    assert_eq!(crate::sidecar::load(&second).unwrap(), Default::default());
+    assert_eq!(crate::sidecar::load_mark(&second).stars, 0);
+
+    // The photo stays as long as one of its variants does.
+    let reject = |h: &mut Harness<'_, App>, name: &str| {
+        choose(h, name);
+        h.state_mut().library.toggle_rejected();
+        h.run_steps(3);
+    };
+    let empty_trash = |h: &mut Harness<'_, App>| {
+        choose(h, "Filter");
+        choose(h, "Move rejected to trash…");
+        h.run_steps(3);
+    };
+    reject(&mut h, "b.ARW");
+    empty_trash(&mut h);
+    h.get_by_label("No photo can be moved to the trash");
+    choose(&mut h, "Cancel");
+    reject(&mut h, "b.ARW (Variant 2)");
+    empty_trash(&mut h);
+    h.get_by_label("Move 1 rejected photo to the trash?");
+    h.get_by_label("1 rejected photo stays, as you keep a variant of it.");
+    choose(&mut h, "Move to trash");
+    wait_until(&mut h, |app| app.library.photo_count() == 5);
+    assert!(path("b.ARW").exists() && !crate::sidecar::sidecar(&second).exists());
+    assert!(trash.join("b.ARW.variant-2.rawpower.json").exists());
+
+    reject(&mut h, "b.ARW (Variant 1)");
+    empty_trash(&mut h);
+    choose(&mut h, "Move to trash");
+    wait_until(&mut h, |app| app.library.photo_count() == 3);
+    assert!(h.state().warning.is_none());
+    assert!(!path("b.ARW").exists() && !crate::sidecar::sidecar(&first).exists());
+    assert!(trash.join("b.ARW").exists());
+}
+
+/// Also writes a picture of the list to target.
+#[test]
+#[ignore]
+fn variants_have_the_pixels_of_their_photo() {
+    let folder = Folder::new("variant-pixels");
+    let image = image::RgbImage::from_pixel(600, 400, image::Rgb([100, 60, 60]));
+    image.save(folder.0.join("a.jpg")).unwrap();
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    h.state_mut().library.rate(5);
+    h.get_by_label("a.jpg").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Create variant").click();
+    h.run_steps(3);
+    assert_eq!(current(&h), "a.jpg (Variant 1)");
+    h.state_mut().values[0] = 1.0;
+    let file = export(&mut h, Options::default(), "a-variant-1.jpg");
+    assert_eq!((file.width(), file.height()), (600, 400));
+    assert!(file.to_rgb8().get_pixel(300, 200)[0] > 110);
+    wait_until(&mut h, |app| {
+        let loader = app.loader.as_ref().unwrap();
+        loader.is_complete(app.current.as_ref().unwrap()) && app.library.loaded_count() == 2
+    });
+    h.state_mut().library.toggle_rejected();
+    h.get_by_label("Filter").click();
+    h.run_steps(3);
+    h.get_by_label("Show rejected (1)").click();
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    wait_until(&mut h, |app| app.library.loaded_count() == 2);
+    h.run_steps(20);
+    h.render().unwrap().save("target/variants.png").unwrap();
+}
+
+#[test]
 fn photos_that_cannot_be_trashed_stay() {
     // Without the folder that stands in for the trash.
     let folder = rating_folder("no-trash");

@@ -41,6 +41,7 @@ use crate::{
     sidecar::{self, Author, Edits, MAX_STARS, Mark},
     thumbnails,
     tools::{self, DENOISE, SETTINGS, UNEDITED},
+    variants,
 };
 
 /// Long edge of a picture for the agent. More would cost it more, and is often scaled down anyway.
@@ -59,7 +60,8 @@ const PATIENCE: Duration = Duration::from_secs(35);
 const INSTRUCTIONS: &str = "\
 Raw Power develops RAW photos and JPEGs, and HDR photos, focus stacks and star photos \
 that the user has merged from them (.rawpower). Edits are saved next to each photo; the \
-photos themselves never change. Name photos as list_photos does.
+photos themselves never change. Name photos as list_photos does. An entry with `variant` is the same \
+photo as the one before, which the user edits in another way.
 
 A good way to develop a folder:
 1. list_photos. Photos with the same `group` show nearly the same.
@@ -84,7 +86,8 @@ restore takes back all you did to a photo. If a tool returns `remaining`, call i
 type Stamp = (u64, Option<SystemTime>);
 
 fn stamp(photo: &Path) -> Stamp {
-    fs::metadata(photo).map_or((0, None), |data| (data.len(), data.modified().ok()))
+    fs::metadata(variants::original(photo))
+        .map_or((0, None), |data| (data.len(), data.modified().ok()))
 }
 
 struct Loaded {
@@ -163,7 +166,8 @@ impl Agent {
         let path: PathBuf = (self.root.join(name).components())
             .filter(|part| *part != Component::CurDir)
             .collect();
-        let real = fs::canonicalize(&path).map_err(|_| format!("There is no “{name}”"))?;
+        let real = fs::canonicalize(variants::original(&path))
+            .map_err(|_| format!("There is no “{name}”"))?;
         let climbs = path.components().any(|part| part == Component::ParentDir);
         if climbs || !real.starts_with(&self.root) {
             return Err(format!("“{name}” is outside of the folder you may use"));
@@ -178,8 +182,12 @@ impl Agent {
 
     fn find_photo(&self, name: &str) -> Result<PathBuf, String> {
         let path = self.find(name)?;
-        if path.is_file()
-            && (library::is_raw(&path) || jpeg::is_jpeg(&path) || merged::is_merged(&path))
+        // A variant only has a file with edits.
+        let is_there = match variants::number(&path) {
+            Some(_) => sidecar::sidecar(&path).is_file(),
+            None => path.is_file(),
+        };
+        if is_there && (library::is_raw(&path) || jpeg::is_jpeg(&path) || merged::is_merged(&path))
         {
             Ok(path)
         } else {
@@ -338,6 +346,9 @@ impl Agent {
             let mut entry = json!({"file": self.name(path), "group": listed.group});
             for (name, value) in &listed.about {
                 entry[name.to_lowercase().replace(' ', "_")] = value.clone().into();
+            }
+            if let Some(number) = variants::number(path) {
+                entry["variant"] = number.into();
             }
             let [edits, rating] = sidecar::authors(path);
             entry["edited_by"] = author_to_json(edits);
@@ -1405,6 +1416,14 @@ mod tests {
         assert_eq!(rest["photos"][0]["file"], "trip/b.jpg");
         // They are the same, so they belong together.
         assert_eq!(rest["photos"][0]["group"], list["photos"][0]["group"]);
+
+        fs::write(folder.photo("a.jpg.variant-1.rawpower.json"), "{}").unwrap();
+        let list = ask(&mut agent, "list_photos", json!({"folder": "trip"}));
+        assert_eq!(list["photos"][1]["file"], "trip/a.jpg.variant-1");
+        assert_eq!(list["photos"][1]["variant"], 1);
+        assert!(agent.find_photo("trip/a.jpg.variant-1").is_ok());
+        assert!(agent.find_photo("trip/a.jpg.variant-2").is_err());
+        fs::remove_file(folder.photo("a.jpg.variant-1.rawpower.json")).unwrap();
 
         let inside = folder.photo("a.jpg").canonicalize().unwrap();
         assert!(agent.find_photo(inside.to_str().unwrap()).is_ok());

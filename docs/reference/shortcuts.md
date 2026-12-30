@@ -31,7 +31,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |
 | Paste edits to several photos | ++ctrl+shift+v++ |
-| Rate, reject, merge, copy, paste, reset or export | Right-click in the list |
+| Rate, reject, merge, copy, paste, reset, create a [variant](../guide/variants.md) or export | Right-click in the list |
 
 ## Import
 

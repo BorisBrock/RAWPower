@@ -31,6 +31,8 @@ At first, the tools that you have used are checked. They **replace** the same to
 photos. Tools without a check mark stay as they are. To paste only the white balance, for example,
 click "None", and then check "White balance".
 
+[Variants](variants.md) of the photo you have copied from are left out, unless you choose "This photo".
+
 If you check a tool that you have not used, it is reset in the other photos.
 
 ++ctrl+z++ takes all of it back in one step.

@@ -33,7 +33,7 @@ chosen folder and in the folders directly inside. Photos you have renamed are no
 
 - RAW photos and JPEGs from all folders on the card. They all go into one folder.
 - A RAW photo and a JPEG with the same name count as one photo.
-- Edits and ratings that Raw Power has saved next to a photo.
+- Edits, ratings and [variants](variants.md) that Raw Power has saved next to a photo.
 
 !!! warning "Videos are not copied"
 

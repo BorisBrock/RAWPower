@@ -31,6 +31,7 @@ use crate::{
     profile::{DEFAULT_CURVE, ToneCurve},
     raw::{self, Exposed, Photo, SameColors},
     thumbnails::prune,
+    variants::original,
 };
 
 const EXTENSION: &str = "rawpower";
@@ -196,7 +197,9 @@ pub fn set_cache(folder: Option<PathBuf>) {
 }
 
 pub fn is_merged(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == EXTENSION)
+    original(path)
+        .extension()
+        .is_some_and(|ext| ext == EXTENSION)
 }
 
 /// What to show on a merged photo. Only looks at its name, so it is fast.
@@ -217,7 +220,7 @@ impl Recipe {
         if !is_merged(path) {
             return Err("This is not a merged photo.".to_owned());
         }
-        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let text = fs::read_to_string(original(path)).map_err(|e| e.to_string())?;
         Self::parse(&text)
     }
 

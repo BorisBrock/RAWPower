@@ -29,6 +29,7 @@ use crate::{
     lens::{self, IDENTITY, Lens},
     merged, preview,
     profile::{ToneCurve, tone_curve},
+    variants::original,
 };
 
 /// A decoded photo in linear sRGB, not yet rotated.
@@ -77,6 +78,7 @@ pub struct Mosaic {
 }
 
 pub fn load(path: &Path) -> Result<Photo, String> {
+    let path = &*original(path);
     // Some unusual files make rawler panic; that must not end the app.
     let decode = if merged::is_merged(path) {
         merged::load
@@ -114,6 +116,7 @@ pub fn exposed(path: &Path, colors: Option<SameColors>) -> Result<Exposed, Strin
 
 /// Width and height that `load` will return, without decoding the photo.
 pub fn size(path: &Path) -> Option<(usize, usize)> {
+    let path = &*original(path);
     if merged::is_merged(path) {
         return merged::size(path);
     }
@@ -152,6 +155,7 @@ pub fn denoised(
     path: &Path,
     denoise: impl FnOnce(&Mosaic) -> Result<Vec<[f32; 3]>, String>,
 ) -> Result<Vec<[f32; 3]>, String> {
+    let path = &*original(path);
     let source = RawSource::new(path).map_err(|e| e.to_string())?;
     let decoder = rawler::get_decoder(&source).map_err(|e| e.to_string())?;
     let mut raw = decoder

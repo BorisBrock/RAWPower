@@ -25,6 +25,7 @@ use crate::{
     file_name, jpeg,
     library::is_raw,
     sidecar::{objects_file, sidecar},
+    variants,
 };
 
 /// Enough for a smooth progress bar.
@@ -124,6 +125,15 @@ struct Part {
     size: u64,
 }
 
+impl Part {
+    /// Whether these are edits of this photo, or of a variant of it.
+    fn belongs_to(&self, photo: &Self) -> bool {
+        let photo = photo.ending.as_encoded_bytes();
+        let rest = self.ending.as_encoded_bytes().strip_prefix(photo);
+        rest.is_some_and(|rest| rest.starts_with(b"."))
+    }
+}
+
 /// What the user sees as one photo: a RAW file, its JPEG copy and the edits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
@@ -176,6 +186,8 @@ pub fn find(root: &Path, search: &Search) -> io::Result<Found> {
     let mut found = Found::default();
     let mut folders = vec![(root.to_owned(), 0, false)];
     let mut pictures: BTreeMap<(PathBuf, OsString), Vec<PathBuf>> = BTreeMap::new();
+    // Numbers of the variants of each photo.
+    let mut variants: HashMap<PathBuf, Vec<u32>> = HashMap::new();
     while let Some((folder, depth, only_videos)) = folders.pop() {
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
@@ -212,6 +224,10 @@ pub fn find(root: &Path, search: &Search) -> io::Result<Found> {
             } else if has_extension(&path, &VIDEOS) {
                 found.videos += 1;
             } else if only_videos {
+            } else if let Some(variant) = variants::from_sidecar(&path) {
+                let photo = variants::original(&variant).into_owned();
+                let numbers = variants.entry(photo).or_default();
+                numbers.extend(variants::number(&variant));
             } else if has_extension(&path, &HEIFS) {
                 found.heifs += 1;
             } else if (is_raw(&path) || jpeg::is_jpeg(&path))
@@ -230,7 +246,7 @@ pub fn find(root: &Path, search: &Search) -> io::Result<Found> {
         if search.is_stopped() {
             break;
         }
-        match picture(stem, files) {
+        match picture(stem, files, &variants) {
             Ok(picture) => found.pictures.push(picture),
             Err(_) => found.unreadable += 1,
         }
@@ -238,23 +254,34 @@ pub fn find(root: &Path, search: &Search) -> io::Result<Found> {
     Ok(found)
 }
 
-fn picture(stem: OsString, mut files: Vec<PathBuf>) -> io::Result<Picture> {
+fn picture(
+    stem: OsString,
+    mut files: Vec<PathBuf>,
+    variants: &HashMap<PathBuf, Vec<u32>>,
+) -> io::Result<Picture> {
     // The RAW file first, as it is the one to show.
     files.sort_by_key(|path| (!is_raw(path), path.clone()));
     let (mut photos, mut edits) = (Vec::new(), Vec::new());
     for path in &files {
         let mut ending = OsString::from(".");
         ending.push(path.extension().unwrap_or_default());
-        for name in [sidecar, objects_file] {
-            let file = name(path);
-            match fs::metadata(&file) {
-                Ok(metadata) => edits.push(Part {
-                    ending: name(Path::new(&ending)).into(),
-                    path: file,
-                    size: metadata.len(),
-                }),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+        let mut versions = vec![(path.clone(), PathBuf::from(&ending))];
+        for number in variants.get(path).into_iter().flatten() {
+            let variant = |photo: &Path| variants::path(photo, *number);
+            versions.push((variant(path), variant(Path::new(&ending))));
+        }
+        for (photo, ending) in versions {
+            for name in [sidecar, objects_file] {
+                let file = name(&photo);
+                match fs::metadata(&file) {
+                    Ok(metadata) => edits.push(Part {
+                        ending: name(&ending).into(),
+                        path: file,
+                        size: metadata.len(),
+                    }),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
         photos.push(Part {
@@ -367,11 +394,17 @@ fn place<'a>(picture: &'a Picture, folder: &Path) -> Vec<(&'a Part, PathBuf)> {
             if exists(&file) {
                 return is_same(part, &file);
             }
+            let mut own = picture.edits.iter().filter(|edits| edits.belongs_to(part));
+            let is_free = own.all(|edits| {
+                let file = target(number, edits);
+                !exists(&file) || is_same(edits, &file)
+            });
             // Edits without a photo would become those of this one.
-            [sidecar(&file), objects_file(&file)].iter().all(|edits| {
-                let mut own = picture.edits.iter();
-                !exists(edits) || own.any(|e| target(number, e) == *edits && is_same(e, edits))
-            })
+            is_free
+                && [sidecar(&file), objects_file(&file)].iter().all(|edits| {
+                    let mut own = picture.edits.iter();
+                    !exists(edits) || own.any(|e| target(number, e) == *edits && is_same(e, edits))
+                })
         })
     };
     let number = (1..).find(|number| fits(*number)).unwrap_or(1);
@@ -382,9 +415,7 @@ fn place<'a>(picture: &'a Picture, folder: &Path) -> Vec<(&'a Part, PathBuf)> {
     let photos = missing(&picture.photos);
     let mut files = missing(&picture.edits);
     // The user may have removed the edits of those that are there.
-    files.retain(|(_, edits)| {
-        (photos.iter()).any(|(_, photo)| [sidecar(photo), objects_file(photo)].contains(edits))
-    });
+    files.retain(|(edits, _)| photos.iter().any(|(photo, _)| edits.belongs_to(photo)));
     // The edits first. If the import is interrupted, a photo is never without them.
     files.extend(photos);
     files
@@ -725,6 +756,38 @@ mod tests {
         assert_eq!(found.pictures[0].size(), 15);
         assert_eq!((found.videos, found.heifs, found.unreadable), (2, 1, 0));
         assert!(find(&folder.0.join("missing"), &Search::default()).is_err());
+    }
+
+    #[test]
+    fn variants_are_copied_with_their_photo() {
+        let folder = Folder::new("variants");
+        folder.write("card/a.ARW", "raw");
+        folder.write("card/a.ARW.variant-1.rawpower.json", "one");
+        folder.write("card/a.ARW.variant-3.rawpower.json", "three");
+        folder.write("card/a.ARW.variant-3.rawpower.objects.json", "objects");
+        folder.write("card/gone.ARW.variant-1.rawpower.json", "alone");
+        assert_eq!(folder.import().copied, 1);
+        let names = [
+            "a.ARW",
+            "a.ARW.variant-1.rawpower.json",
+            "a.ARW.variant-3.rawpower.json",
+            "a.ARW.variant-3.rawpower.objects.json",
+        ];
+        assert_eq!(folder.names("photos/new"), names);
+        assert_eq!(folder.import().skipped, 1);
+
+        // Another variant that has lost its photo is neither replaced nor used.
+        fs::remove_file(folder.0.join("photos/new/a.ARW")).unwrap();
+        folder.write("photos/new/a.ARW.variant-1.rawpower.json", "other");
+        assert_eq!(folder.import().copied, 1);
+        assert_eq!(
+            folder.read("photos/new/a.ARW.variant-1.rawpower.json"),
+            "other"
+        );
+        assert_eq!(
+            folder.read("photos/new/a-2.ARW.variant-1.rawpower.json"),
+            "one"
+        );
     }
 
     #[test]

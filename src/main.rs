@@ -63,10 +63,12 @@ mod tests;
 mod theme;
 mod thumbnails;
 mod tools;
+mod variants;
 mod viewer;
 mod workspace;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
@@ -107,7 +109,7 @@ use picker::{Area, Picker, Picking};
 use retouch::{Removing, Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::{FIRST_STEPS, HELP, SettingsDialog};
-use sidecar::{Done, Edits, Saver};
+use sidecar::{Done, Edits, Mark, Saver};
 use smart::{MaskFinder, Outcome, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
@@ -306,6 +308,8 @@ struct App {
     settled: Edits,
     /// Rejected photos, while asking whether to move them to the trash.
     confirm_trash: Option<Vec<PathBuf>>,
+    /// How many rejected photos stay, as variants of them do.
+    kept_for_variants: usize,
     /// Finds out which of these are part of merged photos that stay.
     needed: Option<mpsc::Receiver<Vec<PathBuf>>>,
     /// What to tell the user about that.
@@ -389,6 +393,7 @@ impl App {
             redo: Vec::new(),
             settled: Edits::default(),
             confirm_trash: None,
+            kept_for_variants: 0,
             needed: None,
             needed_text: None,
             warning: None,
@@ -595,6 +600,7 @@ impl App {
             Some(EditsRequest::Paste) => self.paste_edits(),
             Some(EditsRequest::PasteMore) => self.open_paste(),
             Some(EditsRequest::Reset) => self.reset_edits(),
+            Some(EditsRequest::Variant) => self.create_variant(ctx),
             None => {}
         }
         self.show_paste_dialog(ctx);
@@ -1643,9 +1649,40 @@ impl App {
         }
     }
 
+    /// Adds a copy of the current photo to the list that can be edited on its own, and opens it.
+    fn create_variant(&mut self, ctx: &egui::Context) {
+        let Some(current) = self.current.clone() else {
+            return;
+        };
+        self.finish_crop(Some(Action::Done));
+        self.record_changes();
+        self.save();
+        let Some((path, mark)) = self.library.new_variant(&current) else {
+            return;
+        };
+        self.replace_edits(path.clone(), self.current_edits());
+        self.library.insert(&path, mark);
+        self.library.select_path(&path);
+        self.update_current(ctx);
+        ctx.request_repaint();
+    }
+
     /// Asks how to merge the selected photos, or to change a merged one.
     fn open_merge(&mut self, ctx: &egui::Context) {
-        let photos = self.library.selected_paths();
+        let selected = self.library.selected_paths();
+        if let [photo] = selected.as_slice()
+            && merged::is_merged(photo)
+            && variants::number(photo).is_some()
+        {
+            self.merge_status = Some(
+                "To change a merged photo, select the photo itself, not a variant.".to_owned(),
+            );
+            return;
+        }
+        // Variants have the same pixels, and are next to their photo.
+        let originals = selected.iter().map(|photo| variants::original(photo));
+        let mut photos: Vec<PathBuf> = originals.map(Cow::into_owned).collect();
+        photos.dedup();
         let task = match photos.as_slice() {
             // The list shows the progress of the others.
             _ if self.merging.is_some() => return,
@@ -1690,7 +1727,7 @@ impl App {
                     edits.values[TONE_MAPPING] = NEW_HDR;
                 }
                 self.replace_edits(path.clone(), edits);
-                self.library.insert(&path);
+                self.library.insert(&path, Mark::default());
                 // Unless the user has gone on with another photo.
                 if self.current == open {
                     self.library.select_path(&path);
@@ -1699,10 +1736,13 @@ impl App {
                 Some(merge_dialog::created_text(&created))
             }
             Merged::Changed(path) => {
-                if let Some(loader) = &mut self.loader {
-                    loader.forget(&path);
+                // Its variants have the same pixels.
+                for photo in self.library.with_variants(&path) {
+                    if let Some(loader) = &mut self.loader {
+                        loader.forget(&photo);
+                    }
+                    self.library.refresh(&photo);
                 }
-                self.library.refresh(&path);
                 Some(format!("{} merged again", file_name(&path)))
             }
             Merged::Cancelled => None,
@@ -1861,7 +1901,7 @@ impl App {
     }
 
     fn ask_for_trash(&mut self, ctx: &egui::Context) {
-        let rejected = self.library.rejected_paths();
+        let (rejected, kept) = self.library.paths_to_trash();
         let (sender, receiver) = mpsc::channel();
         let (photos, removed) = (self.library.all_paths(), rejected.iter().cloned().collect());
         let ctx = ctx.clone();
@@ -1873,6 +1913,7 @@ impl App {
         self.needed = Some(receiver);
         self.needed_text = None;
         self.confirm_trash = Some(rejected);
+        self.kept_for_variants = kept;
     }
 
     fn show_trash_dialog(&mut self, ctx: &egui::Context) {
@@ -1890,6 +1931,7 @@ impl App {
         let modal = egui::Modal::new("trash".into()).show(ctx, |ui| {
             ui.set_width(360.0);
             let title = match photos.len() {
+                0 => "No photo can be moved to the trash".to_owned(),
                 1 => "Move 1 rejected photo to the trash?".to_owned(),
                 count => format!("Move {count} rejected photos to the trash?"),
             };
@@ -1897,14 +1939,31 @@ impl App {
             ui.add_space(4.0);
             let text = "This includes their edits and ratings. JPEG copies of RAW photos stay. \
                 You can restore the photos from the trash of your system.";
-            ui.label(RichText::new(text).color(theme::text_dim()));
+            if !photos.is_empty() {
+                ui.label(RichText::new(text).color(theme::text_dim()));
+            }
+            let is_variant = |photo: &PathBuf| variants::number(photo).is_some();
+            if photos.iter().any(is_variant) {
+                ui.add_space(4.0);
+                let text = "Of a variant, only its edits and rating are moved.";
+                ui.label(RichText::new(text).color(theme::text_dim()));
+            }
+            if self.kept_for_variants > 0 {
+                ui.add_space(4.0);
+                let text = match self.kept_for_variants {
+                    1 => "1 rejected photo stays, as you keep a variant of it.".to_owned(),
+                    count => format!("{count} rejected photos stay, as you keep variants of them."),
+                };
+                ui.label(RichText::new(text).color(theme::accent()));
+            }
             if let Some(text) = &self.needed_text {
                 ui.add_space(4.0);
                 ui.label(RichText::new(text).color(theme::accent()));
             }
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                confirmed = ui.button("Move to trash").clicked();
+                let button = Button::new("Move to trash");
+                confirmed = ui.add_enabled(!photos.is_empty(), button).clicked();
                 cancelled = ui.button("Cancel").clicked();
             });
         });
@@ -1936,6 +1995,17 @@ impl App {
         self.library.remove(trashed);
         self.update_current(ctx);
         self.edits.retain(|path, _| !trashed.contains(path));
+        // A new variant can get the path of one that is gone, but not its history.
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            match step {
+                Undo::CopiedDust(photos) => photos.retain(|(path, _)| !trashed.contains(path)),
+                Undo::Pasted(photos) => photos.retain(|(path, _)| !trashed.contains(path)),
+                Undo::Rating | Undo::Edits(..) => {}
+            }
+        }
+        for steps in [&mut self.undo, &mut self.redo] {
+            steps.retain(|step| !matches!(step, Undo::Edits(path, _) if trashed.contains(path)));
+        }
         ctx.request_repaint();
     }
 
@@ -2940,11 +3010,15 @@ fn is_typing(ctx: &egui::Context) -> bool {
     focused.is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
 }
 
+/// As the user should see it.
 fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+    let file = variants::original(path);
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    let name = name.to_string_lossy().into_owned();
+    match variants::number(path) {
+        Some(number) => format!("{name} ({})", variants::label(number)),
+        None => name,
+    }
 }
 
 const EXPORT_NAME: &str = "Export…";

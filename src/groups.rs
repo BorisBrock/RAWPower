@@ -292,7 +292,7 @@ impl Groups {
         }
     }
 
-    /// Keeps only these photos.
+    /// Keeps only these photos. One that is there twice gets a copy in the same groups.
     pub fn keep(&mut self, left: &[usize]) {
         for groups in [
             &mut self.similar,

@@ -76,4 +76,5 @@ trash…" in the filter menu, and confirm. The app warns you if a
 
 This moves **all** rejected photos of the folder to the trash of your system,
 with their edits and ratings. You can restore them from there. If the camera
-saved a JPEG copy of a RAW photo, the copy stays in the folder.
+saved a JPEG copy of a RAW photo, the copy stays in the folder. A photo also stays if you
+keep a [variant](variants.md) of it.

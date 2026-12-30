@@ -27,6 +27,7 @@ use crate::{
     lut::LutName,
     perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
     tools::{NEWEST_VERSION, SETTINGS, UNEDITED, Values},
+    variants,
 };
 
 /// Everything the user changed on a photo.
@@ -860,6 +861,10 @@ fn update(photo: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> Result<
     };
     content.remove("version");
     change(&mut content);
+    if variants::number(photo).is_some() {
+        // Without the file, there would be no variant.
+        content.insert("variant".to_owned(), json!(true));
+    }
     if content.is_empty() {
         match fs::remove_file(&file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
@@ -905,11 +910,17 @@ pub enum Done {
     Trashed(PathBuf, Result<(), String>),
 }
 
-/// Moves a photo and the files with its edits to the trash of the system.
+/// Moves a photo and the files with its edits to the trash of the system. Of a variant, there are
+/// only the edits.
 fn trash(photo: &Path) -> Result<(), String> {
     let failed = |error: String| format!("Could not move it to the trash: {error}");
-    move_to_trash(photo).map_err(failed)?;
-    for file in [sidecar(photo), objects_file(photo)] {
+    let edits = sidecar(photo);
+    if variants::number(photo).is_none() {
+        move_to_trash(photo).map_err(failed)?;
+    } else if edits.exists() {
+        move_to_trash(&edits).map_err(failed)?;
+    }
+    for file in [edits, objects_file(photo)] {
         if file.exists() {
             // Harmless, and the photo is gone already.
             let _ = move_to_trash(&file);

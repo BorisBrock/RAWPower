@@ -24,6 +24,7 @@ use crate::{
     resize::limited,
     sidecar::{self, Edits},
     tools::{DENOISE, GRAIN, GRAIN_SIZE, shader_values},
+    variants,
 };
 
 /// A choice in the dialog, which is saved by its name.
@@ -256,9 +257,13 @@ impl Options {
     /// the files of this export, which never replace each other.
     fn target(&self, photo: &Path, written: &HashSet<PathBuf>) -> Option<PathBuf> {
         let folder = self.folder_for(photo);
-        let stem = photo.file_stem().unwrap_or(photo.as_os_str());
+        let original = variants::original(photo);
+        let mut stem = (original.file_stem().unwrap_or(original.as_os_str())).to_owned();
+        if let Some(number) = variants::number(photo) {
+            stem.push(format!("-variant-{number}"));
+        }
         let with = |ending: &str| {
-            let mut name = stem.to_owned();
+            let mut name = stem.clone();
             name.push(format!("{ending}.{}", self.format.extension()));
             folder.join(name)
         };
@@ -689,6 +694,8 @@ mod tests {
             target("out", Existing::Number, &none),
             path("out/a.b-3.jpg")
         );
+        let variant = Options::default().target(&variants::path(&photo, 2), &none);
+        assert!(variant.unwrap().ends_with("a.b-variant-2.jpg"));
         // Two photos with the same name, such as a.b.ARW and a.b.DNG.
         let written = HashSet::from([file]);
         for existing in Existing::ALL {

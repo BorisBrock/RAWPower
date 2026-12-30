@@ -42,6 +42,19 @@ DSC00412.ARW.rawpower.json
 If an [AI agent](../guide/ai-agents.md) has changed a photo, the file also has an entry `agent`.
 It keeps what was there before, so that the agent can take its changes back.
 
+## Variants
+
+Each [variant](../guide/variants.md) has its own file with edits:
+
+```
+DSC00412.ARW
+DSC00412.ARW.rawpower.json
+DSC00412.ARW.variant-1.rawpower.json
+```
+
+Without the photo, a variant is not shown. If you rename the photo, rename the files of its variants
+in the same way. To remove a variant, delete its file while the app is closed.
+
 ## Merged photos
 
 A [merged photo](../guide/merge.md) is a small file with the ending `.rawpower`, such as

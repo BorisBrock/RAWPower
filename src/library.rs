@@ -25,6 +25,7 @@ use crate::{
     sidecar::{self, MAX_STARS, Mark},
     theme,
     thumbnails::{Thumbnail, Thumbnails},
+    variants,
 };
 
 /// Columns are added or removed to keep cells near this width.
@@ -130,6 +131,8 @@ pub enum EditsRequest {
     /// To several photos.
     PasteMore,
     Reset,
+    /// Copies them to a new variant.
+    Variant,
 }
 
 pub struct Library {
@@ -652,7 +655,8 @@ impl Library {
     }
 
     /// Which photos edits can be pasted to, from the fewest to the most. The first one is the
-    /// selected photo. The others leave out `source`, which has these edits already.
+    /// selected photo. The others leave out `source`, which has these edits already, and all
+    /// variants of the same photo, as they should stay different.
     pub fn paste_scopes(&self, source: &Path) -> Vec<(String, Vec<PathBuf>)> {
         let Some(selected) = self.selected else {
             return Vec::new();
@@ -681,6 +685,7 @@ impl Library {
             (false, true) => "All others shown by the filter",
             (false, false) => "All shown by the filter",
         };
+        let original = variants::original(source);
         let ranges = [
             ("Similar photos", similar),
             (same, group),
@@ -688,7 +693,9 @@ impl Library {
         ];
         for (name, range) in ranges {
             let photos = self.shown[range].iter().map(|index| &self.photos[*index]);
-            let photos: Vec<_> = photos.filter(|path| *path != source).cloned().collect();
+            let photos: Vec<_> = (photos.filter(|path| variants::original(path) != original))
+                .cloned()
+                .collect();
             // Otherwise, it would be the same photos again.
             let is_same = scopes.last().is_some_and(|(_, last)| *last == photos);
             if !photos.is_empty() && !is_same {
@@ -703,18 +710,53 @@ impl Library {
         (self.shown.len(), self.shown.len() == self.photos.len())
     }
 
+    /// The path and the rating for a new variant of a photo in the list.
+    pub fn new_variant(&self, photo: &Path) -> Option<(PathBuf, Mark)> {
+        let index = self.photos.iter().position(|path| path == photo)?;
+        let original = variants::original(photo);
+        let variants = self.with_variants(&original);
+        let highest = variants
+            .iter()
+            .filter_map(|path| variants::number(path))
+            .max();
+        // Never one that was made by somebody else in the meantime.
+        let path = (highest.unwrap_or(0) + 1..)
+            .map(|number| variants::path(&original, number))
+            .find(|path| !sidecar::sidecar(path).exists())?;
+        let mark = Mark {
+            stars: self.marks[index].stars,
+            rejected: false,
+        };
+        Some((path, mark))
+    }
+
+    /// A photo and all variants of it.
+    pub fn with_variants(&self, original: &Path) -> Vec<PathBuf> {
+        let photos = self.photos.iter();
+        photos
+            .filter(|path| variants::original(path) == original)
+            .cloned()
+            .collect()
+    }
+
     /// All photos, including hidden ones.
     pub fn all_paths(&self) -> Arc<Vec<PathBuf>> {
         self.photos.clone()
     }
 
-    /// All rejected photos, including hidden ones.
-    pub fn rejected_paths(&self) -> Vec<PathBuf> {
-        let photos = self.photos.iter().zip(&self.marks);
-        photos
-            .filter(|(_, mark)| mark.rejected)
+    /// The rejected photos, and how many of them are left out, as a variant that is not rejected
+    /// needs them.
+    pub fn paths_to_trash(&self) -> (Vec<PathBuf>, usize) {
+        let photos = || self.photos.iter().zip(&self.marks);
+        let needed: HashSet<_> = photos()
+            .filter(|(path, mark)| !mark.rejected && variants::number(path).is_some())
+            .map(|(path, _)| variants::original(path))
+            .collect();
+        let rejected = photos().filter(|(_, mark)| mark.rejected);
+        let (kept, moved): (Vec<_>, Vec<_>) = rejected
             .map(|(path, _)| path.clone())
-            .collect()
+            .partition(|path| needed.contains(path.as_path()));
+        (moved, kept.len())
     }
 
     /// Takes photos off the list that are not in the folder any more.
@@ -759,8 +801,8 @@ impl Library {
         self.scroll_to_selected = true;
     }
 
-    /// Adds a photo that was just made in this folder.
-    pub fn insert(&mut self, path: &Path) {
+    /// Adds a photo or a variant that was just made in this folder.
+    pub fn insert(&mut self, path: &Path, mark: Mark) {
         if self.scan.is_some()
             || self.folder.as_deref() != path.parent()
             || self.photos.iter().any(|photo| photo == path)
@@ -771,7 +813,10 @@ impl Library {
         let new = photos.partition_point(|photo| sort_key(photo) < sort_key(path));
         photos.insert(new, path.to_owned());
         self.photos = Arc::new(photos);
-        self.marks.insert(new, Mark::default());
+        self.marks.insert(new, mark);
+        if mark != Mark::default() {
+            self.set_mark(new, mark);
+        }
         self.cells.insert(new, Cell::Empty);
         let moved = |index: usize| index + usize::from(index >= new);
         self.kept
@@ -787,7 +832,16 @@ impl Library {
             .map(|(index, below)| (moved(index), below));
         self.keep_place = true;
         self.folder_id += 1;
-        self.groups = None;
+        if variants::number(path).is_some() {
+            // It looks like its photo, which is before it, so nothing has to be compared again.
+            if let Some(groups) = &mut self.groups {
+                let count = self.photos.len();
+                let old: Vec<usize> = (0..new).chain(new.saturating_sub(1)..count - 1).collect();
+                groups.keep(&old);
+            }
+        } else {
+            self.groups = None;
+        }
         self.open_thumbnails();
         self.apply_filter();
     }
@@ -1255,7 +1309,8 @@ impl Library {
     /// Draws one photo; returns what the user did with it.
     fn cell(&self, ui: &Ui, index: usize, rect: Rect, image_height: f32) -> Option<Clicked> {
         let mark = self.marks[index];
-        let name = file_name(&self.photos[index]);
+        let photo = &self.photos[index];
+        let name = file_name(photo);
         let is_open = self.selected == Some(index);
         let selected = is_open || self.chosen.contains(&index);
         let response = ui.interact(rect, ui.id().with(index), Sense::click());
@@ -1292,30 +1347,41 @@ impl Library {
             }
             Cell::Empty => {}
         }
+        let mut corner = frame.shrink(5.0);
         // On a dark background, to be readable on any photo.
-        let badge = |text: String, align: Align2, color: Color32| {
+        let badge = |text: String, area: Rect, align: Align2, color: Color32| {
             let font = FontId::proportional(12.0);
             let galley = painter.layout_no_wrap(text, font, color);
-            let space =
-                align.align_size_within_rect(galley.size() + vec2(8.0, 2.0), frame.shrink(5.0));
+            let space = align.align_size_within_rect(galley.size() + vec2(8.0, 2.0), area);
             painter.rect_filled(space, 4.0, Color32::from_black_alpha(190));
             painter.galley(space.min + vec2(4.0, 1.0), galley, color);
         };
         if mark.stars > 0 {
             badge(
                 star_text(mark.stars),
+                corner,
                 Align2::LEFT_BOTTOM,
                 theme::accent_on_photo(),
             );
         }
         if mark.rejected {
-            badge("Rejected".to_owned(), Align2::LEFT_TOP, theme::ON_PHOTO);
+            badge(
+                "Rejected".to_owned(),
+                corner,
+                Align2::LEFT_TOP,
+                theme::ON_PHOTO,
+            );
         }
-        if merged::is_merged(&self.photos[index]) {
-            merged_badge(
-                &painter,
-                frame.shrink(5.0),
-                merged::label(&self.photos[index]),
+        if merged::is_merged(photo) {
+            merged_badge(&painter, corner, merged::label(photo));
+            corner.min.y += 20.0;
+        }
+        if let Some(number) = variants::number(photo) {
+            badge(
+                variants::label(number),
+                corner,
+                Align2::RIGHT_TOP,
+                theme::ON_PHOTO,
             );
         }
         if selected {
@@ -1334,7 +1400,9 @@ impl Library {
         } else {
             theme::text_dim()
         };
-        let mut job = LayoutJob::simple_singleline(name, FontId::proportional(11.0), color);
+        // The badge tells that it is a variant.
+        let shown_name = file_name(&variants::original(photo));
+        let mut job = LayoutJob::simple_singleline(shown_name, FontId::proportional(11.0), color);
         job.wrap = TextWrapping::truncate_at_width(rect.width());
         let galley = painter.layout_job(job);
         let position = pos2(
@@ -1394,6 +1462,9 @@ impl Library {
             if ui.button("Reset all edits").clicked() {
                 action = Some(Clicked::Edits(EditsRequest::Reset));
             }
+            if ui.button("Create variant").clicked() {
+                action = Some(Clicked::Edits(EditsRequest::Variant));
+            }
             ui.separator();
             let shortcut = ui.ctx().format_shortcut(&EXPORT);
             if ui
@@ -1408,10 +1479,17 @@ impl Library {
 
     fn merge_menu(&self, ui: &mut Ui, index: usize, action: &mut Option<Clicked>) {
         let count = match self.chosen.contains(&index) {
-            true => self.chosen.len(),
+            true => {
+                // Variants have the same pixels, and are next to their photo.
+                let chosen = self.chosen.iter().map(|index| &self.photos[*index]);
+                let mut originals: Vec<_> = chosen.map(|p| variants::original(p)).collect();
+                originals.dedup();
+                originals.len()
+            }
             false => 1,
         };
-        let is_merged = merged::is_merged(&self.photos[index]);
+        let photo = &self.photos[index];
+        let is_merged = merged::is_merged(photo) && variants::number(photo).is_none();
         let (text, hint) = match count {
             1 if is_merged => ("Change merged photo…".to_owned(), ""),
             1 => (
@@ -1515,14 +1593,17 @@ fn star_text(stars: u8) -> String {
 }
 
 pub fn is_raw(path: &Path) -> bool {
+    let path = variants::original(path);
     let supported = rawler::decoders::supported_extensions();
     let extension = path.extension().and_then(|ext| ext.to_str());
     extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
 }
 
-/// The names themselves decide between those that differ only in case.
-fn sort_key(path: &Path) -> (String, PathBuf) {
-    (file_name(path).to_lowercase(), path.to_owned())
+/// The names themselves decide between those that differ only in case. Variants follow their photo.
+fn sort_key(path: &Path) -> (String, PathBuf, Option<u32>) {
+    let original = variants::original(path).into_owned();
+    let name = file_name(&original).to_lowercase();
+    (name, original, variants::number(path))
 }
 
 pub fn scan(folder: &Path) -> Scan {
@@ -1545,6 +1626,12 @@ pub fn scan(folder: &Path) -> Scan {
         })
         .cloned()
         .collect();
+    let listed: HashSet<&PathBuf> = photos.iter().collect();
+    let variants: Vec<PathBuf> = (files.iter())
+        .filter_map(|file| variants::from_sidecar(file))
+        .filter(|variant| listed.contains(&variants::original(variant).into_owned()))
+        .collect();
+    photos.extend(variants);
     photos.sort_by_cached_key(|path| sort_key(path));
     let with_mark = |path: PathBuf| {
         let mark = if files.contains(&sidecar::sidecar(&path)) {

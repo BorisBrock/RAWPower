@@ -10,9 +10,11 @@ use crate::{
     preview::find_previews,
     profile::{ColorSpace, SRGB, ToneCurve, tone_curve},
     raw::Photo,
+    variants::original,
 };
 
 pub fn is_jpeg(path: &Path) -> bool {
+    let path = original(path);
     let extension = path.extension().and_then(|ext| ext.to_str());
     extension.is_some_and(|ext| ["jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
