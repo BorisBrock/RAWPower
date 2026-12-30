@@ -2106,7 +2106,12 @@ impl App {
 
     fn photo_keys(&mut self, ctx: &egui::Context) {
         let stars = RATINGS.iter().position(|key| pressed_once(ctx, *key));
-        let reject = pressed_once(ctx, REJECT);
+        let mut reject = pressed_once(ctx, REJECT);
+        // These remove points of the tone curve while it is in use.
+        if !curve::has_focus(ctx) {
+            // Both, as laptops do not always have the first one.
+            reject |= pressed_once(ctx, Key::Delete) | pressed_once(ctx, Key::Backspace);
+        }
         let pressed = |shortcut: &KeyboardShortcut| {
             ctx.input_mut(|i| i.consume_shortcut(shortcut) && !i.pointer.any_down())
         };

@@ -26,7 +26,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Select only the open photo again | ++esc++ |
 | Give 1 to 5 stars | ++1++ to ++5++ |
 | Remove the stars | ++0++ |
-| Reject, or take it back | ++x++ |
+| Reject, or take it back | ++x++, ++delete++ or ++backspace++ |
 | Adjust automatically | ++a++ |
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |

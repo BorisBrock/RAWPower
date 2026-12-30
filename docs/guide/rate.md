@@ -12,7 +12,7 @@ Go through a folder once, and end up with only the photos you want to edit.
     photos worth editing.
 
 ++0++ removes the stars. ++x++ on a rejected photo takes the rejection back, and
-++ctrl+z++ undoes the last rating. You can also right-click a photo in the list.
+++ctrl+z++ undoes the last rating. ++delete++ and ++backspace++ do the same as ++x++. You can also right-click a photo in the list.
 
 To rate or reject several photos at once, select them first: hold ++ctrl++ and click each of them,
 or hold ++shift++ and click the last one. ++esc++ ends the selection.

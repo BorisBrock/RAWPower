@@ -984,6 +984,35 @@ fn tone_curve_is_changed_with_the_keyboard() {
     assert_eq!(h.state().values, UNEDITED);
 }
 
+#[test]
+fn delete_and_backspace_reject_photos() {
+    let folder = rating_folder("delete");
+    let mut h = curve_app();
+    open_photos(&mut h, &folder);
+    let shown = |h: &Harness<'_, App>| h.state().library.shown_count().0;
+
+    press(&mut h, Key::Delete);
+    assert_eq!((current(&h).as_str(), shown(&h)), ("b.ARW", 3));
+    press(&mut h, Key::Backspace);
+    assert_eq!((current(&h).as_str(), shown(&h)), ("c.ARW", 2));
+
+    // While the tone curve is used, they only remove its points.
+    let place = in_curve(&h, "All colors", 50.0, 50.0);
+    click(&mut h, place);
+    h.run_steps(3);
+    assert_eq!(h.state().values.curves[0].points().len(), 3);
+    for _ in 0..2 {
+        press(&mut h, Key::Delete);
+        assert_eq!(h.state().values.curves[0].points().len(), 2);
+        assert_eq!((current(&h).as_str(), shown(&h)), ("c.ARW", 2));
+    }
+    // Until a photo is clicked.
+    h.get_by_label("d.ARW").click();
+    h.run_steps(3);
+    press(&mut h, Key::Delete);
+    assert_eq!((current(&h).as_str(), shown(&h)), ("c.ARW", 1));
+}
+
 /// With one edit for all colors, and everything visible.
 fn color_editor_app() -> Harness<'static, App> {
     let mut h = app(0.0);

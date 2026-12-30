@@ -2,8 +2,8 @@
 //! change it with.
 
 use eframe::egui::{
-    Align2, Color32, CursorIcon, EventFilter, FontId, Key, Modifiers, Pos2, Sense, Shape, Stroke,
-    Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, EventFilter, FontId, Key, Modifiers, Pos2, Sense, Shape,
+    Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use crate::{
@@ -178,6 +178,12 @@ struct State {
     raw: [f64; 2],
     /// It was already selected when it was clicked.
     again: bool,
+}
+
+/// Whether a curve was used last, and gets the keys.
+pub fn has_focus(ctx: &Context) -> bool {
+    let focused = ctx.memory(|m| m.focused());
+    focused.is_some_and(|id| ctx.data(|d| d.get_temp::<State>(id)).is_some())
 }
 
 /// The graph of one of the curves. The others are visible behind it.
