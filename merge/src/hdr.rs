@@ -60,7 +60,13 @@ impl Exposure {
 
 impl Summary {
     /// `lost` tells which pixels are overexposed. The outline is only needed for aligning.
-    pub fn new(pixels: &[[f32; 3]], lost: &[bool], width: usize) -> (Self, Outline) {
+    /// `is_focus` is for photos with a different focus.
+    pub fn new(
+        pixels: &[[f32; 3]],
+        lost: &[bool],
+        width: usize,
+        is_focus: bool,
+    ) -> (Self, Outline) {
         let size = [width, pixels.len() / width];
         let light = |i: usize| {
             let [r, g, b] = pixels[i];
@@ -86,7 +92,10 @@ impl Summary {
             .iter()
             .map(|(_, lost)| f32::from(u8::from(*lost)))
             .collect();
-        let outline = Outline::new(size, light);
+        let outline = match is_focus {
+            true => Outline::for_focus(size, light),
+            false => Outline::new(size, light),
+        };
         let summary = Self {
             size,
             columns,
@@ -341,7 +350,11 @@ impl Merger {
 
 /// The colour at a place between the pixels, from 4 × 4 of them (Catmull and Rom), which stays
 /// sharper than from 2 × 2.
-fn between(pixels: &[[f32; 3]], [width, height]: [usize; 2], [x, y]: [f64; 2]) -> [f32; 3] {
+pub(crate) fn between(
+    pixels: &[[f32; 3]],
+    [width, height]: [usize; 2],
+    [x, y]: [f64; 2],
+) -> [f32; 3] {
     let split = |at: f64| {
         let at = at - 0.5;
         (at.floor() as isize, (at - at.floor()) as f32)
@@ -417,7 +430,7 @@ mod tests {
 
     fn shot_of(pixels: Vec<[f32; 3]>) -> Shot {
         let lost: Vec<bool> = pixels.iter().map(|pixel| pixel[1] >= 0.95).collect();
-        let (summary, outline) = Summary::new(&pixels, &lost, SIZE[0]);
+        let (summary, outline) = Summary::new(&pixels, &lost, SIZE[0], false);
         Shot {
             summary,
             outline,

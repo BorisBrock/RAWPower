@@ -111,7 +111,7 @@ const ENTRIES: [Entry; 9] = [
     },
     Entry {
         name: "Merged photos",
-        keywords: "cache folder clean clear delete disk space hdr stack",
+        keywords: "cache folder clean clear delete disk space hdr focus stack",
         group: Group::Storage,
         content: Content::Cache(2),
     },

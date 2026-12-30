@@ -16,6 +16,9 @@ const LARGEST: usize = 2400;
 const SMALLEST: usize = 100;
 /// How far, as a part of the long edge.
 const REACH: f64 = 0.25;
+/// For photos with a different focus, which need a steady camera. Blurred patterns that repeat
+/// could fit in a wrong place.
+const REACH_FOCUS: f64 = 0.1;
 /// How far the surroundings go, in pixels of each copy.
 const AROUND: usize = 5;
 /// Light that hardly differs from the noise, and light that surely does. 1 is overexposed.
@@ -24,14 +27,24 @@ const DARK: [f32; 2] = [0.0015, 0.006];
 const OFFSET: f32 = 0.002;
 /// How much of the surroundings has to be known before a place counts, and counts fully.
 const KNOWN: [f32; 2] = [0.5, 1.0];
+/// The same as `LARGEST` for photos with a different focus. Their finest details differ anyway.
+const LARGEST_FOCUS: usize = 1300;
+/// How much stronger than the noise structures have to be, to count, and to count fully.
+const CLEAR: [f32; 2] = [2.0, 5.0];
+/// How strong they are made then, in stops.
+const STRENGTH: f32 = 0.4;
 /// How many numbers of the matrix can change. Small copies do not tell more than the first ones.
 const MOVED: usize = 2;
+/// Size and turn. The numbers are combined differently here.
+const RESIZED: usize = 4;
 const SKEWED: usize = 6;
 const ALL: usize = 8;
 
 /// What is compared: copies of a photo, from the largest to the smallest.
 pub struct Outline {
     size: [usize; 2],
+    /// The focus differs, so only places with clear structures count.
+    is_focus: bool,
     levels: Vec<Level>,
 }
 
@@ -56,7 +69,21 @@ pub struct Alignment {
 impl Outline {
     /// `light` is that of a pixel, where 1 is overexposed. `None` if it is lost.
     pub fn new([width, height]: [usize; 2], light: impl Fn(usize) -> Option<f32> + Sync) -> Self {
-        let step = width.max(height).div_ceil(LARGEST);
+        Self::build([width, height], LARGEST, false, light)
+    }
+
+    /// For photos with a different focus, which are mostly blurred.
+    pub fn for_focus(size: [usize; 2], light: impl Fn(usize) -> Option<f32> + Sync) -> Self {
+        Self::build(size, LARGEST_FOCUS, true, light)
+    }
+
+    fn build(
+        [width, height]: [usize; 2],
+        largest: usize,
+        is_focus: bool,
+        light: impl Fn(usize) -> Option<f32> + Sync,
+    ) -> Self {
+        let step = width.max(height).div_ceil(largest);
         let (w, h) = ((width / step).max(1), (height / step).max(1));
         // The logarithm of the light, multiplied with how far it can be trusted; and that.
         let mut logs: Vec<[f32; 2]> = (0..w * h)
@@ -82,7 +109,11 @@ impl Outline {
         let (mut w, mut h, mut scale) = (w, h, step as f64);
         let mut levels = Vec::new();
         loop {
-            levels.push(Level::new(&logs, [w, h], scale));
+            let mut level = Level::new(&logs, [w, h], scale);
+            if is_focus {
+                level.keep_structures();
+            }
+            levels.push(level);
             if w.max(h) / 2 < SMALLEST || w.min(h) < 2 {
                 break;
             }
@@ -100,6 +131,7 @@ impl Outline {
         }
         Self {
             size: [width, height],
+            is_focus,
             levels,
         }
     }
@@ -124,6 +156,26 @@ impl Level {
             height,
             scale,
             values,
+        }
+    }
+
+    /// The noise of a sensor partly stays the same in all photos. In blurred areas, it would look
+    /// as if nothing had moved.
+    fn keep_structures(&mut self) {
+        let squares: Vec<[f32; 1]> = (self.values.par_iter())
+            .map(|[value, _]| [value * value])
+            .collect();
+        let strength = blur(&blur(&squares, self.width, 2), self.width, 2);
+        let mut sorted: Vec<f32> = strength.iter().map(|[strength]| *strength).collect();
+        let quiet = sorted.len() / 5;
+        let noise = *sorted.select_nth_unstable_by(quiet, f32::total_cmp).1;
+        let clear = CLEAR.map(|factor| factor * noise.max(1e-9).sqrt());
+        for (value, [strength]) in self.values.iter_mut().zip(strength) {
+            let strength = strength.sqrt();
+            value[1] *= smoothstep(clear, strength);
+            // Equally strong everywhere. Otherwise, places that become more and more blurred
+            // would look as if they had moved.
+            value[0] *= STRENGTH / strength.max(clear[0]);
         }
     }
 
@@ -157,11 +209,15 @@ pub fn align(first: &Outline, second: &Outline, start: Option<Matrix>) -> Option
     let units = Units::new(first.size);
     let mut change = match start {
         Some(matrix) => units.shrink(&matrix),
-        None => try_shifts(first.levels.last()?, second.levels.last()?, &units)?,
+        None => {
+            let reach = if first.is_focus { REACH_FOCUS } else { REACH };
+            try_shifts(first.levels.last()?, second.levels.last()?, &units, reach)?
+        }
     };
     let pairs = first.levels.iter().zip(&second.levels);
     for (a, b) in pairs.rev() {
         let free = match a.width.max(a.height) {
+            150.. if first.is_focus => RESIZED,
             0..300 => MOVED,
             300..700 => SKEWED,
             _ => ALL,
@@ -238,8 +294,8 @@ impl Units {
 }
 
 /// Tries all shifts of a tiny copy.
-fn try_shifts(a: &Level, b: &Level, units: &Units) -> Option<Matrix> {
-    let reach = (REACH * a.width.max(a.height) as f64) as isize;
+fn try_shifts(a: &Level, b: &Level, units: &Units, reach: f64) -> Option<Matrix> {
+    let reach = (reach * a.width.max(a.height) as f64) as isize;
     let shifts: Vec<[isize; 2]> = (-reach..=reach)
         .flat_map(|y| (-reach..=reach).map(move |x| [x, y]))
         .collect();
@@ -343,7 +399,7 @@ fn improve(a: &Level, b: &Level, units: &Units, matrix: &mut Matrix, free: usize
                 let (right, down) = (right / depth, down / depth);
                 let along = right * moved[0] + down * moved[1];
                 // Shift, then the rest of the first two rows, and the perspective.
-                let change = [
+                let mut change = [
                     right,
                     down,
                     right * u,
@@ -353,6 +409,10 @@ fn improve(a: &Level, b: &Level, units: &Units, matrix: &mut Matrix, free: usize
                     -along * u,
                     -along * v,
                 ];
+                if free == RESIZED {
+                    change[2] += change[5];
+                    change[3] = change[4] - change[3];
+                }
                 for i in 0..free {
                     for j in 0..=i {
                         sums.left[i][j] += weight * change[i] * change[j];
@@ -369,9 +429,13 @@ fn improve(a: &Level, b: &Level, units: &Units, matrix: &mut Matrix, free: usize
             return;
         }
         usual = (sums.difference / sums.trust).max(1e-3);
-        let Some(change) = solve(sums, free) else {
+        let Some(mut change) = solve(sums, free) else {
             return;
         };
+        if free == RESIZED {
+            let [_, _, size, turn, ..] = change;
+            [change[2], change[3], change[4], change[5]] = [size, -turn, turn, size];
+        }
         matrix[0][2] += change[0];
         matrix[1][2] += change[1];
         matrix[0][0] += change[2];
@@ -466,6 +530,16 @@ pub fn apply(matrix: &Matrix, [x, y]: [f64; 2]) -> [f64; 2] {
 /// First `b`, then `a`.
 pub fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     a.map(|row| [0, 1, 2].map(|j| (0..3).map(|i| row[i] * b[i][j]).sum()))
+}
+
+/// The way back.
+pub fn inverse(m: &Matrix) -> Matrix {
+    let minor = |a: usize, b: usize, c: usize, d: usize| m[a][b] * m[c][d] - m[a][d] * m[c][b];
+    normalized([
+        [minor(1, 1, 2, 2), -minor(0, 1, 2, 2), minor(0, 1, 1, 2)],
+        [-minor(1, 0, 2, 2), minor(0, 0, 2, 2), -minor(0, 0, 1, 2)],
+        [minor(1, 0, 2, 1), -minor(0, 0, 2, 1), minor(0, 0, 1, 1)],
+    ])
 }
 
 fn normalized(matrix: Matrix) -> Matrix {
@@ -576,17 +650,8 @@ pub mod tests {
     pub fn hand_held() -> (Matrix, Matrix) {
         let (sin, cos) = 0.02_f64.sin_cos();
         let moved = [[cos, -sin, 31.0], [sin, cos, -22.0], [6e-6, -4e-6, 1.0]];
-        let inverse = invert(&moved);
+        let inverse = inverse(&moved);
         (moved, inverse)
-    }
-
-    fn invert(m: &Matrix) -> Matrix {
-        let minor = |a: usize, b: usize, c: usize, d: usize| m[a][b] * m[c][d] - m[a][d] * m[c][b];
-        normalized([
-            [minor(1, 1, 2, 2), -minor(0, 1, 2, 2), minor(0, 1, 1, 2)],
-            [-minor(1, 0, 2, 2), minor(0, 0, 2, 2), -minor(0, 0, 1, 2)],
-            [minor(1, 0, 2, 1), -minor(0, 0, 2, 1), minor(0, 0, 1, 1)],
-        ])
     }
 
     #[test]
@@ -637,5 +702,39 @@ pub mod tests {
         // Nothing but white.
         let white = Outline::new(SIZE, |_| None);
         assert!(align(&first, &white, None).is_none_or(|found| found.compared < 0.01));
+    }
+
+    /// A photo that is only sharp between two columns, with noise that is the same in all of them.
+    pub fn focused(moved: &Matrix, sharp: std::ops::Range<usize>) -> Vec<[f32; 3]> {
+        let light: Vec<[f32; 3]> = light(moved, 0.0).into_iter().map(|v| [v; 3]).collect();
+        let soft = blur(&blur(&light, SIZE[0], 7), SIZE[0], 7);
+        (0..light.len())
+            .map(|i| {
+                let photo = if sharp.contains(&(i % SIZE[0])) {
+                    &light
+                } else {
+                    &soft
+                };
+                let noise = (i.wrapping_mul(2_654_435_761) >> 7 & 0xff) as f32 / 255.0 - 0.5;
+                photo[i].map(|v| v + 0.004 * noise)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn another_focus_changes_the_size() {
+        let outline = |pixels: &[[f32; 3]]| Outline::for_focus(SIZE, |i| Some(pixels[i][1]));
+        let first = outline(&focused(&IDENTITY, 0..600));
+        let moved = [[1.004, 0.0, 2.0], [0.0, 1.004, -3.0], [0.0, 0.0, 1.0]];
+        let second = outline(&focused(&moved, 300..900));
+        let found = align(&first, &second, None).unwrap();
+        let error = error(&found.matrix, &inverse(&moved));
+        assert!(error < 0.6, "{error} pixels");
+        assert!(found.similarity > 0.5, "{}", found.similarity);
+
+        let elsewhere = [[1.0, 0.0, 5000.0], [0.0, 1.0, 3000.0], [0.0, 0.0, 1.0]];
+        let other = outline(&focused(&elsewhere, 400..900));
+        let similarity = align(&first, &other, None).map_or(0.0, |found| found.similarity);
+        assert!(similarity < 0.5, "{similarity}");
     }
 }

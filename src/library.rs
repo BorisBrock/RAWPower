@@ -1304,7 +1304,11 @@ impl Library {
             badge("Rejected".to_owned(), Align2::LEFT_TOP, theme::ON_PHOTO);
         }
         if merged::is_merged(&self.photos[index]) {
-            merged_badge(&painter, frame.shrink(5.0));
+            merged_badge(
+                &painter,
+                frame.shrink(5.0),
+                merged::label(&self.photos[index]),
+            );
         }
         if selected {
             // The open photo stands out from others that are selected.
@@ -1480,9 +1484,9 @@ fn funnel(ui: &Ui, rect: Rect) {
 }
 
 /// Two photos behind each other, and what they became.
-fn merged_badge(painter: &Painter, area: Rect) {
+fn merged_badge(painter: &Painter, area: Rect, label: &str) {
     let color = theme::ON_PHOTO;
-    let galley = painter.layout_no_wrap("HDR".to_owned(), FontId::proportional(11.0), color);
+    let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(11.0), color);
     let size = galley.size() + vec2(23.0, 3.0);
     let space = Align2::RIGHT_TOP.align_size_within_rect(size, area);
     painter.rect_filled(space, 4.0, Color32::from_black_alpha(190));

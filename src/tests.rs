@@ -8822,7 +8822,7 @@ fn exposures_are_merged_to_a_new_photo() {
     click_with(&mut h, "c.jpg", Modifiers::SHIFT);
     h.key_press_modifiers(Modifiers::COMMAND, Key::M);
     h.run_steps(3);
-    h.get_by_label("Merge 3 photos to HDR");
+    h.get_by_label("Merge 3 photos");
     // Keys are for the dialog.
     press(&mut h, Key::Num5);
     assert_eq!(h.state().library.marks()[0].stars, 0);
@@ -8842,7 +8842,10 @@ fn exposures_are_merged_to_a_new_photo() {
 
     let path = folder.0.join("a-HDR.rawpower");
     let recipe = Recipe::read(&path).unwrap();
-    assert_eq!((recipe.photos.len(), recipe.ghosts), (3, Ghosts::High));
+    assert_eq!(
+        (recipe.photos.len(), recipe.kind),
+        (3, merged::Kind::Hdr(Ghosts::High))
+    );
     assert_eq!(recipe.main(&path), folder.0.join("a.jpg"));
     let photo = raw::load(&path).unwrap();
     assert_eq!(raw::size(&path), Some((600, 400)));
@@ -8872,7 +8875,10 @@ fn exposures_are_merged_to_a_new_photo() {
     h.get_by_label("Merge again").click();
     h.run_steps(3);
     wait_until(&mut h, |app| app.merging.is_none());
-    assert_eq!(Recipe::read(&path).unwrap().ghosts, Ghosts::Off);
+    assert_eq!(
+        Recipe::read(&path).unwrap().kind,
+        merged::Kind::Hdr(Ghosts::Off)
+    );
     assert_eq!(h.state().library.photo_count(), 4);
 
     // Its photos are still needed.
@@ -8883,12 +8889,101 @@ fn exposures_are_merged_to_a_new_photo() {
     assert!(raw::load(&photos[2]).err().unwrap().contains("a.jpg"));
 }
 
+/// JPEGs of the same scene, each of them sharp in another third.
+fn focus_folder(name: &str) -> Folder {
+    let folder = Folder::new(name);
+    for (i, name) in ["a.jpg", "b.jpg", "c.jpg"].into_iter().enumerate() {
+        let picture = image::RgbImage::from_fn(600, 400, |x, y| {
+            // The other parts are blurred, which leaves only the large waves.
+            let distance = (x as f32 / 200.0 - 0.5 - i as f32).abs();
+            image::Rgb([focus_light(x, y, (2.0 - 2.0 * distance).clamp(0.0, 1.0)) as u8; 3])
+        });
+        picture.save(folder.0.join(name)).unwrap();
+    }
+    folder
+}
+
+/// Waves in many directions, so that the scene never repeats.
+fn focus_light(x: u32, y: u32, sharp: f32) -> f32 {
+    let waves = |count: usize, length: f32| -> f32 {
+        let wave = |i: usize| {
+            let (sin, cos) = (i as f32 * 2.4 + length).sin_cos();
+            let along = x as f32 * cos + y as f32 * sin;
+            (along * std::f32::consts::TAU / (length * 1.17_f32.powi(i as i32))).sin()
+        };
+        (0..count).map(wave).sum()
+    };
+    120.0 + 12.0 * waves(6, 50.0) + 12.0 * sharp * waves(6, 6.0)
+}
+
+#[test]
+fn a_focus_stack_is_sharp_everywhere() {
+    let folder = focus_folder("focus");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    click_with(&mut h, "c.jpg", Modifiers::SHIFT);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    // The photos do not have different exposures, so this is suggested.
+    let start = Instant::now();
+    while h.query_by_label("Create focus stack").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    assert!(h.query_by_label("Remove ghosts").is_none());
+    h.get_by_label("Create focus stack").click();
+    wait_until(&mut h, |app| app.library.photo_count() == 4);
+    h.run_steps(3);
+    assert_eq!(current(&h), "a-Focus.rawpower");
+    assert_eq!(h.state().values, UNEDITED);
+
+    let path = folder.0.join("a-Focus.rawpower");
+    let recipe = Recipe::read(&path).unwrap();
+    assert_eq!((recipe.photos.len(), recipe.kind), (3, merged::Kind::Focus));
+    // Made again from the file, as the tests have no cache.
+    let photo = raw::load(&path).unwrap();
+    let error = |photo: &raw::Photo, column: usize| {
+        let mut errors: Vec<f32> = (0..200 * 400)
+            .map(|i| {
+                let (x, y) = (200 * column + i % 200, i / 200);
+                let light = photo.pixels[y * 600 + x][1];
+                let light = match photo.has_curve {
+                    true => light,
+                    false => photo.curve.apply(light),
+                };
+                let shown = 1.055 * light.max(0.0031308).powf(1.0 / 2.4) - 0.055;
+                (255.0 * shown - focus_light(x as u32, y as u32, 1.0)).abs()
+            })
+            .collect();
+        *errors.select_nth_unstable_by(40_000, f32::total_cmp).1
+    };
+    let single = raw::load(&folder.0.join("b.jpg")).unwrap();
+    let own = [error(&single, 0), error(&single, 1)];
+    assert!(own[0] > 8.0 && own[1] < 4.0, "{own:?}");
+    for column in 0..3 {
+        let error = error(&photo, column);
+        assert!(error < 4.0, "{column}: {error} {:?}", recipe.photos);
+    }
+
+    // Nothing to change, but the dialog shows the photos.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    let start = Instant::now();
+    let note = "Focus stacks have no settings to change.";
+    while h.query_by_label(note).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    press(&mut h, Key::Enter);
+    assert!(h.state().merge_dialog.is_some() && h.state().merging.is_none());
+    press(&mut h, Key::Escape);
+    assert!(h.state().merge_dialog.is_none());
+}
+
 #[test]
 fn photos_of_other_scenes_are_not_merged() {
     let folder = bracket_folder("no-merge", &[0]);
     let photo = |name: &str| folder.0.join(name);
     let create = |photos: &[PathBuf]| {
-        merged::create(photos, Ghosts::Low, &|_| true)
+        merged::create(photos, merged::Kind::Hdr(Ghosts::Low), &|_| true)
             .unwrap_err()
             .to_lowercase()
     };
@@ -8898,6 +8993,12 @@ fn photos_of_other_scenes_are_not_merged() {
     let blue = image::RgbImage::from_pixel(600, 400, image::Rgb([40, 40, 200]));
     blue.save(photo("c.jpg")).unwrap();
     assert!(create(&[photo("a.jpg"), photo("c.jpg")]).contains("exposure"));
+    let error = merged::create(
+        &[photo("a.jpg"), photo("c.jpg")],
+        merged::Kind::Focus,
+        &|_| true,
+    );
+    assert!(error.unwrap_err().contains("not show the same"));
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 3);
 }
 

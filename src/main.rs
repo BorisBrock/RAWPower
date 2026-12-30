@@ -100,6 +100,7 @@ use lines::LineFinder;
 use loader::Loader;
 use lut::Luts;
 use merge_dialog::{MergeDialog, Merging, Outcome as Merged, Task};
+use merged::Kind;
 use network::{Engine, Model};
 use paste::{Order, PasteDialog, Paster};
 use picker::{Area, Picker, Picking};
@@ -1684,8 +1685,10 @@ impl App {
             Merged::Created(created) => {
                 let path = created.path.clone();
                 let mut edits = Edits::default();
-                // Otherwise, it would look like its main photo.
-                edits.values[TONE_MAPPING] = NEW_HDR;
+                if matches!(created.kind, Kind::Hdr(_)) {
+                    // Otherwise, it would look like its main photo.
+                    edits.values[TONE_MAPPING] = NEW_HDR;
+                }
                 self.replace_edits(path.clone(), edits);
                 self.library.insert(&path);
                 // Unless the user has gone on with another photo.

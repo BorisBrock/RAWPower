@@ -44,9 +44,9 @@ them. There are some limits:
 
 ## Merged photos
 
-Several exposures can be [merged to an HDR photo](../guide/merge.md). It works like a RAW photo, but
-without noise reduction. All of its photos must have the same size, and be either RAW photos or
-JPEGs. They must also tell their exposure, as photos from cameras do.
+Several photos can be [merged](../guide/merge.md) to an HDR photo or a focus stack. It works like a RAW
+photo, but without noise reduction. All of its photos must have the same size, and be either RAW photos or
+JPEGs. For HDR, they must also tell their exposure, as photos from cameras do.
 
 ## RAW and JPEG together
 

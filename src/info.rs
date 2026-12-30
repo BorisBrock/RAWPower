@@ -22,7 +22,7 @@ use rawler::{
 
 use crate::{
     jpeg, lens,
-    merged::{self, Recipe},
+    merged::{self, Kind, Recipe},
 };
 
 /// A name and its value.
@@ -165,7 +165,12 @@ fn read_merged(path: &Path) -> Info {
     let name = path.file_name().unwrap_or(path.as_os_str());
     let mut rows = vec![("Name", name.to_string_lossy().into_owned())];
     if let Ok(recipe) = Recipe::read(path) {
-        rows.push(("Merged", format!("HDR from {} photos", recipe.photos.len())));
+        let kind = match recipe.kind {
+            Kind::Hdr(_) => "HDR",
+            Kind::Focus => "Focus stack",
+        };
+        let text = format!("{kind} from {} photos", recipe.photos.len());
+        rows.push(("Merged", text));
         info = read(&recipe.main(path));
         let own = ["Name", "Size", "Bit depth"];
         info.file.retain(|(name, _)| !own.contains(name));
