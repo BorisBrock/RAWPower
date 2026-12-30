@@ -414,7 +414,7 @@ const KERNEL: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
 
 impl<const N: usize> Layer<N> {
     /// Without details that would not fit into half of the size.
-    fn half(&self) -> Self {
+    pub(crate) fn half(&self) -> Self {
         let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
         let near = |at: usize, i: usize, size: usize| (2 * at + i).saturating_sub(2).min(size - 1);
         let mut pixels = vec![[0.0; N]; width * height];
@@ -446,7 +446,7 @@ impl<const N: usize> Layer<N> {
     }
 
     /// A row of the smooth copy with twice the size.
-    fn doubled_row(&self, y: usize, width: usize) -> Vec<[f32; N]> {
+    pub(crate) fn doubled_row(&self, y: usize, width: usize) -> Vec<[f32; N]> {
         // Which pixels are around it, and how much each of them counts.
         let near = |at: usize, size: usize| {
             let own = at / 2;

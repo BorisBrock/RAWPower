@@ -3419,7 +3419,9 @@ fn sharpening_changes_only_edges() {
 
 fn renderer() -> Renderer {
     let mut renderer = None;
-    let _harness = Harness::builder().wgpu().build_eframe(|cc| {
+    // Like in the app, for photos as large as the graphics card supports.
+    let setup = crate::wgpu_options().wgpu_setup;
+    let _harness = Harness::builder().wgpu_setup(setup).build_eframe(|cc| {
         renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
         App::new(&cc.egui_ctx, None, None)
     });
@@ -9110,6 +9112,97 @@ fn stars_are_merged_over_a_sharp_ground() {
     assert!(errors[1] > 1.5 * errors[0], "{errors:?}");
 }
 
+/// JPEGs of the same scene, each of them 220 pixels further to the right.
+fn panorama_folder(name: &str) -> Folder {
+    let folder = Folder::new(name);
+    for (i, name) in ["a.jpg", "b.jpg", "c.jpg"].into_iter().enumerate() {
+        let picture = image::RgbImage::from_fn(600, 400, |x, y| {
+            image::Rgb([spotted_light(x + 220 * i as u32, y) as u8; 3])
+        });
+        picture.save(folder.0.join(name)).unwrap();
+    }
+    folder
+}
+
+/// Spots of several sizes at random places, which never repeat.
+fn spotted_light(x: u32, y: u32) -> f32 {
+    let spots = |size: u32| -> f32 {
+        let corner = |x: u32, y: u32| {
+            let n = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_add(size);
+            let n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
+            ((n ^ (n >> 16)) & 0xff) as f32 / 255.0 - 0.5
+        };
+        let (left, top) = (x / size, y / size);
+        let [u, v] = [x, y].map(|at| (at % size) as f32 / size as f32);
+        let row = |y: u32| corner(left, y) * (1.0 - u) + corner(left + 1, y) * u;
+        row(top) * (1.0 - v) + row(top + 1) * v
+    };
+    120.0 + 70.0 * spots(67) + 70.0 * spots(23) + 50.0 * spots(9)
+}
+
+#[test]
+fn photos_side_by_side_become_a_panorama() {
+    let folder = panorama_folder("panorama");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    click_with(&mut h, "c.jpg", Modifiers::SHIFT);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    // Suggested, as the photos show different parts.
+    let start = Instant::now();
+    while h.query_by_label("Create panorama").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    // The window gets its size.
+    h.run_steps(3);
+    h.get_by_label("Create panorama").click();
+    wait_until(&mut h, |app| app.library.photo_count() == 4);
+    h.run_steps(3);
+    assert_eq!(current(&h), "a-Panorama.rawpower");
+    assert_eq!(h.state().values, UNEDITED);
+
+    let path = folder.0.join("a-Panorama.rawpower");
+    let recipe = Recipe::read(&path).unwrap();
+    let kind = merged::Kind::Panorama(merged::Panorama::default());
+    assert_eq!((recipe.photos.len(), recipe.kind), (3, kind));
+    // The photos are flat, so their view may be a bit narrower at the ends.
+    let photo = raw::load(&path).unwrap();
+    assert_eq!(raw::size(&path), Some((photo.width, photo.height)));
+    assert!((960..1060).contains(&photo.width), "{}", photo.width);
+    assert!((370..=400).contains(&photo.height), "{}", photo.height);
+    let row = &photo.pixels[photo.width * photo.height / 2..][..photo.width];
+    assert!(row.iter().all(|pixel| pixel[1] > 0.0));
+    let info = crate::info::read(&path);
+    let resolution = format!("{} × {}", photo.width, photo.height);
+    let shown = info.file.iter().find(|(name, _)| *name == "Resolution");
+    assert!(shown.unwrap().1.starts_with(&resolution), "{shown:?}");
+
+    // The shape that was chosen, but with everything that the photos show.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    let start = Instant::now();
+    while h.query_by_label("Crop the borders").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    h.run_steps(3);
+    h.get_by_label("Crop the borders").click();
+    h.run_steps(3);
+    h.get_by_label("Flat").click();
+    h.run_steps(3);
+    h.get_by_label("Merge again").click();
+    h.run_steps(3);
+    wait_until(&mut h, |app| app.merging.is_none());
+    let recipe = Recipe::read(&path).unwrap();
+    let kind = merged::Kind::Panorama(merged::Panorama {
+        projection: raw_power_merge::Projection::Flat,
+        crop: false,
+    });
+    assert_eq!(recipe.kind, kind);
+    let (width, height) = raw::size(&path).unwrap();
+    assert!(width >= photo.width && height >= photo.height);
+    assert!(width * height > photo.width * photo.height);
+}
+
 #[test]
 fn photos_of_other_scenes_are_not_merged() {
     let folder = bracket_folder("no-merge", &[0]);
@@ -9134,6 +9227,9 @@ fn photos_of_other_scenes_are_not_merged() {
     let stars = merged::Kind::Stars(merged::Stars::default());
     let error = merged::create(&[photo("a.jpg"), photo("c.jpg")], stars, &|_| true);
     assert!(error.unwrap_err().contains("the same stars"));
+    let panorama = merged::Kind::Panorama(merged::Panorama::default());
+    let error = merged::create(&[photo("a.jpg"), photo("c.jpg")], panorama, &|_| true);
+    assert!(error.unwrap_err().contains("do not overlap"));
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 3);
 }
 
@@ -9237,6 +9333,10 @@ fn merge_screenshot() {
     h.run_steps(20);
     let picture = h.render().unwrap();
     picture.save("target/merge-dialog-stars.png").unwrap();
+    h.get_by_label("Panorama").click();
+    h.run_steps(20);
+    let picture = h.render().unwrap();
+    picture.save("target/merge-dialog-panorama.png").unwrap();
     h.get_by_label("HDR").click();
     h.run_steps(5);
     h.get_by_label("Create HDR photo").click();

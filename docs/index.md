@@ -67,9 +67,9 @@ Your originals are never changed.
 
     ---
 
-    Get details in the sky and in the shade, or make a photo that is sharp from front to back.
+    Get details in the sky and in the shade, a photo that is sharp from front to back, or a wide view.
 
-    [Merge photos to HDR, a focus stack or stars](guide/merge.md)
+    [Merge photos to HDR, a focus stack, stars or a panorama](guide/merge.md)
 
 -   :lucide-crop:{ .lg .middle } __Straighten the horizon__
 

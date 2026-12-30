@@ -169,12 +169,21 @@ fn read_merged(path: &Path) -> Info {
             Kind::Hdr(_) => "HDR",
             Kind::Focus => "Focus stack",
             Kind::Stars(_) => "Stars",
+            Kind::Panorama(_) => "Panorama",
         };
         let text = format!("{kind} from {} photos", recipe.photos.len());
         rows.push(("Merged", text));
         info = read(&recipe.main(path));
         let own = ["Name", "Size", "Bit depth"];
         info.file.retain(|(name, _)| !own.contains(name));
+        if let Kind::Panorama(_) = recipe.kind {
+            // Neither the size nor the focal length is that of a photo.
+            info.file.retain(|(name, _)| *name != "Resolution");
+            info.focal = None;
+            if let Some(size) = merged::size(path) {
+                add_size(&mut info, size, None);
+            }
+        }
     }
     rows.append(&mut info.file);
     info.file = rows;

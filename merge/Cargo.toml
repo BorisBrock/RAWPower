@@ -3,7 +3,7 @@ name = "raw-power-merge"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
-description = "Aligns photos of the same scene, and merges exposures, focus stacks and stars"
+description = "Aligns photos of the same scene, and merges exposures, focus stacks, stars and panoramas"
 license = "MIT"
 publish = false
 

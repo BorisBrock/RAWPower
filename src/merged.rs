@@ -1,5 +1,5 @@
-//! Photos merged from others: HDR photos from different exposures, focus stacks, and stars with
-//! less noise.
+//! Photos merged from others: HDR photos from different exposures, focus stacks, stars with less
+//! noise, and panoramas.
 //!
 //! A merged photo is a small file next to its photos. It tells which ones were used and how
 //! they fit, so its pixels can be made again at any time. They are kept in a cache.
@@ -16,8 +16,9 @@ use std::{
 };
 
 use raw_power_merge::{
-    Alignment, Exposure, FocusMerger, HotPixels, Matrix, Merger, Movement, Outline, Sharpness, Sky,
-    Small, StarMerger, Summary, align, apply, faults, find_stars, follow_stars, ghosts, inverse,
+    Alignment, Camera, Canvas, Exposure, FocusMerger, Glass, HotPixels, Matrix, Merger, Movement,
+    Outline, Points, Projection, Sharpness, Sky, Small, SmallCopy, StarMerger, Stitcher, Summary,
+    View, align, apply, faults, find_seams, find_stars, find_turns, follow_stars, ghosts, inverse,
     multiply, prepare, repair, sharpest, stops_between,
 };
 use rawler::Orientation;
@@ -97,6 +98,39 @@ impl Default for Stars {
     }
 }
 
+/// How to merge photos side by side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panorama {
+    pub projection: Projection,
+    /// Leave out the borders, where no photo is.
+    pub crop: bool,
+}
+
+impl Default for Panorama {
+    fn default() -> Self {
+        Self {
+            projection: Projection::Automatic,
+            crop: true,
+        }
+    }
+}
+
+pub const PROJECTIONS: [Projection; 4] = [
+    Projection::Automatic,
+    Projection::Flat,
+    Projection::Cylinder,
+    Projection::Sphere,
+];
+
+pub fn projection_name(projection: Projection) -> &'static str {
+    match projection {
+        Projection::Automatic => "Automatic",
+        Projection::Flat => "Flat",
+        Projection::Cylinder => "Cylinder",
+        Projection::Sphere => "Sphere",
+    }
+}
+
 /// Why photos are merged.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -106,6 +140,8 @@ pub enum Kind {
     Focus,
     /// Stars, for less noise.
     Stars(Stars),
+    /// Side by side, for a wide view.
+    Panorama(Panorama),
 }
 
 impl Kind {
@@ -115,6 +151,7 @@ impl Kind {
             Self::Hdr(_) => "HDR",
             Self::Focus => "Focus",
             Self::Stars(_) => "Stars",
+            Self::Panorama(_) => "Panorama",
         }
     }
 }
@@ -128,8 +165,10 @@ pub struct Recipe {
     pub kind: Kind,
     /// Position of the photo that decides about the brightness and where things are.
     main: usize,
-    /// How much the lens bends the sky.
+    /// How much the lens bends the sky, or a panorama.
     bend: f64,
+    /// For panoramas, where 1 is half of the diagonal of a photo. Otherwise 0.
+    focal: f64,
     /// From the longest to the shortest exposure, or in the order of their names.
     pub photos: Vec<Part>,
 }
@@ -138,6 +177,7 @@ pub struct Recipe {
 pub struct Part {
     /// In the same folder.
     pub name: String,
+    /// For panoramas, the matrix is how the camera was turned.
     exposure: Exposure,
 }
 
@@ -165,6 +205,7 @@ pub fn label(path: &Path) -> &'static str {
     match () {
         () if name.contains("-Focus") => "Focus",
         () if name.contains("-HDR") => "HDR",
+        () if name.contains("-Panorama") => "Panorama",
         () if name.contains("-Stars") => "Stars",
         // The user has renamed it.
         () => "Merged",
@@ -182,7 +223,7 @@ impl Recipe {
 
     fn parse(text: &str) -> Result<Self, String> {
         let json: Value = serde_json::from_str(text).map_err(|_| DAMAGED)?;
-        let is_known = ["hdr", "focus", "stars"]
+        let is_known = ["hdr", "focus", "stars", "panorama"]
             .iter()
             .any(|kind| json["kind"] == *kind);
         if json["version"].as_u64().is_some_and(|v| v > VERSION) || !is_known {
@@ -219,6 +260,11 @@ impl Recipe {
                 sharp_ground: json["sharp_ground"].as_bool()?,
                 remove_satellites: json["remove_satellites"].as_bool()?,
             }),
+            "panorama" => Kind::Panorama(Panorama {
+                projection: (PROJECTIONS.into_iter())
+                    .find(|projection| json["projection"] == projection_name(*projection))?,
+                crop: json["crop"].as_bool()?,
+            }),
             _ => Kind::Hdr(*(Ghosts::ALL.iter()).find(|ghosts| json["ghosts"] == ghosts.name())?),
         };
         let recipe = Self {
@@ -227,9 +273,11 @@ impl Recipe {
             kind,
             main: number(&json["main"])?,
             bend: json["bend"].as_f64().unwrap_or(0.0),
+            focal: json["focal"].as_f64().unwrap_or(0.0),
             photos: photos.collect::<Option<_>>()?,
         };
-        (is_plain && recipe.main < recipe.photos.len()).then_some(recipe)
+        let has_focal = recipe.focal > 0.0 || !matches!(kind, Kind::Panorama(_));
+        (is_plain && has_focal && recipe.main < recipe.photos.len()).then_some(recipe)
     }
 
     fn to_json(&self) -> Value {
@@ -258,6 +306,12 @@ impl Recipe {
                 json["sharp_ground"] = json!(stars.sharp_ground);
                 json["remove_satellites"] = json!(stars.remove_satellites);
                 json["bend"] = json!(self.bend);
+            }
+            Kind::Panorama(panorama) => {
+                json["projection"] = json!(projection_name(panorama.projection));
+                json["crop"] = json!(panorama.crop);
+                json["bend"] = json!(self.bend);
+                json["focal"] = json!(self.focal);
             }
         }
         json
@@ -293,7 +347,13 @@ pub fn size(path: &Path) -> Option<(usize, usize)> {
 
 pub fn load(path: &Path) -> Result<Photo, String> {
     let recipe = Recipe::read(path)?;
-    let restore = || from_bytes(&denoise::read(&recipe.cached()?)?);
+    let restore = || {
+        let mut photo = from_bytes(&denoise::read(&recipe.cached()?)?)?;
+        if let Kind::Panorama(_) = recipe.kind {
+            photo.lens = Err(CORRECTED);
+        }
+        Some(photo)
+    };
     if let Some(photo) = restore() {
         return Ok(photo);
     }
@@ -368,6 +428,19 @@ impl Series {
         let count = recipe.photos.len();
         if let Kind::Stars(stars) = recipe.kind {
             return self.merge_stars(recipe, stars, progress);
+        }
+        if let Kind::Panorama(panorama) = recipe.kind {
+            let mut looks = Vec::new();
+            self.look_around(
+                recipe.main,
+                &|done| progress(0.4 * done),
+                &mut |_, photo, _| {
+                    looks.push(Look::new(photo));
+                },
+            )?;
+            // They came in this order.
+            looks.rotate_right(recipe.main);
+            return self.stitch(recipe, panorama, looks, &|done| progress(0.4 + 0.6 * done));
         }
         let mut seen = Vec::new();
         let [width, height] = recipe.size;
@@ -474,6 +547,85 @@ impl Series {
         Ok(photo)
     }
 
+    /// Loads each photo once, starting with the main one, which decides about the colours.
+    fn look_around(
+        &mut self,
+        main: usize,
+        progress: &dyn Fn(f32) -> bool,
+        look: &mut dyn FnMut(usize, &Photo, &[bool]),
+    ) -> Result<(), String> {
+        let count = self.paths.len();
+        let mut sides = None;
+        for done in 0..count {
+            if !progress(done as f32 / count as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            let i = (main + done) % count;
+            let Exposed { photo, lost, .. } = self.load(i)?;
+            // Some may be upright.
+            let own = [photo.width.min(photo.height), photo.width.max(photo.height)];
+            if *sides.get_or_insert(own) != own {
+                return Err("All photos need to have the same size.".to_owned());
+            }
+            look(i, photo, lost);
+        }
+        Ok(())
+    }
+
+    /// For a panorama.
+    fn stitch(
+        &mut self,
+        recipe: &Recipe,
+        panorama: Panorama,
+        looks: Vec<Look>,
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Photo, String> {
+        let (mut cameras, mut copies) = (Vec::new(), Vec::new());
+        for (look, part) in looks.into_iter().zip(&recipe.photos) {
+            cameras.push(Camera {
+                view: look.view,
+                turn: part.exposure.matrix,
+                focal: recipe.focal,
+                bend: recipe.bend,
+            });
+            copies.push(look.copy);
+        }
+        let canvas = Canvas::new(cameras, panorama.projection, panorama.crop)?;
+        let [width, height] = canvas.size;
+        let gains: Vec<f32> = (recipe.photos.iter())
+            .map(|part| (-part.exposure.stops).exp2())
+            .collect();
+        let labels = find_seams(&canvas, &copies, &gains, recipe.main);
+        drop(copies);
+        let mut stitcher = Stitcher::new(canvas, labels);
+        // The main one first, as it decides about the colours.
+        let mut order: Vec<usize> = (0..recipe.photos.len())
+            .filter(|i| *i == recipe.main || stitcher.needs(*i))
+            .collect();
+        order.sort_by_key(|i| *i != recipe.main);
+        let mut main = None;
+        for (done, i) in order.iter().enumerate() {
+            if !progress((done as f32 + 0.5) / (order.len() + 1) as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            self.load(*i)?;
+            let (_, Exposed { mut photo, .. }) = self.loaded.take().ok_or(CANCELLED)?;
+            stitcher.add(std::mem::take(&mut photo.pixels), *i, gains[*i]);
+            if *i == recipe.main {
+                main = Some(photo);
+            }
+        }
+        let main = main.ok_or(DAMAGED)?;
+        Ok(Photo {
+            width,
+            height,
+            pixels: stitcher.finish(),
+            orientation: Orientation::Normal,
+            lens: Err(CORRECTED),
+            ..main.without_pixels()
+        })
+    }
+
     /// For a focus stack.
     fn blend(
         &mut self,
@@ -559,6 +711,32 @@ impl Series {
     }
 }
 
+/// What has to be known about the photos of a panorama before merging them.
+struct Look {
+    view: View,
+    copy: SmallCopy,
+}
+
+impl Look {
+    fn new(photo: &Photo) -> Self {
+        let size = [photo.width, photo.height];
+        let glass = photo.lens.as_ref().map_or(Glass::default(), |lens| Glass {
+            distortion: lens.distortion.map_or(Vec::new(), |v| v.to_vec()),
+            fringes: lens.fringes.map_or(Vec::new(), |v| v.to_vec()),
+            corners: lens.corners.map_or(Vec::new(), |v| v.to_vec()),
+            to_camera: lens.to_camera,
+        });
+        Self {
+            view: View {
+                size,
+                flips: photo.orientation.to_flips(),
+                glass,
+            },
+            copy: SmallCopy::new(&photo.pixels, size),
+        }
+    }
+}
+
 /// What has to be known about photos of the stars before merging them.
 struct Night {
     main: usize,
@@ -597,6 +775,7 @@ impl Photo {
     }
 }
 
+const CORRECTED: &str = "Panoramas are corrected already";
 const NO_DENOISING: Result<(), &str> = Err("Does not work with merged photos");
 
 type Fit = (Exposure, Summary);
@@ -699,6 +878,9 @@ pub fn create(
     if let Kind::Stars(stars) = kind {
         return create_stars(photos, stars, progress);
     }
+    if let Kind::Panorama(panorama) = kind {
+        return create_panorama(photos, panorama, progress);
+    }
     let is_focus = kind == Kind::Focus;
     let mut ordered = Vec::new();
     for photo in photos {
@@ -766,6 +948,7 @@ pub fn create(
         kind,
         main,
         bend: 0.0,
+        focal: 0.0,
         photos: parts,
     };
     let progress = |done: f32| progress(0.5 + 0.45 * done);
@@ -868,9 +1051,94 @@ fn create_stars(
         kind: Kind::Stars(stars),
         main,
         bend,
+        focal: 0.0,
         photos: parts,
     };
     let photo = series.add_nights(&recipe, stars, night, &|done| progress(0.5 + 0.45 * done))?;
+    if !progress(1.0) {
+        return Err(CANCELLED.to_owned());
+    }
+    finish(&series, &recipe, &photo, left_out)
+}
+
+fn create_panorama(
+    photos: &[PathBuf],
+    panorama: Panorama,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Created, String> {
+    let mut paths = photos.to_vec();
+    paths.sort();
+    // Only the differences matter.
+    let stops: Vec<Option<f32>> = paths.iter().map(|path| exposure(path)).collect();
+    let stops: Vec<f32> = match stops.iter().all(Option::is_some) {
+        true => stops.into_iter().flatten().collect(),
+        false => vec![0.0; paths.len()],
+    };
+    let middle = paths.len() / 2;
+    // Relative to half of the diagonal of 35 mm film.
+    let focal = (info::read(&paths[middle]).focal).map(|focal| focal / 21.63);
+
+    let _lock = MERGING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut series = Series::new(paths.clone());
+    let mut found: Vec<(usize, Points, Look)> = Vec::new();
+    series.look_around(
+        middle,
+        &|done| progress(0.4 * done),
+        &mut |i, photo, lost| {
+            let look = Look::new(photo);
+            found.push((i, Points::find(&photo.pixels, lost, &look.view), look));
+        },
+    )?;
+    series.loaded = None;
+    found.sort_by_key(|(i, ..)| *i);
+    let (points, looks): (Vec<Points>, Vec<Look>) = found
+        .into_iter()
+        .map(|(_, points, look)| (points, look))
+        .unzip();
+    if !progress(0.4) {
+        return Err(CANCELLED.to_owned());
+    }
+    let turns = find_turns(&points, focal, &stops)
+        .ok_or("These photos do not overlap enough, or show too few details.")?;
+    drop(points);
+    let (mut parts, mut left_out) = (Vec::new(), Vec::new());
+    let (mut used, mut own_looks) = (Vec::new(), Vec::new());
+    for (i, look) in looks.into_iter().enumerate() {
+        let name = file_name(&paths[i]);
+        let Some(matrix) = turns.cameras[i] else {
+            left_out.push(name);
+            continue;
+        };
+        let stops = turns.stops[i];
+        parts.push(Part {
+            name,
+            exposure: Exposure { matrix, stops },
+        });
+        own_looks.push(look);
+        used.push(i);
+    }
+    let main = (used.iter().position(|i| *i == middle)).unwrap_or(used.len() / 2);
+    let own = parts[main].exposure.stops;
+    for part in &mut parts {
+        part.exposure.stops -= own;
+    }
+    if used[main] != middle {
+        series.colors = None;
+    }
+    series.paths = used.iter().map(|i| paths[*i].clone()).collect();
+    let mut recipe = Recipe {
+        id: new_id(&paths),
+        size: [0; 2],
+        kind: Kind::Panorama(panorama),
+        main,
+        bend: turns.bend,
+        focal: turns.focal,
+        photos: parts,
+    };
+    let photo = series.stitch(&recipe, panorama, own_looks, &|done| {
+        progress(0.45 + 0.5 * done)
+    })?;
+    recipe.size = [photo.width, photo.height];
     if !progress(1.0) {
         return Err(CANCELLED.to_owned());
     }
@@ -896,7 +1164,7 @@ const TOO_FEW: &str = "Select at least two photos.";
 pub fn change(path: &Path, kind: Kind, progress: &dyn Fn(f32) -> bool) -> Result<(), String> {
     let old = Recipe::read(path)?;
     let paths = old.paths(path);
-    let new = Recipe {
+    let mut new = Recipe {
         id: new_id(&paths),
         kind,
         ..old.clone()
@@ -906,6 +1174,8 @@ pub fn change(path: &Path, kind: Kind, progress: &dyn Fn(f32) -> bool) -> Result
     if !progress(0.95) {
         return Err(CANCELLED.to_owned());
     }
+    // Panoramas can get another one.
+    new.size = [photo.width, photo.height];
     keep(&new, &photo);
     let temporary = path.with_extension(format!("{}.tmp", process::id()));
     let written = fs::write(&temporary, text(&new)).and_then(|()| fs::rename(&temporary, path));
@@ -1054,6 +1324,7 @@ mod tests {
             kind: Kind::Hdr(Ghosts::High),
             main: 1,
             bend: 0.0,
+            focal: 0.0,
             photos: vec![part("b.ARW", 2.1), part("a.ARW", 0.0)],
         }
     }
@@ -1076,6 +1347,18 @@ mod tests {
             ..recipe.clone()
         };
         assert_eq!(Recipe::parse(&text(&stars)), Ok(stars));
+        let mut panorama = Recipe {
+            kind: Kind::Panorama(Panorama {
+                projection: Projection::Cylinder,
+                crop: false,
+            }),
+            bend: 0.0125,
+            focal: 1.75,
+            ..recipe.clone()
+        };
+        assert_eq!(Recipe::parse(&text(&panorama)), Ok(panorama.clone()));
+        panorama.focal = 0.0;
+        assert_eq!(Recipe::parse(&text(&panorama)).unwrap_err(), DAMAGED);
         let main = recipe.main("/photos/a-HDR.rawpower".as_ref());
         assert_eq!(main, Path::new("/photos/a.ARW"));
     }
@@ -1090,7 +1373,7 @@ mod tests {
         assert!(with("ghosts", json!("Off")).is_ok());
         assert!(with("version", json!(2)).unwrap_err().contains("newer"));
         assert!(
-            with("kind", json!("panorama"))
+            with("kind", json!("hologram"))
                 .unwrap_err()
                 .contains("newer")
         );
@@ -1142,7 +1425,7 @@ mod tests {
     }
 
     /// Merges real photos, and writes the result next to them.
-    /// With `MERGE_KIND=focus`, as a focus stack, or with `stars`.
+    /// With `MERGE_KIND=focus`, as a focus stack, or with `stars` or `panorama`.
     /// `MERGE_FOLDER=photos cargo test merge_real_photos -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1160,11 +1443,14 @@ mod tests {
         let kind = match std::env::var("MERGE_KIND").as_deref() {
             Ok("focus") => Kind::Focus,
             Ok("stars") => Kind::Stars(Stars::default()),
+            Ok("panorama") => Kind::Panorama(Panorama::default()),
             _ => Kind::Hdr(Ghosts::Low),
         };
         let created = create(&photos, kind, &|_| true).unwrap();
         println!("{:.1?}, left out: {:?}", start.elapsed(), created.left_out);
-        for part in Recipe::read(&created.path).unwrap().photos {
+        let recipe = Recipe::read(&created.path).unwrap();
+        println!("{:?}, {}, {}", recipe.size, recipe.focal, recipe.bend);
+        for part in recipe.photos {
             println!("{part:?}");
         }
         // The main photo at the top, and the merged one below, both also darker and brighter.
@@ -1173,6 +1459,17 @@ mod tests {
         println!("again: {:.1?}", start.elapsed());
         let main = Recipe::read(&created.path).unwrap().main(&created.path);
         let main = raw::load(&main).unwrap();
+        if let Kind::Panorama(_) = kind {
+            let step = merged.width / 2400;
+            let size = [merged.width / step, merged.height / step].map(|size| size as u32);
+            let picture = image::RgbImage::from_fn(size[0], size[1], |x, y| {
+                let pixel = merged.pixels[y as usize * step * merged.width + x as usize * step];
+                let light = pixel.map(|v| merged.curve.apply(v).min(1.0).powf(1.0 / 2.2));
+                image::Rgb(light.map(|v| (v * 255.0) as u8))
+            });
+            picture.save(created.path.with_extension("jpg")).unwrap();
+            return;
+        }
         let step = merged.width / 700;
         let (width, height) = (merged.width / step, merged.height / step);
         let picture = image::RgbImage::from_fn(3 * width as u32, 2 * height as u32, |x, y| {

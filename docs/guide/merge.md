@@ -7,18 +7,20 @@ Some scenes do not fit into one photo. Take several, and merge them:
 | **HDR** | Have different exposures | Shows the bright sky and the dark ground |
 | **Focus stack** | Have a different focus | Is sharp from front to back |
 | **Stars** | Show the same night sky, one after the other | Has much less noise, and sharp stars |
+| **Panorama** | Are side by side, and overlap | Shows a wide view |
 
 ## Merge them
 
 1.  Click the first photo in the list. Hold ++shift++ and click the last one. To add or remove
     a single photo, hold ++ctrl++ and click it.
 2.  Press ++ctrl+m++, or right-click one of them and choose "Merge photos…".
-3.  Choose "HDR", "Focus stack" or "Stars". The app suggests one: HDR if the exposures differ, and
-    stars if they are as long as at night.
+3.  Choose "HDR", "Focus stack", "Stars" or "Panorama". The app suggests one: a panorama if the
+    photos show different parts of a scene, HDR if the exposures differ, and stars if they are as
+    long as at night.
 4.  Click the button "Create…".
 
 You can go on working in the meantime. The list shows the progress, and the new photo appears
-next to the others. It has a small symbol with "HDR", "Focus" or "Stars" in its corner.
+next to the others. It has a small symbol with "HDR", "Focus", "Stars" or "Panorama" in its corner.
 
 !!! tip "Similar photos"
 
@@ -103,6 +105,32 @@ frames, and the app cannot use them.
 !!! tip "Edit the new photo"
 
     It looks as dark as a single one. Raise "Exposure" and "Contrast" to bring out the Milky Way.
+
+## Panorama
+
+Some views are too wide for one photo. Turn the camera a bit after each photo, and merge them. The
+app finds out how the camera was turned, makes the horizon level, and hides the seams.
+
+- Let the photos overlap by about a third. Several rows work as well.
+- Turn the camera, but do not walk. Otherwise, near things do not fit.
+- Do not zoom. Holding the camera upright gives a higher picture.
+- Use the same exposure and focus for all photos. Small differences in brightness are balanced.
+- People or cars may move, but best not where the photos overlap.
+
+| Option | What it does |
+|---|---|
+| **Shape: Automatic** | Chooses one of the next three, depending on how wide the view is |
+| **Shape: Flat** | All straight lines stay straight. Only for views that are not wide |
+| **Shape: Cylinder** | Upright lines stay straight, and others bend. For wide views, up to a full circle |
+| **Shape: Sphere** | For views that are both wide and high |
+| **Crop the borders** | Leaves out the uneven edges. Otherwise, they are black where no photo is |
+
+To change them later, select the panorama, and press ++ctrl+m++ again. Your edits stay, but the crop
+and masks may need to be moved, as the picture has another shape.
+
+The [lens correction](lens.md) is part of the panorama, so you cannot change it afterwards. A panorama
+has at most 16,000 pixels per side and 100 megapixels. Larger ones are made smaller. 6 photos with 24
+megapixels took less than half a minute on a laptop.
 
 ## Keep the original photos
 

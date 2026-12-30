@@ -89,13 +89,13 @@ impl Way {
 }
 
 /// As if the lens did not bend anything.
-fn straighten([x, y]: Place, bend: f64) -> Place {
+pub(crate) fn straighten([x, y]: Place, bend: f64) -> Place {
     let factor = 1.0 + bend * (x * x + y * y);
     [x * factor, y * factor]
 }
 
 /// The other way. `None` far outside of the photo.
-fn bend([x, y]: Place, bend: f64) -> Option<Place> {
+pub(crate) fn bend([x, y]: Place, bend: f64) -> Option<Place> {
     if bend == 0.0 {
         return Some([x, y]);
     }
@@ -459,7 +459,7 @@ fn try_all(stars: &[Place], others: &[Place], units: &Units) -> Option<Matrix> {
 }
 
 /// The matrix for pairs in units, where `usual` is a normal error. Only `free` numbers change.
-fn fit(pairs: &[[Place; 2]], start: Matrix, free: usize, usual: f64) -> Option<Matrix> {
+pub(crate) fn fit(pairs: &[[Place; 2]], start: Matrix, free: usize, usual: f64) -> Option<Matrix> {
     let mut matrix = start;
     for _ in 0..8 {
         let mut sums = Equations::NONE;

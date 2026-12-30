@@ -1,6 +1,7 @@
 //! Merges several photos into one: the dialog, and what does it in the background.
 
 use std::{
+    cmp::Ordering::Equal,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -14,11 +15,14 @@ use eframe::egui::{
     Align, Button, Context, Frame, Key, Label, Layout, Margin, Modal, Modifiers, ProgressBar,
     RichText, ScrollArea, Ui, WidgetInfo, WidgetType, vec2,
 };
+use image::RgbImage;
+use raw_power_merge::Projection;
+use rayon::prelude::*;
 
 use crate::{
     file_name, info,
-    merged::{self, Created, Ghosts, Kind, Recipe, Stars},
-    theme,
+    merged::{self, Created, Ghosts, Kind, PROJECTIONS, Panorama, Recipe, Stars, projection_name},
+    preview, theme,
     tools::card,
 };
 
@@ -27,6 +31,11 @@ const WIDTH: f32 = 400.0;
 const SAME: f32 = 0.3;
 /// From this exposure on, it must be night: 5 seconds with f/2 and ISO 400.
 const NIGHT: f32 = 2.3;
+
+/// Photos whose details have less than this in common show different parts of a scene.
+const SHIFTED: f32 = 0.55;
+/// More photos tell nothing new about that, and take time.
+const COMPARED: usize = 6;
 
 /// What to merge.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +68,7 @@ enum Purpose {
     Hdr,
     Focus,
     Stars,
+    Panorama,
 }
 
 pub struct MergeDialog {
@@ -67,6 +77,7 @@ pub struct MergeDialog {
     purpose: Option<Purpose>,
     ghosts: Ghosts,
     stars: Stars,
+    panorama: Panorama,
     facts: Option<Result<Facts, String>>,
     reading: mpsc::Receiver<Result<Facts, String>>,
 }
@@ -88,6 +99,7 @@ impl MergeDialog {
             purpose: None,
             ghosts: Ghosts::default(),
             stars: Stars::default(),
+            panorama: Panorama::default(),
             facts: None,
             reading,
         }
@@ -101,12 +113,14 @@ impl MergeDialog {
                     Kind::Hdr(_) => Purpose::Hdr,
                     Kind::Focus => Purpose::Focus,
                     Kind::Stars(_) => Purpose::Stars,
+                    Kind::Panorama(_) => Purpose::Panorama,
                 });
                 if let Task::Change(_) = self.task {
                     match facts.kind {
                         Kind::Hdr(ghosts) => self.ghosts = ghosts,
                         Kind::Focus => {}
                         Kind::Stars(stars) => self.stars = stars,
+                        Kind::Panorama(panorama) => self.panorama = panorama,
                     }
                 }
             }
@@ -142,6 +156,9 @@ impl MergeDialog {
                 Some(Purpose::Stars) => {
                     card(ui, |ui| self.stars(ui));
                 }
+                Some(Purpose::Panorama) => {
+                    card(ui, |ui| self.panorama(ui));
+                }
                 Some(Purpose::Focus) if !is_new => {
                     ui.label(dim("Focus stacks have no settings to change."));
                 }
@@ -153,6 +170,7 @@ impl MergeDialog {
                     (Task::New(_), Some(Purpose::Focus)) => "Create focus stack",
                     (Task::New(_), Some(Purpose::Hdr)) => "Create HDR photo",
                     (Task::New(_), Some(Purpose::Stars)) => "Create star photo",
+                    (Task::New(_), Some(Purpose::Panorama)) => "Create panorama",
                     (Task::New(_), None) => "Create",
                     (Task::Change(_), _) => "Merge again",
                 };
@@ -168,6 +186,7 @@ impl MergeDialog {
                 kind: match self.purpose {
                     Some(Purpose::Focus) => Kind::Focus,
                     Some(Purpose::Stars) => Kind::Stars(self.stars),
+                    Some(Purpose::Panorama) => Kind::Panorama(self.panorama),
                     _ => Kind::Hdr(self.ghosts),
                 },
             }));
@@ -181,11 +200,15 @@ impl MergeDialog {
             ui.radio_value(&mut self.purpose, Some(Purpose::Hdr), "HDR");
             ui.radio_value(&mut self.purpose, Some(Purpose::Focus), "Focus stack");
             ui.radio_value(&mut self.purpose, Some(Purpose::Stars), "Stars");
+            ui.radio_value(&mut self.purpose, Some(Purpose::Panorama), "Panorama");
         });
         ui.label(dim(match self.purpose {
             Some(Purpose::Stars) => {
                 "For photos of the night sky, taken one after the other. The stars are moved so that \
                     they meet. There is much less noise."
+            }
+            Some(Purpose::Panorama) => {
+                "For photos side by side that overlap. The new photo shows all of the view."
             }
             Some(Purpose::Focus) => {
                 "For photos with a different focus. Each part comes from the photo in which it is \
@@ -218,6 +241,30 @@ impl MergeDialog {
         );
         ui.label(dim(
             "Leaves out what is bright in only one photo. Needs at least four.",
+        ));
+    }
+
+    fn panorama(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Shape");
+            for projection in PROJECTIONS {
+                let name = projection_name(projection);
+                ui.radio_value(&mut self.panorama.projection, projection, name);
+            }
+        });
+        ui.label(dim(match self.panorama.projection {
+            Projection::Automatic => {
+                "Chooses one of the others, depending on how wide the view is."
+            }
+            Projection::Flat => {
+                "All straight lines stay straight. Only for views that are not wide."
+            }
+            Projection::Cylinder => "Upright lines stay straight, and others bend. For wide views.",
+            Projection::Sphere => "For views that are wide and high, up to all directions.",
+        }));
+        ui.checkbox(&mut self.panorama.crop, "Crop the borders");
+        ui.label(dim(
+            "Leaves out the uneven edges. Otherwise, they are black where no photo is.",
         ));
     }
 
@@ -285,16 +332,81 @@ fn read(task: &Task) -> Result<Facts, String> {
         (file_name(photo), exposure.join(" · "))
     };
     let all_known = known().count() == photos.len();
-    let suggested = match all_known && range >= SAME {
+    let suggest = || match all_known && range >= SAME {
+        _ if all_known && range < SAME && known().all(|stops| stops > NIGHT) => {
+            Kind::Stars(Stars::default())
+        }
+        _ if are_side_by_side(&photos, &stops) => Kind::Panorama(Panorama::default()),
         true => Kind::Hdr(Ghosts::default()),
-        false if all_known && known().all(|stops| stops > NIGHT) => Kind::Stars(Stars::default()),
         false => Kind::Focus,
     };
     Ok(Facts {
-        kind: kind.unwrap_or(suggested),
+        kind: kind.unwrap_or_else(suggest),
         photos: photos.iter().map(describe).collect(),
         is_same: all_known && range < SAME,
     })
+}
+
+/// Whether the photos show different parts of a scene, as those of a panorama do.
+fn are_side_by_side(photos: &[PathBuf], stops: &[Option<f32>]) -> bool {
+    // Photos with a similar exposure are easier to compare.
+    let mut order: Vec<usize> = (0..photos.len()).collect();
+    order.sort_by(|a, b| stops[*a].partial_cmp(&stops[*b]).unwrap_or(Equal));
+    order.truncate(COMPARED);
+    let details: Vec<Details> = (order.par_iter())
+        .filter_map(|i| Some(Details::new(&preview::thumbnail(&photos[*i])?)))
+        .collect();
+    let mut alike: Vec<f32> = (details.windows(2))
+        .map(|pair| pair[0].in_common(&pair[1]))
+        .collect();
+    alike.sort_by(f32::total_cmp);
+    (alike.get(alike.len() / 2)).is_some_and(|alike| *alike < SHIFTED)
+}
+
+/// How much brighter than its surroundings each part of a photo is.
+struct Details(Vec<f32>);
+
+impl Details {
+    const SIDE: usize = 64;
+    const AROUND: usize = 3;
+
+    fn new(thumbnail: &RgbImage) -> Self {
+        let side = Self::SIDE;
+        let small = image::imageops::thumbnail(thumbnail, side as u32, side as u32);
+        let light: Vec<f32> = (small.pixels())
+            .map(|pixel| pixel.0.iter().map(|v| f32::from(*v)).sum())
+            .collect();
+        let near = |at: usize| at.saturating_sub(Self::AROUND)..(at + Self::AROUND + 1).min(side);
+        let brighter = (0..side * side).map(|i| {
+            let around = near(i / side).flat_map(|y| near(i % side).map(move |x| y * side + x));
+            let (sum, count) =
+                around.fold((0.0, 0.0), |(sum, count), i| (sum + light[i], count + 1.0));
+            light[i] - sum / count
+        });
+        Self(brighter.collect())
+    }
+
+    /// 1 if both show the same, even if the camera has moved a bit, and about 0 for other scenes.
+    fn in_common(&self, other: &Self) -> f32 {
+        const MOVED: usize = 3;
+        let side = Self::SIDE;
+        let shifts =
+            (0..(2 * MOVED + 1).pow(2)).map(|i| [i % (2 * MOVED + 1), i / (2 * MOVED + 1)]);
+        let common = shifts.map(|[right, down]| {
+            let (mut both, mut own, mut others) = (0.0, 1e-3, 1e-3);
+            for y in MOVED..side - MOVED {
+                for x in MOVED..side - MOVED {
+                    let a = self.0[y * side + x];
+                    let b = other.0[(y + down - MOVED) * side + x + right - MOVED];
+                    both += a * b;
+                    own += a * a;
+                    others += b * b;
+                }
+            }
+            both / (own * others).sqrt()
+        });
+        common.fold(-1.0, f32::max)
+    }
 }
 
 /// What has been done.
@@ -429,5 +541,35 @@ pub fn needed_text(needed: &[PathBuf]) -> Option<String> {
             "{} of them are part of merged photos that stay. Those may not open any more.",
             several.len()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prints how similar the photos of each folder are, to check `SHIFTED`.
+    /// `MERGE_FOLDERS="a b" cargo test photos_side_by_side -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn photos_side_by_side() {
+        let folders = std::env::var("MERGE_FOLDERS").unwrap_or_default();
+        for folder in folders.split_whitespace() {
+            let files = std::fs::read_dir(folder).unwrap().flatten();
+            let mut photos: Vec<PathBuf> = files
+                .map(|file| file.path())
+                .filter(|path| crate::library::is_raw(path) && !merged::is_merged(path))
+                .collect();
+            photos.sort();
+            let stops: Vec<_> = photos.iter().map(|path| merged::exposure(path)).collect();
+            let details: Vec<Details> = (photos.par_iter())
+                .map(|path| Details::new(&preview::thumbnail(path).unwrap()))
+                .collect();
+            let alike: Vec<f32> = (details.windows(2))
+                .map(|pair| pair[0].in_common(&pair[1]))
+                .collect();
+            let found = are_side_by_side(&photos, &stops);
+            println!("{folder}: {found} {alike:.2?} {stops:.1?}");
+        }
     }
 }
