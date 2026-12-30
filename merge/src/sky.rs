@@ -593,8 +593,10 @@ impl StarMerger {
         while cells.iter().any(|cell| cell[3] <= 0.0) {
             let wider = blur(&cells, columns, 1);
             for (cell, wider) in cells.iter_mut().zip(wider) {
-                if cell[3] <= 0.0 {
-                    *cell = wider;
+                if cell[3] <= 0.0 && wider[3] > 0.0 {
+                    // Each step has the same weight. Otherwise, it would soon be too small for a
+                    // number, and this would never end.
+                    *cell = wider.map(|v| v / wider[3]);
                 }
             }
         }
@@ -877,5 +879,23 @@ mod tests {
         let blurred = merge(Sky::everywhere(SIZE), true);
         let ground = error(&blurred, &wanted, |_, y| y > HORIZON + 10);
         assert!(ground > 0.6 * single, "{ground}");
+    }
+
+    #[test]
+    fn a_little_sky_is_enough() {
+        // Only a small part at the left, and far more ground than usual.
+        let size = [6400, 128];
+        let mut sky = Sky::everywhere(size);
+        let columns = size[0] / CELL;
+        for (i, sky) in sky.0.iter_mut().enumerate() {
+            sky[0] = f32::from(u8::from(i % columns < 32));
+        }
+        let merger = StarMerger::new(size, sky, Vec::new(), true);
+        let pixels = vec![[0.1, 0.2, 0.3]; size[0] * size[1]];
+        for cell in merger.brightness(&pixels, 1.0) {
+            for (found, wanted) in cell.into_iter().zip([0.1, 0.2, 0.3]) {
+                assert!((found - wanted).abs() < 1e-3, "{cell:?}");
+            }
+        }
     }
 }
