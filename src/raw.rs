@@ -10,7 +10,7 @@ use rawler::{
     decoders::RawDecodeParams,
     formats::tiff::{IFD, Value},
     imgop::{
-        Rect,
+        Point, Rect,
         develop::{Intermediate, ProcessingStep, RawDevelop},
         matrix::{multiply, multiply_row1, pseudo_inverse},
         sensor::{Demosaic, SensorType, xtrans::markesteijn::XTransMarkesteijnDemosaic},
@@ -24,6 +24,7 @@ use rayon::prelude::*;
 
 use crate::{
     colors::{self, Look, Matrix, NO_LOOK, Reference, Sensor, compress_gamut, gains},
+    demosaic::demosaic,
     highlights, jpeg,
     lens::{self, IDENTITY, Lens},
     preview,
@@ -118,19 +119,15 @@ pub fn denoised(
     raw.apply_scaling().map_err(|e| e.to_string())?;
     let gains = gains(&raw);
     highlights::rebuild(&mut raw, gains);
-    let steps = vec![ProcessingStep::Demosaic, ProcessingStep::CropActiveArea];
-    let Intermediate::ThreeColor(mut image) = (RawDevelop { steps })
-        .develop_intermediate(&raw)
-        .map_err(|e| e.to_string())?
-    else {
-        return Err(UNSUPPORTED.to_owned());
-    };
+    let active = raw.active_area.unwrap_or(whole(&raw));
+    let mut image = demosaic(&raw, gains, active).ok_or(UNSUPPORTED)?;
     // The same as with the noise, or the colours would change.
-    let whole = image.rect();
     let area = raw
         .crop_area
         .or(raw.active_area)
-        .map_or(whole, |crop| crop.adapt(&raw.active_area.unwrap_or(crop)));
+        .map_or(image.rect(), |crop| {
+            crop.adapt(&raw.active_area.unwrap_or(crop))
+        });
     let reference = reference(path, &source);
     let look = find_look(&raw, (&image, area), reference.as_ref(), brighter(&source));
 
@@ -183,17 +180,17 @@ fn can_denoise(raw: &RawImage) -> Result<(), &'static str> {
     }
 }
 
+pub fn whole(raw: &RawImage) -> Rect {
+    Rect::new_with_points(Default::default(), Point::new(raw.width, raw.height))
+}
+
 /// Unlike rawler, this keeps values below black. Without them, noise would make
 /// dark areas brighter.
 fn mosaic(raw: &RawImage) -> Result<Mosaic, String> {
     let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
         return Err(UNSUPPORTED.to_owned());
     };
-    let whole = Rect::new_with_points(
-        Default::default(),
-        rawler::imgop::Point::new(raw.width, raw.height),
-    );
-    let area = raw.active_area.unwrap_or(whole);
+    let area = raw.active_area.unwrap_or(whole(raw));
     let starts = [(0, 0), (1, 0), (0, 1), (1, 1)];
     let is_red = |&(x, y): &(usize, usize)| config.cfa.color_at(area.p.y + y, area.p.x + x) == 0;
     let offset = starts.into_iter().find(is_red).ok_or(UNSUPPORTED)?;
@@ -309,9 +306,15 @@ fn develop(
         let own = [ProcessingStep::WhiteBalance, ProcessingStep::Calibrate];
         develop.steps.retain(|step| !own.contains(step));
     }
-    let mut image = develop
-        .develop_intermediate(raw)
-        .map_err(|e| e.to_string())?;
+    // The one of rawler is simpler, but knows more sensors.
+    let area = raw.crop_area.or(raw.active_area).unwrap_or(whole(raw));
+    let own = matrix.and_then(|_| demosaic(raw, gains(raw), area));
+    let mut image = match own {
+        Some(image) => Intermediate::ThreeColor(image),
+        None => develop
+            .develop_intermediate(raw)
+            .map_err(|e| e.to_string())?,
+    };
     let mut look = NO_LOOK;
     if let (Some(matrix), Intermediate::ThreeColor(image)) = (matrix, &mut image) {
         look = find_look(image);

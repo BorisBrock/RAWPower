@@ -1,0 +1,11 @@
+[package]
+name = "raw-power-demosaic"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Finds the colours that the pixels of a sensor have not measured"
+license = "MIT"
+publish = false
+
+[dependencies]
+rayon = "1.10"

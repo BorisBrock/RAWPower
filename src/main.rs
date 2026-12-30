@@ -8,6 +8,7 @@ mod color_editor;
 mod colors;
 mod crop;
 mod curve;
+mod demosaic;
 mod denoise;
 mod encode;
 mod export;

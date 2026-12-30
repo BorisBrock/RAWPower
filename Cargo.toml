@@ -19,6 +19,7 @@ ort = { version = "=2.0.0-rc.15", features = ["webgpu"] } # Its API still change
 png = "0.18"
 pollster = "0.4"
 ravif = { version = "0.13", default-features = false, features = ["threading"] } # "asm" needs nasm.
+raw-power-demosaic = { path = "demosaic" }
 raw-power-jxl = { path = "jxl" }
 rawler = "=0.8.0" # Its API may change between minor versions.
 rayon = "1.10"
@@ -54,6 +55,8 @@ opt-level = 3
 [profile.dev.package.zune-jpeg]
 opt-level = 3
 [profile.dev.package.rav1e]
+opt-level = 3
+[profile.dev.package.raw-power-demosaic]
 opt-level = 3
 [profile.dev.package.raw-power-jxl]
 opt-level = 3

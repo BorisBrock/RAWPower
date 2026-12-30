@@ -3643,6 +3643,7 @@ dependencies = [
  "png",
  "pollster",
  "ravif",
+ "raw-power-demosaic",
  "raw-power-jxl",
  "rawler",
  "rayon",
@@ -3654,6 +3655,13 @@ dependencies = [
  "trash",
  "ureq",
  "winresource",
+]
+
+[[package]]
+name = "raw-power-demosaic"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
