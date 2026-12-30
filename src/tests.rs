@@ -42,7 +42,7 @@ use crate::{
     sidecar,
     theme::{self, Accent, Look, Theme},
     tools::{
-        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GLOW, GRADING,
         GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, SETTINGS,
         SHARPENING, TEXTURE, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
     },
@@ -1714,7 +1714,7 @@ fn swiping_scrolls_the_photos_quickly() {
 #[test]
 fn swiping_scrolls_the_tools_and_glides_on() {
     let mut h = app(0.0);
-    h.set_size(vec2(SIZE.x, 620.0));
+    h.set_size(vec2(SIZE.x, 690.0));
     h.state_mut().tools.tab = Tab::Effects;
     h.run_steps(5);
     let top = |h: &Harness<'_, App>, name| h.get_by_label(name).rect().top();
@@ -3724,6 +3724,79 @@ fn corrected_corners_have_no_haze_or_detail() {
             let (a, b) = (before(x, y)[0], after(x, y)[0]);
             assert!((a - b).abs() < 0.015, "{corners_off} {x} {y}: {a} {b}");
         }
+    }
+}
+
+#[test]
+#[ignore]
+fn glow_shines_from_bright_areas_onto_dark_ones() {
+    let renderer = renderer();
+    // A red lamp with soft edges, in front of a dark wall.
+    let lamp = |x: usize, y: usize| {
+        let away = (x as f32 - 300.0).hypot(y as f32 - 200.0);
+        0.4 * (1.0 - (away - 20.0) / 20.0).clamp(0.0, 1.0)
+    };
+    let photo = Photo {
+        pixels: (0..600 * 400)
+            .map(|i| {
+                let light = lamp(i % 600, i / 600);
+                [0.02 + light, 0.02 + 0.2 * light, 0.02 + 0.2 * light]
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let before = developed(&renderer, &photo, FULL, &[]);
+    let after = developed(&renderer, &photo, FULL, &[(GLOW, 100.0)]);
+    let change = |x: usize| [0, 1].map(|c| after(x, 200)[c] - before(x, 200)[c]);
+    let [red, green] = change(345);
+    assert!(red > 0.05 && red > 2.0 * green, "{red} {green}");
+    assert!(change(345)[0] > change(380)[0] && change(380)[0] > change(450)[0]);
+    assert!(change(590)[0] < 0.02);
+    // No rings: it only gets darker from the middle to the outside.
+    for x in 300..599 {
+        assert!(after(x + 1, 200)[0] < after(x, 200)[0] + 2e-3, "{x}");
+    }
+    let half = developed(&renderer, &photo, FULL, &[(GLOW, 50.0)]);
+    assert!((before(345, 200)[0]..after(345, 200)[0]).contains(&half(345, 200)[0]));
+
+    // The same in a small size, and nothing in even areas.
+    let small = developed(&renderer, &photo, [300, 200], &[(GLOW, 100.0)]);
+    let (a, b) = (after(361, 200)[0], small(180, 100)[0]);
+    assert!((a - b).abs() < 0.02, "{a} {b}");
+    let even = grey_photo(|_, _| 0.4);
+    let before = developed(&renderer, &even, FULL, &[])(20, 200)[0];
+    let after = developed(&renderer, &even, FULL, &[(GLOW, 100.0)])(20, 200)[0];
+    assert!((before - after).abs() < 2e-3, "{before} {after}");
+}
+
+/// Writes a real photo with more and more glow to target.
+/// `RAW_FILE=photo.arw EXPOSURE=1.5 cargo test glow_of_a_real_photo -- --ignored`
+#[test]
+#[ignore]
+fn glow_of_a_real_photo() {
+    let Some(raw) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let exposure = std::env::var("EXPOSURE").map_or(0.0, |value| value.parse().unwrap());
+    let path = PathBuf::from(raw);
+    let renderer = renderer();
+    let photo = renderer.upload(&raw::load(&path).unwrap()).unwrap();
+    let size = photo.size() * (1600.0 / photo.size().max_elem());
+    let size = [size.x as u32, size.y as u32];
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+    for glow in [0.0, 30.0, 60.0, 100.0] {
+        let mut values = UNEDITED;
+        values[0] = exposure;
+        values[GLOW] = glow;
+        let picture = renderer
+            .picture(&photo, corners, &values.into(), size)
+            .unwrap();
+        image::RgbaImage::from_raw(size[0], size[1], picture)
+            .unwrap()
+            .save(format!("target/glow-{name}-{glow}.png"))
+            .unwrap();
     }
 }
 
@@ -6003,7 +6076,7 @@ fn tools_change_only_the_selected_layer() {
 
     // The vignette belongs to the photo.
     open_tab(&mut h, "Effects");
-    assert_eq!(h.get_all_by_label("For the whole photo").count(), 3);
+    assert_eq!(h.get_all_by_label("For the whole photo").count(), 4);
     let corners = track(&h, "Corners");
     slow_click(&mut h, corners.lerp_inside(vec2(0.25, 0.5)));
     h.run();

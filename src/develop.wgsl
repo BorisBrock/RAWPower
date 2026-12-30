@@ -133,6 +133,7 @@ const GRAIN = 69u;
 const GRAIN_SIZE = 70u;
 const LUT_STRENGTH = 71u;
 const TEXTURE = 72u;
+const GLOW = 73u;
 // Which version of the tools the edits were made with, so that they keep their look. White
 // balance and vibrance were improved in version 2, highlights and shadows in 2 and 3.
 const VERSION = 75u;
@@ -168,6 +169,8 @@ const FILTERS = array<vec3f, 6>(
 @group(0) @binding(5) var tables: texture_2d<f32>;
 // Closer surroundings, for texture.
 @group(0) @binding(6) var fine_guides: texture_2d<f32>;
+// The light that bright areas scatter to each place, in Rec. 2020.
+@group(0) @binding(7) var glow: texture_2d<f32>;
 // The masks that are painted with a brush. See brush.rs.
 @group(1) @binding(0) var brushes: texture_2d_array<f32>;
 // The LUT of the user, for sRGB colours. See lut.rs.
@@ -757,6 +760,17 @@ fn change_haze(original: vec3f, guide: vec2f) -> vec3f {
     return from_rec2020(mixed * mixed);
 }
 
+// Adds light that bright areas scatter to this place, like a mist filter on the lens.
+fn add_glow(color: vec3f, scattered: vec3f) -> vec3f {
+    // What this place scatters itself, so that even areas such as the sky do not get brighter.
+    // The same as in local.rs. Not in Rec. 2020, where vivid colours have some of all three, and
+    // would keep a seam around lamps.
+    let light = luminance(color);
+    let own = color * light / (light + 0.25 * exp2(params.haze.w));
+    // More than 1 would make the edges of lamps brighter than their middle.
+    return color + value(GLOW) * max(from_rec2020(scattered) - own, vec3f(0.0));
+}
+
 // How many stops a colour is brighter than its surroundings. `guide` turns its brightness
 // into theirs. Strong edges count less and less, or they would get a bright seam.
 fn local_detail(light: f32, guide: vec2f) -> f32 {
@@ -1090,6 +1104,13 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         if sums.dehaze != 0.0 {
             color = change_haze(color * corners, guide.zw) / corners;
         }
+    }
+
+    // Before the light tools, so that the glow gets the same exposure and white balance.
+    if value(GLOW) > 0.0 {
+        let corners = whole_lens(distance * distortion).w / correction.w;
+        let scattered = textureSampleLevel(glow, photo_sampler, 0.5 + place, 0.0).rgb;
+        color = add_glow(color * corners, scattered) / corners;
     }
 
     white = params.haze.w;

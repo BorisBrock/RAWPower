@@ -35,6 +35,7 @@ whatever you like afterwards.
 | Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
 | Skin looks rough | [Texture](detail.md#bring-out-or-smooth-texture) to the left, in a layer |
 | Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
+| Lamps at night should shine | [Glow](effects.md#glow) to the right |
 | The eye should go to the middle | [Vignette](effects.md#vignette) to the left |
 | Black looks gray | Blacks to the left |
 | Skin or snow looks blue | Temperature to the right |

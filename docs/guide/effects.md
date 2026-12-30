@@ -3,6 +3,20 @@
 Effects give a photo its final look. You find all of them in the tab "Effects". They always
 change the whole photo, whichever [layer](layers.md) is selected.
 
+## Glow
+
+Lets bright areas shine onto what is around them, like a mist filter on the lens. Each light glows
+in its own color.
+
+Drag "Intensity" to the right for more. 20 to 40 is subtle, and more gives a dreamy look.
+
+- It suits lamps at night, neon signs, candles, and the sun behind trees.
+- Dark areas far from any light keep their contrast, and even areas such as the sky do not get
+  brighter.
+- The glow gets brighter together with the photo, so you can still change the exposure afterwards.
+
+For a soft look without shining lights, move [clarity](detail.md#add-clarity) to the left instead.
+
 ## Vignette
 
 Drag "Corners" to the left to darken the corners, which draws attention to the middle. To the

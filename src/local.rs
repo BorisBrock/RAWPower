@@ -1,4 +1,4 @@
-//! Measures a photo for clarity, texture and the removal of haze, which depend on
+//! Measures a photo for clarity, texture, glow and the removal of haze, which depend on
 //! what is around a pixel. The result is small and does not depend on the sliders, so it
 //! is only made once; the shader combines it with the pixels.
 //!
@@ -29,6 +29,12 @@ const HAZE_EDGES: f32 = 1e-3;
 /// Something within this distance is expected to be dark, unless there is haze.
 const PATCH: f32 = 0.012;
 
+/// How far the light of the glow gets, as parts of the long edge, and how much of it. Like the
+/// mist filters for lenses: bright close to a lamp, and with a wide, weak end.
+const GLOW: [(f32, f32); 4] = [(0.004, 0.3), (0.012, 0.3), (0.035, 0.25), (0.09, 0.15)];
+/// The brightness of which half glows, compared with `Surroundings::white`.
+const GLOW_START: f32 = 0.25;
+
 /// How many values there are in `Haze::gains`. Also in `develop.wgsl`.
 pub const GAINS: usize = 20;
 /// Only some pixels are used for those.
@@ -56,6 +62,8 @@ pub struct Surroundings {
     /// The first one again, but for closer surroundings, and with more pixels.
     pub fine_width: usize,
     pub fine_guides: Vec<[f32; 2]>,
+    /// The light that bright areas would scatter to each place, in Rec. 2020. As large as `guides`.
+    pub glow: Vec<[f32; 3]>,
     pub haze: Haze,
     /// How bright the brightest areas are, in stops from the brightest light that the sensor
     /// can measure. More if that has been rebuilt.
@@ -118,6 +126,7 @@ pub fn measure(
             )
         },
     );
+    let white = white(pixels.iter().map(|pixel| luminance(*pixel)).collect());
     Surroundings {
         width: w,
         height: h,
@@ -128,8 +137,9 @@ pub fn measure(
             .collect(),
         fine_width: fine_w,
         fine_guides,
+        glow: glow(&pixels, w, white),
         haze,
-        white: white(pixels.iter().map(|pixel| luminance(*pixel)).collect()),
+        white,
     }
 }
 
@@ -154,6 +164,45 @@ fn shrink(
         })
         .collect();
     ([w, h], pixels)
+}
+
+/// Mostly the light of bright areas, spread over what is around them. As light adds up, this
+/// stays right for any exposure.
+fn glow(pixels: &[[f32; 3]], width: usize, white: f32) -> Vec<[f32; 3]> {
+    let height = pixels.len() / width;
+    let long_edge = width.max(height) as f32;
+    // Mirrors the photo at its edges. `blur` would repeat the last pixels, so that a lamp there
+    // became a long line.
+    let border = (2.0 * GLOW[GLOW.len() - 1].0 * long_edge).ceil() as usize;
+    let mirrored = |at: usize, length: usize| {
+        let at = (at + 2 * length * border - border) % (2 * length);
+        at.min(2 * length - 1 - at)
+    };
+    let (wide, high) = (width + 2 * border, height + 2 * border);
+    let start = GLOW_START * white.exp2();
+    let source: Vec<[f32; 3]> = (0..wide * high)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = (mirrored(i % wide, width), mirrored(i / wide, height));
+            let pixel = pixels[y * width + x];
+            // The same as in the shader.
+            let light = luminance(pixel);
+            pixel.map(|v| v * light / (light + start))
+        })
+        .collect();
+    let blurred: Vec<_> = (GLOW.par_iter())
+        .map(|(reach, part)| (blur(source.clone(), wide, reach * long_edge), part))
+        .collect();
+    (0..pixels.len())
+        .map(|i| {
+            let at = (i / width + border) * wide + i % width + border;
+            let mut sum = [0.0; 3];
+            for (light, part) in &blurred {
+                sum = [0, 1, 2].map(|c| sum[c] + *part * light[at][c]);
+            }
+            sum
+        })
+        .collect()
 }
 
 /// Without the very brightest pixels, which are often lamps or reflections.
@@ -515,6 +564,30 @@ mod tests {
     }
 
     #[test]
+    fn glow_is_even_and_has_no_lines_at_the_edges() {
+        let even = measured(|_, _| [0.3; 3]);
+        // As much as each place scatters itself.
+        let expected = 0.3 / (1.0 + GLOW_START);
+        for value in even.glow.as_flattened() {
+            assert!((value - expected).abs() < 1e-3, "{value}");
+        }
+
+        // The same lamp in the middle and at the left edge, where half of it is missing.
+        let glow = |lamp: usize, away: usize| {
+            let is_lit = |x: usize, y: usize| x.abs_diff(lamp) < 10 && y.abs_diff(100) < 10;
+            let lit = measured(|x, y| [f32::from(is_lit(x, y)); 3]);
+            lit.glow[100 * 300 + lamp + away][0]
+        };
+        for away in [15, 30, 60] {
+            let (middle, edge) = (glow(150, away), glow(0, away));
+            assert!(
+                middle > 0.0 && edge < 1.1 * middle,
+                "{away}: {middle} {edge}"
+            );
+        }
+    }
+
+    #[test]
     fn minimum_is_the_lowest_value_around() {
         for (width, height, reach) in [(50, 37, 4), (7, 5, 9), (1, 30, 2), (19, 19, 1)] {
             let values: Vec<f32> = (0..width * height)
@@ -541,6 +614,7 @@ mod tests {
                 assert_eq!(measured.guides.len(), measured.width * measured.height);
                 let numbers = measured.guides.as_flattened().iter();
                 let numbers = numbers.chain(measured.fine_guides.as_flattened());
+                let numbers = numbers.chain(measured.glow.as_flattened());
                 let mut numbers = numbers.chain(&measured.haze.color);
                 assert!(numbers.all(|v| v.is_finite()), "{size:?} {light}");
             }

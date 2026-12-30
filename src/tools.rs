@@ -466,6 +466,7 @@ pub const GRAIN: usize = 69;
 pub const GRAIN_SIZE: usize = 70;
 pub const LUT_STRENGTH: usize = 71;
 pub const TEXTURE: usize = 72;
+pub const GLOW: usize = 73;
 const GRADING_SETTINGS: [usize; 14] = [
     53,
     54,
@@ -497,7 +498,7 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 73] = [
+pub const SETTINGS: [Setting; 74] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -629,6 +630,7 @@ pub const SETTINGS: [Setting; 73] = [
         "Texture",
         "skin smooth soft pores wrinkles fine details",
     ),
+    Setting::amount("glow", "Intensity", ""),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -872,6 +874,7 @@ impl Tool {
                 | Content::Perspective
                 | Content::Retouch
         ) || self.settings().contains(&VIGNETTE)
+            || self.settings().contains(&GLOW)
             || self.settings().contains(&GRAIN)
     }
 
@@ -980,7 +983,7 @@ const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// layout of the panel.
 const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
 
-const TOOLS: [Tool; 21] = [
+const TOOLS: [Tool; 22] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -1078,6 +1081,14 @@ const TOOLS: [Tool; 21] = [
         Content::Retouch,
     ),
     // In the order in which they are applied.
+    Tool::new(
+        "Glow",
+        Tab::Effects,
+        true,
+        "bloom mist diffusion dreamy soft halo lights lamps night neon orton",
+        Content::Settings(&[GLOW]),
+    )
+    .hint("Lets lamps and other bright areas shine onto what is around them"),
     Tool::new(
         "Vignette",
         Tab::Effects,
@@ -1179,7 +1190,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 21] = [
+const AGENT_NOTES: [(&str, &str); 22] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1214,6 +1225,10 @@ const AGENT_NOTES: [(&str, &str); 21] = [
         "Positive reaches further into the middle. Only with vignette",
     ),
     ("vignette_softness", "Only with vignette"),
+    (
+        "glow",
+        "Like a mist filter on the lens, for lamps at night and dreamy light. 30 is subtle",
+    ),
     ("grain", "Like film. 25 is subtle"),
     ("grain_size", "Positive is coarser. Only with grain"),
     ("lut_strength", "Only with a LUT"),
