@@ -1191,6 +1191,158 @@ fn undo_takes_back_edits_and_ratings_in_order() {
 }
 
 #[test]
+fn redo_does_again_what_was_taken_back() {
+    let folder = rating_folder("redo");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    let keys = |h: &mut Harness<'_, App>, modifiers: Modifiers, key: Key| {
+        h.key_press_modifiers(modifiers, key);
+        h.run_steps(3);
+    };
+    let undo = |h: &mut Harness<'_, App>| keys(h, Modifiers::COMMAND, Key::Z);
+    let redo = |h: &mut Harness<'_, App>| keys(h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    // Of the first photo.
+    let stars = |h: &Harness<'_, App>| h.state().library.marks()[0].stars;
+
+    h.state_mut().values[0] = 1.0;
+    h.run_steps(3);
+    press(&mut h, Key::Num3);
+    assert_eq!(current(&h), "b.ARW");
+    h.state_mut().values[2] = 20.0;
+    h.run_steps(3);
+    for _ in 0..3 {
+        undo(&mut h);
+    }
+    assert_eq!(current(&h), "a.ARW");
+    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(stars(&h), 0);
+
+    redo(&mut h);
+    assert_eq!(h.state().values[0], 1.0);
+    redo(&mut h);
+    assert_eq!(stars(&h), 3);
+    keys(&mut h, Modifiers::COMMAND, Key::Y);
+    assert_eq!(current(&h), "b.ARW");
+    assert_eq!(h.state().values[2], 20.0);
+    // Nothing is left, and all of it can be taken back again.
+    redo(&mut h);
+    assert_eq!(h.state().values[2], 20.0);
+    undo(&mut h);
+    undo(&mut h);
+    assert_eq!(stars(&h), 0);
+
+    // After a new edit or rating, there is nothing to do again.
+    h.state_mut().values[3] = 5.0;
+    h.run_steps(3);
+    redo(&mut h);
+    assert_eq!(stars(&h), 0);
+    undo(&mut h);
+    assert_eq!(h.state().values[3], 0.0);
+    press(&mut h, Key::Num1);
+    redo(&mut h);
+    assert_eq!(stars(&h), 1);
+    assert_eq!(h.state().edits[&folder.0.join("a.ARW")].values[3], 0.0);
+}
+
+#[test]
+fn edits_are_pasted_to_several_photos() {
+    let folder = rating_folder("paste-more");
+    let path = |name: &str| folder.0.join(name);
+    // One with other edits, and one that must not be overwritten.
+    let mut edits = crate::sidecar::Edits {
+        crop: Some(Crop {
+            angle: 3.0,
+            ..Crop::WHOLE
+        }),
+        ..Default::default()
+    };
+    edits.values[2] = 30.0;
+    edits.values[SHARPENING] = 40.0;
+    let saver = crate::sidecar::Saver::new(&eframe::egui::Context::default());
+    saver.save(path("b.ARW"), edits.clone());
+    drop(saver);
+    let damaged = path("d.ARW.rawpower.json");
+    fs::write(&damaged, "{").unwrap();
+
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    // All of them look the same.
+    wait_until(&mut h, |app| !app.library.is_grouping());
+    let names = |h: &Harness<'_, App>, source: &str| -> Vec<String> {
+        let scopes = h.state().library.paste_scopes(&path(source));
+        scopes.into_iter().map(|(name, _)| name).collect()
+    };
+    assert_eq!(names(&h, "a.ARW"), ["This photo", "Similar photos (3)"]);
+    h.state_mut().library.set_grouping(Grouping::Off);
+    assert_eq!(names(&h, "a.ARW"), ["This photo", "All other photos (3)"]);
+    assert_eq!(names(&h, "x.ARW"), ["This photo", "All photos (4)"]);
+    let modifiers = Modifiers::COMMAND | Modifiers::SHIFT;
+    let open = |h: &mut Harness<'_, App>| {
+        h.event_modifiers(Event::Paste("anything".to_owned()), modifiers);
+        h.run_steps(3);
+    };
+    open(&mut h);
+    assert!(h.state().paste_dialog.is_none());
+
+    h.state_mut().values[0] = 1.0;
+    h.state_mut().values[SHARPENING] = 10.0;
+    h.run_steps(3);
+    h.event(Event::Copy);
+    h.run_steps(3);
+    open(&mut h);
+    // Only the tools with edits are chosen. Without the sharpening, that of b stays.
+    h.get_by_role_and_label(Role::CheckBox, "Sharpening")
+        .click();
+    h.run_steps(3);
+    h.get_by_label("All other photos (3)");
+    h.get_by_label("Paste to 3 photos").click();
+    h.run_steps(3);
+    wait_until(&mut h, |app| app.paste_status.is_some());
+    let edits_of = |h: &Harness<'_, App>, name: &str| h.state().edits.get(&path(name)).cloned();
+    let b = edits_of(&h, "b.ARW").unwrap();
+    // Exposure and contrast are the same tool.
+    assert_eq!((b.values[0], b.values[2]), (1.0, 0.0));
+    assert_eq!(b.values[SHARPENING], 40.0);
+    assert_eq!(b.crop, edits.crop);
+    let c = edits_of(&h, "c.ARW").unwrap();
+    assert_eq!((c.values[0], c.values[SHARPENING]), (1.0, 0.0));
+    assert!(edits_of(&h, "d.ARW").is_none());
+    let status = h.state().paste_status.clone().unwrap();
+    assert!(status.starts_with("Edits pasted to 2 photos. 1 photo could"));
+
+    // One step for all of them.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(edits_of(&h, "b.ARW").unwrap(), edits);
+    assert_eq!(edits_of(&h, "c.ARW").unwrap().values, UNEDITED);
+    assert_eq!(h.state().values[0], 1.0);
+    h.key_press_modifiers(modifiers, Key::Z);
+    h.run_steps(3);
+    assert_eq!(edits_of(&h, "b.ARW").unwrap(), b);
+
+    eframe::App::on_exit(h.state_mut(), None);
+    drop(h);
+    assert_eq!(crate::sidecar::load(&path("b.ARW")).unwrap(), b);
+    assert_eq!(crate::sidecar::load(&path("c.ARW")).unwrap(), c);
+    assert_eq!(fs::read_to_string(damaged).unwrap(), "{");
+}
+
+#[test]
+fn pasting_some_tools_keeps_the_look_of_the_others() {
+    let (mut old, mut new) = (UNEDITED, UNEDITED);
+    old[crate::tools::HIGHLIGHTS] = -50.0;
+    old.old_tools = true;
+    new[crate::tools::VIBRANCE] = 20.0;
+    let paste = |to, from, tool| crate::tools::with_tools(to, from, &[tool]);
+    // The tone stays, so it still has to work as before.
+    assert!(paste(&old, &new, "Vibrance & saturation").old_tools);
+    assert!(!paste(&old, &new, "Tone").old_tools);
+    assert!(!paste(&new, &old, "Tone").old_tools);
+    assert!(paste(&UNEDITED, &old, "Tone").old_tools);
+    assert!(!paste(&UNEDITED, &old, "Sharpening").old_tools);
+}
+
+#[test]
 fn info_shows_the_file() {
     let folder = rating_folder("info");
     let mut h = app(0.0);

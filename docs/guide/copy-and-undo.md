@@ -12,8 +12,28 @@ Pasting **replaces** the edits of the other photo. All tools are included, also
 noise reduction and lens correction. Only the crop with its perspective, the [layers](layers.md)
 and [removed spots](retouch.md) are not, as they rarely fit another photo. The other photo keeps its own.
 
-You can only paste to one photo at a time. ++arrow-right++ and ++ctrl+v++ in
-turns get you through a series quickly.
+### Paste to several photos at once
+
+1.  Copy the edits of a photo with ++ctrl+c++.
+2.  Press ++ctrl+shift+v++, or right-click a photo in the list and choose "Paste to more photos…".
+3.  Choose the photos:
+
+    | Choice | Photos |
+    |---|---|
+    | This photo | Only the selected one |
+    | Similar photos | Those in the same box of the list |
+    | Same time, location and lens | Those below the same title. The name depends on how the photos are [grouped](rate.md#group-photos) |
+    | All photos | All in the list. To leave some out, [filter](rate.md#filter) the list first |
+
+4.  Choose the tools, and click "Paste".
+
+At first, the tools that you have used are checked. They **replace** the same tools of the other
+photos. Tools without a check mark stay as they are. To paste only the white balance, for example,
+click "None", and then check "White balance".
+
+If you check a tool that you have not used, it is reset in the other photos.
+
+++ctrl+z++ takes all of it back in one step.
 
 ## Undo
 
@@ -21,8 +41,13 @@ turns get you through a series quickly.
 Press it again to go back further.
 
 - Undo only knows what you did since you started the app.
-- There is no redo.
-- [Copying dust](retouch.md#remove-dust) to other photos is a single step for all of them.
+- [Copying dust](retouch.md#remove-dust) or pasting edits to other photos is a single step for
+  all of them.
+
+## Redo
+
+++ctrl+shift+z++ or ++ctrl+y++ does again what you have just undone. Press it again for more.
+This works until you change something else.
 
 ## Start over
 

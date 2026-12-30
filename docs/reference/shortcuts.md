@@ -13,6 +13,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Open the settings | ++ctrl+comma++ |
 | Search the tools, or the settings while they are open | ++ctrl+f++ |
 | Undo | ++ctrl+z++ |
+| Redo | ++ctrl+shift+z++ or ++ctrl+y++ |
 
 ## Photos
 
@@ -26,6 +27,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Adjust automatically | ++a++ |
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |
+| Paste edits to several photos | ++ctrl+shift+v++ |
 | Rate, reject, copy, paste, reset or export | Right-click in the list |
 
 ## Import

@@ -36,6 +36,7 @@ mod lock;
 mod mcp;
 mod navigator;
 mod network;
+mod paste;
 mod perspective;
 mod picker;
 mod preview;
@@ -91,6 +92,7 @@ use library::{EditsRequest, Library};
 use lines::LineFinder;
 use loader::Loader;
 use network::{Engine, Model};
+use paste::{Order, PasteDialog, Paster};
 use picker::{Area, Picker, Picking};
 use retouch::{Removing, Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
@@ -142,9 +144,16 @@ const SWAP: Key = Key::X;
 /// The same key as `SWAP`, which only works while cropping.
 const REJECT: Key = Key::X;
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: [KeyboardShortcut; 2] = [
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z),
+    KeyboardShortcut::new(Modifiers::COMMAND, Key::Y),
+];
 /// Only for display: egui turns these into events of their own.
 const COPY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::C);
 const PASTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::V);
+/// Pastes to several photos.
+const PASTE_MORE: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::V);
 /// The number of stars is the position.
 const RATINGS: [Key; 6] = [
     Key::Num0,
@@ -171,14 +180,16 @@ enum Pick {
     ImportTo,
 }
 
-/// Something Ctrl+Z takes back.
+/// Something Ctrl+Z takes back, or Ctrl+Shift+Z does again.
 enum Undo {
     /// The library knows which one.
     Rating,
-    /// A photo and its edits before the change.
+    /// A photo and the edits to return to.
     Edits(PathBuf, Box<Edits>),
     /// Spots that were added to other photos, or still are.
     CopiedDust(Vec<(PathBuf, Spots)>),
+    /// Photos that edits were pasted to, and the values to return to.
+    Pasted(Vec<(PathBuf, Values)>),
 }
 
 struct App {
@@ -227,9 +238,14 @@ struct App {
     /// Whether the photo is shown with its mask.
     show_mask: bool,
     painting: Painting,
-    /// Copied edits, and the name of their photo. The crop is not among them,
+    /// Copied edits, and their photo. The crop is not among them,
     /// as it rarely fits another photo, and neither are the layers and removed spots.
-    copied: Option<(String, Values)>,
+    copied: Option<(PathBuf, Values)>,
+    /// Set while asking which photos to paste to.
+    paste_dialog: Option<PasteDialog>,
+    paster: Option<Paster>,
+    /// What pasting to several photos has done, until the user has read it.
+    paste_status: Option<String>,
     /// Set while cropping. Changes go to `crop` when done.
     crop_tool: Option<CropTool>,
     /// Finds lines for the perspective. `None` without a GPU.
@@ -261,6 +277,8 @@ struct App {
     last_change: f64,
     /// The latest change last.
     undo: Vec<Undo>,
+    /// What was taken back, the latest last. Any new change clears it.
+    redo: Vec<Undo>,
     /// The edits of the current photo after the last change in `undo`.
     settled: Edits,
     /// Rejected photos, while asking whether to move them to the trash.
@@ -319,6 +337,9 @@ impl App {
             show_mask: false,
             painting: Painting::default(),
             copied: None,
+            paste_dialog: None,
+            paster: None,
+            paste_status: None,
             crop_tool: None,
             line_finder: renderer.clone().map(LineFinder::new),
             retouch_tool: Retouch::default(),
@@ -333,6 +354,7 @@ impl App {
             was_typing: false,
             last_change: 0.0,
             undo: Vec::new(),
+            redo: Vec::new(),
             settled: Edits::default(),
             confirm_trash: None,
             warning: None,
@@ -487,6 +509,7 @@ impl App {
             .show(ctx, |ui| {
                 export_dialog::status(ui, &self.exporter);
                 self.show_dust_status(ui);
+                self.show_paste_status(ui);
                 let shortcuts =
                     [&OPEN, &IMPORT, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
                 let shortcuts = shortcuts.each_ref().map(String::as_str);
@@ -519,9 +542,12 @@ impl App {
         match self.library.take_edits_request() {
             Some(EditsRequest::Copy) => self.copy_edits(ctx),
             Some(EditsRequest::Paste) => self.paste_edits(),
+            Some(EditsRequest::PasteMore) => self.open_paste(),
             Some(EditsRequest::Reset) => self.reset_edits(),
             None => {}
         }
+        self.show_paste_dialog(ctx);
+        self.receive_paste(false);
         if self.library.take_export_request() {
             self.open_export();
         }
@@ -1248,6 +1274,7 @@ impl App {
             let (spots, size) = (self.retouch.clone(), photo.sensor_size());
             self.record_changes();
             self.dust_copier = Some(DustCopier::start(ctx, photos, spots, size));
+            self.clear_redo();
             self.undo.push(Undo::CopiedDust(Vec::new()));
         }
     }
@@ -1426,20 +1453,30 @@ impl App {
             if let Some(path) = &self.current {
                 self.undo
                     .push(Undo::Edits(path.clone(), Box::new(self.settled.clone())));
+                self.clear_redo();
             }
             self.settled = edits;
         }
         let ratings = |undo: &[Undo]| undo.iter().filter(|u| matches!(u, Undo::Rating)).count();
-        let (mut known, count) = (ratings(&self.undo), self.library.undo_count());
+        let [count, redo_count] = self.library.undo_counts();
         // The library forgets those of photos that are gone.
-        self.undo.retain(|undo| {
-            let forgotten = matches!(undo, Undo::Rating) && known > count;
-            known -= usize::from(forgotten);
-            !forgotten
-        });
-        for _ in known..count {
-            self.undo.push(Undo::Rating);
+        for (steps, count) in [(&mut self.undo, count), (&mut self.redo, redo_count)] {
+            let mut known = ratings(steps);
+            steps.retain(|undo| {
+                let forgotten = matches!(undo, Undo::Rating) && known > count;
+                known -= usize::from(forgotten);
+                !forgotten
+            });
         }
+        for _ in ratings(&self.undo)..count {
+            self.undo.push(Undo::Rating);
+            self.clear_redo();
+        }
+    }
+
+    fn clear_redo(&mut self) {
+        self.redo.clear();
+        self.library.clear_redo();
     }
 
     fn copy_edits(&mut self, ctx: &egui::Context) {
@@ -1449,7 +1486,7 @@ impl App {
         let name = file_name(path);
         // Without any text in the clipboard, egui would not report Ctrl+V.
         ctx.copy_text(format!("Edits of {name}"));
-        self.copied = Some((name, self.values));
+        self.copied = Some((path.clone(), self.values));
         self.library.can_paste = true;
     }
 
@@ -1468,6 +1505,104 @@ impl App {
         }
     }
 
+    /// Asks which photos to paste to, and which tools.
+    fn open_paste(&mut self) {
+        if let Some((source, values)) = &self.copied
+            && self.current.is_some()
+        {
+            let scopes = self.library.paste_scopes(source);
+            if !scopes.is_empty() {
+                self.paste_dialog = Some(PasteDialog::new(source, values, scopes));
+            }
+        }
+    }
+
+    fn show_paste_dialog(&mut self, ctx: &egui::Context) {
+        let answer = self.paste_dialog.as_mut().and_then(|d| d.show(ctx));
+        let Some(answer) = answer else {
+            return;
+        };
+        self.paste_dialog = None;
+        if let (Some(order), Some((_, values))) = (answer, &self.copied) {
+            self.start_paste(ctx, order, *values);
+        }
+    }
+
+    fn start_paste(&mut self, ctx: &egui::Context, order: Order, values: Values) {
+        // One that is still reading would be lost.
+        self.receive_paste(true);
+        self.paste_status = None;
+        self.paster = Some(Paster::start(ctx, order, values));
+    }
+
+    /// Changes the photos once their other edits are known.
+    fn receive_paste(&mut self, wait: bool) {
+        let result = self.paster.as_ref().and_then(|paster| paster.result(wait));
+        let Some(photos) = result else {
+            return;
+        };
+        let Some(Paster { values, tools, .. }) = self.paster.take() else {
+            return;
+        };
+        // Keeps earlier changes a separate step for `undo`.
+        self.record_changes();
+        let (mut old, mut failed) = (Vec::new(), 0);
+        for (path, loaded) in photos {
+            // What was read may be older.
+            let Some(mut edits) = self.known_edits(&path).or(loaded.ok()) else {
+                failed += 1;
+                continue;
+            };
+            let new = tools::with_tools(&edits.values, &values, &tools);
+            if new != edits.values {
+                old.push((path.clone(), edits.values));
+                edits.values = new;
+                self.replace_edits(path, edits);
+            }
+        }
+        // Otherwise, nothing would seem to happen.
+        self.compare = false;
+        self.hidden.clear();
+        let mut status = format!("Edits pasted to {}", count_photos(old.len()));
+        if failed > 0 {
+            status += &format!(
+                ". {} could not be changed, as the saved edits cannot be read",
+                count_photos(failed)
+            );
+        }
+        self.paste_status = Some(status);
+        if !old.is_empty() {
+            self.clear_redo();
+            self.undo.push(Undo::Pasted(old));
+        }
+    }
+
+    /// The edits of a photo that was open or changed since the start.
+    fn known_edits(&self, path: &Path) -> Option<Edits> {
+        match self.current.as_deref() == Some(path) {
+            true => Some(self.current_edits()),
+            false => self.edits.get(path).cloned(),
+        }
+    }
+
+    fn show_paste_status(&mut self, ui: &mut Ui) {
+        let Some(status) = &self.paste_status else {
+            return;
+        };
+        let margin = Margin {
+            top: 8,
+            ..Margin::ZERO
+        };
+        let close = TopBottomPanel::bottom("paste status")
+            .frame(Frame::new().inner_margin(margin))
+            .show_separator_line(false)
+            .show_inside(ui, |ui| paste::status(ui, status))
+            .inner;
+        if close {
+            self.paste_status = None;
+        }
+    }
+
     fn reset_edits(&mut self) {
         self.values = UNEDITED;
         self.crop = None;
@@ -1480,40 +1615,89 @@ impl App {
     /// Takes back the last change, and returns to its photo.
     fn undo(&mut self, ctx: &egui::Context) {
         self.record_changes();
-        while let Some(undo) = self.undo.pop() {
-            match undo {
-                Undo::Rating => self.library.undo(),
-                Undo::Edits(path, edits) => {
-                    if !self.library.select_path(&path) {
-                        continue;
-                    }
-                    self.update_current(ctx);
-                    if self.crop != edits.crop {
-                        self.view.fit();
-                    }
-                    self.settled = *edits;
-                    self.use_edits(self.settled.clone());
-                }
-                Undo::CopiedDust(photos) => {
-                    // Also ends it, if it is still going on.
-                    self.dust_copier = None;
-                    if photos.is_empty() {
-                        continue;
-                    }
-                    for (path, spots) in photos {
-                        // It may be in the trash by now.
-                        if let Some(edits) = self.edits.get(&path) {
-                            let mut edits = match self.current.as_ref() == Some(&path) {
-                                true => self.current_edits(),
-                                false => edits.clone(),
-                            };
-                            edits.retouch = edits.retouch.without(&spots);
-                            self.replace_edits(path, edits);
-                        }
-                    }
-                }
+        while let Some(step) = self.undo.pop() {
+            if let Some(back) = self.take_step(ctx, step, false) {
+                self.redo.push(back);
+                return;
             }
-            return;
+        }
+    }
+
+    /// Does again what was taken back last, unless something else has changed since.
+    fn redo(&mut self, ctx: &egui::Context) {
+        self.record_changes();
+        while let Some(step) = self.redo.pop() {
+            if let Some(back) = self.take_step(ctx, step, true) {
+                self.undo.push(back);
+                return;
+            }
+        }
+    }
+
+    /// Returns the step for the opposite direction, or `None` if there was nothing to change.
+    fn take_step(&mut self, ctx: &egui::Context, step: Undo, again: bool) -> Option<Undo> {
+        match step {
+            Undo::Rating => {
+                match again {
+                    true => self.library.redo(),
+                    false => self.library.undo(),
+                }
+                Some(Undo::Rating)
+            }
+            Undo::Edits(path, edits) => {
+                if !self.library.select_path(&path) {
+                    return None;
+                }
+                self.update_current(ctx);
+                if self.crop != edits.crop {
+                    self.view.fit();
+                }
+                let old = std::mem::replace(&mut self.settled, *edits);
+                self.use_edits(self.settled.clone());
+                Some(Undo::Edits(path, Box::new(old)))
+            }
+            Undo::CopiedDust(photos) => {
+                // Also ends it, if it is still going on.
+                self.dust_copier = None;
+                if photos.is_empty() {
+                    return None;
+                }
+                for (path, spots) in &photos {
+                    // It may be in the trash by now.
+                    if let Some(mut edits) = self.known_edits(path) {
+                        edits.retouch = match again {
+                            true => {
+                                let all = edits.retouch.get().iter().chain(spots.get());
+                                all.cloned().collect()
+                            }
+                            false => edits.retouch.without(spots),
+                        };
+                        self.replace_edits(path.clone(), edits);
+                    }
+                }
+                Some(Undo::CopiedDust(photos))
+            }
+            Undo::Pasted(photos) => {
+                let mut old = Vec::new();
+                for (path, values) in photos {
+                    // It may be in the trash by now.
+                    if let Some(mut edits) = self.known_edits(&path) {
+                        old.push((path.clone(), edits.values));
+                        edits.values = values;
+                        self.replace_edits(path, edits);
+                    }
+                }
+                if old.is_empty() {
+                    return None;
+                }
+                let photos = count_photos(old.len());
+                // Most of them are not on the screen.
+                self.paste_status = Some(match again {
+                    true => format!("Edits pasted to {photos}"),
+                    false => format!("Pasted edits taken back from {photos}"),
+                });
+                Some(Undo::Pasted(old))
+            }
         }
     }
 
@@ -1597,6 +1781,7 @@ impl App {
             || self.confirm_download
             || self.confirm_smart.is_some()
             || self.confirm_dust
+            || self.paste_dialog.is_some()
             || self.confirm_close
             || self.settings.is_open()
             || self.export_dialog.is_open()
@@ -1729,7 +1914,12 @@ impl App {
     fn photo_keys(&mut self, ctx: &egui::Context) {
         let stars = RATINGS.iter().position(|key| pressed_once(ctx, *key));
         let reject = pressed_once(ctx, REJECT);
-        let undo = ctx.input_mut(|i| i.consume_shortcut(&UNDO) && !i.pointer.any_down());
+        let pressed = |shortcut: &KeyboardShortcut| {
+            ctx.input_mut(|i| i.consume_shortcut(shortcut) && !i.pointer.any_down())
+        };
+        // First, as egui ignores that Shift is held for the other one.
+        let redo = REDO.iter().any(pressed);
+        let undo = pressed(&UNDO);
         // Text selected in the info tab is copied by egui.
         let copy = !has_selected_text(ctx) && take_event(ctx, |event| matches!(event, Event::Copy));
         let paste = !ctx.input(|i| i.pointer.any_down())
@@ -1738,7 +1928,11 @@ impl App {
             self.copy_edits(ctx);
         }
         if paste {
-            self.paste_edits();
+            // Shift and Insert alone also paste on Windows.
+            match ctx.input(|i| i.modifiers.command && i.modifiers.shift) {
+                true => self.open_paste(),
+                false => self.paste_edits(),
+            }
         }
         if let Some(stars) = stars {
             self.library.rate(stars as u8);
@@ -1746,6 +1940,8 @@ impl App {
             self.library.toggle_rejected();
         } else if undo {
             self.undo(ctx);
+        } else if redo {
+            self.redo(ctx);
         } else if !copy && !paste {
             return;
         }
@@ -2072,10 +2268,12 @@ impl App {
             EditButton::Paste => {
                 let paste = shortcut(&PASTE);
                 let hint = match &self.copied {
-                    Some((name, _)) => {
+                    Some((source, _)) => {
                         format!(
-                            "Paste the edits of {name}, except for the crop, layers and removed \
-                             spots ({paste})"
+                            "Paste the edits of {}, except for the crop, layers and removed \
+                             spots ({paste}). For several photos at once, press {}",
+                            file_name(source),
+                            shortcut(&PASTE_MORE)
                         )
                     }
                     None => format!("Paste: copy the edits of a photo first ({paste})"),
@@ -2526,6 +2724,13 @@ fn has_selected_text(ctx: &egui::Context) -> bool {
     ctx.with_plugin(|state: &mut LabelSelectionState| state.has_selection()) == Some(true)
 }
 
+fn count_photos(count: usize) -> String {
+    match count {
+        1 => "1 photo".to_owned(),
+        _ => format!("{count} photos"),
+    }
+}
+
 fn is_typing(ctx: &egui::Context) -> bool {
     let focused = ctx.memory(|m| m.focused());
     focused.is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
@@ -2653,6 +2858,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Dropping `saver` afterwards waits until everything is written.
         self.finish_crop(Some(Action::Done));
+        self.receive_paste(true);
         self.save();
         if let Err(error) = self.settings.save_workspace() {
             eprintln!("{error}");

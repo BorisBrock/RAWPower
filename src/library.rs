@@ -17,7 +17,7 @@ use eframe::egui::{
 };
 
 use crate::{
-    COPY, EXPORT, PASTE, file_name,
+    COPY, EXPORT, PASTE, PASTE_MORE, file_name,
     glide::Glide,
     groups::{Grouping, Groups},
     jpeg,
@@ -117,6 +117,8 @@ enum Clicked {
 pub enum EditsRequest {
     Copy,
     Paste,
+    /// To several photos.
+    PasteMore,
     Reset,
 }
 
@@ -136,6 +138,8 @@ pub struct Library {
     groups: Option<Groups>,
     /// Photos with their previous ratings, the latest change last.
     undo: Vec<(usize, Mark)>,
+    /// The same for what was taken back.
+    redo: Vec<(usize, Mark)>,
     /// Ratings changed since the start. Files may not be up to date yet.
     changed: HashMap<PathBuf, Mark>,
     /// Set when the user wants to move the rejected photos to the trash.
@@ -183,6 +187,7 @@ impl Library {
             grouping: Grouping::default(),
             groups: None,
             undo: Vec::new(),
+            redo: Vec::new(),
             changed: HashMap::new(),
             trash_requested: false,
             settings_requested: false,
@@ -255,6 +260,7 @@ impl Library {
         self.marks = marks;
         self.shown.clear();
         self.undo.clear();
+        self.redo.clear();
         self.filter = Filter::default();
         self.cells = self.photos.iter().map(|_| Cell::Empty).collect();
         self.kept.clear();
@@ -469,6 +475,7 @@ impl Library {
         let old = self.marks[index];
         if mark != old {
             self.undo.push((index, old));
+            self.redo.clear();
             self.set_mark(index, mark);
         }
     }
@@ -476,14 +483,28 @@ impl Library {
     /// Takes back the last rating or rejection, and returns to its photo.
     pub fn undo(&mut self) {
         if let Some((index, mark)) = self.undo.pop() {
+            self.redo.push((index, self.marks[index]));
             self.select(index);
             self.set_mark(index, mark);
         }
     }
 
-    /// How many times `undo` has something to take back.
-    pub fn undo_count(&self) -> usize {
-        self.undo.len()
+    /// Does again what `undo` took back last.
+    pub fn redo(&mut self) {
+        if let Some((index, mark)) = self.redo.pop() {
+            self.undo.push((index, self.marks[index]));
+            self.select(index);
+            self.set_mark(index, mark);
+        }
+    }
+
+    pub fn clear_redo(&mut self) {
+        self.redo.clear();
+    }
+
+    /// How many times `undo` and `redo` have something to do.
+    pub fn undo_counts(&self) -> [usize; 2] {
+        [self.undo.len(), self.redo.len()]
     }
 
     /// Selects a photo, unless it is not in the list.
@@ -540,6 +561,53 @@ impl Library {
         shown.map(|index| self.photos[*index].clone()).collect()
     }
 
+    /// Which photos edits can be pasted to, from the fewest to the most. The first one is the
+    /// selected photo. The others leave out `source`, which has these edits already.
+    pub fn paste_scopes(&self, source: &Path) -> Vec<(String, Vec<PathBuf>)> {
+        let Some(selected) = self.selected else {
+            return Vec::new();
+        };
+        let mut scopes = vec![("This photo".to_owned(), vec![self.photos[selected].clone()])];
+        let position = self.shown.binary_search(&selected).unwrap_or(0);
+        let (mut similar, mut group) = (0..0, 0..0);
+        for section in self.sections() {
+            if section.is_boxed && section.range.contains(&position) {
+                similar = section.range;
+            }
+            if let Some(title) = section.title.filter(|title| title.contains(&position)) {
+                group = title;
+            }
+        }
+        let same = match self.grouping {
+            Grouping::Time => "Same time",
+            Grouping::Location => "Same location",
+            Grouping::Lens => "Same lens",
+            _ => "Same time, location and lens",
+        };
+        let has_source = self.shown.iter().any(|index| self.photos[*index] == source);
+        let all = match (self.shown_count().1, has_source) {
+            (true, true) => "All other photos",
+            (true, false) => "All photos",
+            (false, true) => "All others shown by the filter",
+            (false, false) => "All shown by the filter",
+        };
+        let ranges = [
+            ("Similar photos", similar),
+            (same, group),
+            (all, 0..self.shown.len()),
+        ];
+        for (name, range) in ranges {
+            let photos = self.shown[range].iter().map(|index| &self.photos[*index]);
+            let photos: Vec<_> = photos.filter(|path| *path != source).cloned().collect();
+            // Otherwise, it would be the same photos again.
+            let is_same = scopes.last().is_some_and(|(_, last)| *last == photos);
+            if !photos.is_empty() && !is_same {
+                scopes.push((format!("{name} ({})", photos.len()), photos));
+            }
+        }
+        scopes
+    }
+
     /// How many photos `shown_paths` has, and whether these are all.
     pub fn shown_count(&self) -> (usize, bool) {
         (self.shown.len(), self.shown.len() == self.photos.len())
@@ -572,10 +640,12 @@ impl Library {
             .map(|index| std::mem::replace(&mut self.cells[*index], Cell::Empty))
             .collect();
         self.kept = self.kept.iter().copied().filter_map(new_index).collect();
-        self.undo = std::mem::take(&mut self.undo)
-            .into_iter()
-            .filter_map(|(index, mark)| Some((new_index(index)?, mark)))
-            .collect();
+        for steps in [&mut self.undo, &mut self.redo] {
+            *steps = std::mem::take(steps)
+                .into_iter()
+                .filter_map(|(index, mark)| Some((new_index(index)?, mark)))
+                .collect();
+        }
         // Without the selected photo, this is the one after it.
         self.selected = self
             .selected
@@ -1119,6 +1189,12 @@ impl Library {
             for (text, shortcut, request, enabled) in [
                 ("Copy edits", COPY, EditsRequest::Copy, true),
                 ("Paste edits", PASTE, EditsRequest::Paste, self.can_paste),
+                (
+                    "Paste to more photos…",
+                    PASTE_MORE,
+                    EditsRequest::PasteMore,
+                    self.can_paste,
+                ),
             ] {
                 let button = Button::new(text).shortcut_text(ui.ctx().format_shortcut(&shortcut));
                 if ui.add_enabled(enabled, button).clicked() {
@@ -1143,6 +1219,11 @@ impl Library {
     #[cfg(test)]
     pub fn is_scanning(&self) -> bool {
         self.scan.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
     }
 
     #[cfg(test)]

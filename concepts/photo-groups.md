@@ -88,7 +88,7 @@ build for development. The list can be used meanwhile.
 
 Not built yet. In the order I would do them:
 
-1. **"Paste edits to group"** in the menu of a photo. This is the largest gain for editing.
+1. **"Paste edits to group"**: built, as "Paste to more photos…" in the menu of a photo.
 2. **"Keep only this one"**: rejects the others in the box, as one step to undo.
 3. **Collapse groups** to one photo with a number.
 

@@ -833,6 +833,18 @@ impl Tool {
         }
     }
 
+    /// Replaces the edits of this tool with those of other values.
+    fn copy(&self, from: &Values, to: &mut Values) {
+        match self.content {
+            Content::Curve => to.curves = from.curves,
+            Content::ColorEditor => to.color_edits = from.color_edits,
+            _ => {}
+        }
+        for i in self.settings() {
+            to[*i] = from[*i];
+        }
+    }
+
     fn is_edited(&self, photo: &PanelPhoto) -> bool {
         match self.content {
             Content::Crop => photo.crop.is_some(),
@@ -1047,6 +1059,34 @@ const TOOLS: [Tool; 19] = [
         Content::Location,
     ),
 ];
+
+/// The names of all tools whose edits can be copied, and whether these values have any.
+pub fn copied_tools(values: &Values) -> Vec<(&'static str, bool)> {
+    let has_values = |tool: &&Tool| {
+        matches!(tool.content, Content::Curve | Content::ColorEditor) || !tool.settings().is_empty()
+    };
+    let tools = TOOLS.iter().filter(has_values);
+    tools
+        .map(|tool| (tool.name, !tool.is_same(values, &UNEDITED)))
+        .collect()
+}
+
+/// `to` with the edits of these tools from `from`.
+pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
+    let (mut kept, mut pasted) = (*to, UNEDITED);
+    let mut result = *to;
+    for tool in TOOLS.iter().filter(|tool| names.contains(&tool.name)) {
+        tool.clear(&mut kept);
+        tool.copy(from, &mut pasted);
+        tool.copy(from, &mut result);
+    }
+    // This is the same for all tools, so those that were not chosen decide.
+    result.old_tools = match kept.uses_improved_tools() {
+        true => to.old_tools,
+        false => from.old_tools && pasted.uses_improved_tools(),
+    };
+    result
+}
 
 /// What the names of the settings do not tell an AI agent.
 const AGENT_NOTES: [(&str, &str); 15] = [

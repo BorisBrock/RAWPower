@@ -35,7 +35,7 @@ The list shows which photos belong together. Click "Group" above it to choose ho
 - **Boxes** help you to keep only the best photo: go through a box, and press ++x++ on the
   others. Photos without a box are on their own.
 - **Time** helps with editing, as the light is often the same. Edit one photo, then
-  [copy its edits](copy-and-undo.md) to the others.
+  [paste its edits](copy-and-undo.md#paste-to-several-photos-at-once) to the others.
 - **Location** shows coordinates, not names. Many cameras save no location, but phones do.
 - **Lens** often shows when you wanted to capture something else, such as close-ups.
 
