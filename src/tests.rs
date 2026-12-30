@@ -7554,7 +7554,7 @@ fn auto_adjust(h: &mut Harness<'_, App>) {
 #[test]
 #[ignore]
 fn auto_adjust_corrects_the_exposure_in_one_step() {
-    for (stops, range) in [(-2.5, 1.0..2.5), (0.0, -0.1..0.1), (2.0, -2.5..-0.5)] {
+    for (stops, range) in [(-2.5, 1.0..2.6), (0.3, 0.0..0.3), (2.0, -2.5..-0.5)] {
         let mut h = gpu_app(&exposed_photo(stops));
         // These are replaced, and all others stay.
         h.state_mut().values[2] = 30.0;

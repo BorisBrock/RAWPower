@@ -900,8 +900,8 @@ impl Tools for Agent {
                 "auto_adjust",
                 "Auto adjust",
                 false,
-                "Finds a good start for exposure, highlights, shadows, whites, blacks, vibrance \
-                 and saturation, and replaces them. Crop first, as it only looks at that part. \
+                "Finds a good start for exposure, highlights, shadows, whites, blacks, vibrance, \
+                 saturation and the vignette, and replaces them. Crop first, as it only looks at that part. \
                  Takes about half a second per photo.",
                 schema(
                     json!({"files": files(None), "overwrite_user_edits": overwrite}),

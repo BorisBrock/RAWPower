@@ -2,12 +2,39 @@
 
 > **Step 1 is implemented:** the button "Auto adjust" above the photo, and the key A.
 
-A button that gives a good starting point: it sets the tone and color sliders, and the user
-goes on from there.
+A button that gives a good starting point: it sets the tone and color sliders and the
+vignette, and the user goes on from there.
 
 ![Unedited, adjusted automatically, and edited by hand](auto-adjust.jpg)
 
 ## 1. How good is it?
+
+### Second version
+
+On 2026-12-30, I tuned it again, on 178 photos of seven occasions with their finished exports,
+most of them edited in Capture One. For 143 of them, the settings of Capture One were there as well. The
+crop of the export was used, and all pictures came from the shader of the app. *Distance* is the
+average difference in lightness plus that in chroma, place by place.
+
+| Photo | Unedited | First version | Second version |
+|---|---|---|---|
+| As it was taken | 13.4 | 13.4 | **12.8** |
+| 1.5 stops too dark | 30.7 | 20.5 | **16.7** |
+| 2.5 stops too dark | 43.9 | 22.4 | **17.3** |
+| 1.5 stops too bright | 32.9 | 17.2 | **17.1** |
+
+- For photos as they were taken, the first version was **no better than doing nothing**: 72 got closer
+  and 65 further away. With the second one, it is 92 and 52.
+- The numbers were chosen on these same photos. A similar version, whose numbers except those for
+  the exposure were chosen on the other occasions, got 12.9.
+- The best slider values for each photo, found by trying, would get about 7 with the sliders of
+  the first version, and 6 with the vignette. Contrast, white balance and clarity add hardly anything.
+- **The right brightness still cannot be predicted,** not even with the ISO, the
+  exposure compensation, the flash and the brightness of the scene. That is most of the distance that is left.
+- The smallest average distance comes from flat photos. So the numbers were also chosen to give
+  the same black, white and contrast as the exports, on average.
+
+### First version
 
 I compared it with 102 photos that exist both as RAW and as a finished, hand-edited export:
 six occasions, edited in RawTherapee and Capture One. *Distance* is the average difference in
@@ -54,11 +81,12 @@ hardly matter.
 
 | Slider | Rule |
 |---|---|
-| Exposure | Only if the average is below 36 or above 48: 90% of the way there, at most 2.5 EV. Less for dark photos with bright lights, and never so much that the brightest color gets lost |
-| Highlights | Down to -40, if the brightest 3% are above 85 |
-| Shadows | Up to +25, if the darkest 10% are below 9 |
-| Whites, blacks | Up to +50 and -50, half of the way to real white and black |
-| Vibrance, saturation | +25 and +8, less for colorful photos, and nothing for gray ones |
+| Exposure | Only if the average is below 44 or above 50: all of the way there, at most 2.5 EV. Less for dark photos with bright lights. Then 2 lighter, as the vignette takes light away, but never so much that the brightest color gets lost |
+| Highlights | Down to -50, if the brightest 3% are above 75 |
+| Shadows | Up to +20, if the darkest 10% are below 18 |
+| Whites, blacks | Up to +50 and -50, 40% of the way to real white, and 30% to real black |
+| Vibrance, saturation | +20 and +3, less for colorful photos, and nothing for gray ones |
+| Vignette | -15 |
 | Brightness, contrast | Reset |
 
 At night, when hardly anything is brighter than 15, nothing is changed.

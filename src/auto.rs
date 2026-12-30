@@ -1,6 +1,6 @@
-//! Finds a good starting point for the tone and color sliders.
+//! Finds a good starting point for the tone and color sliders and the vignette.
 //!
-//! The rules were tuned on about 100 photos that had also been edited by hand, see
+//! The rules were tuned on about 180 photos that had also been edited by hand, see
 //! concepts/auto-adjust.md. How bright a normal photo should be cannot be told from its
 //! pixels, so only a clearly wrong exposure is corrected.
 
@@ -16,8 +16,8 @@ use crate::{
     gpu::{Corners, GpuPhoto, Readback, Renderer},
     profile::ToneCurve,
     tools::{
-        BLACKS, BRIGHTNESS, CONTRAST, EXPOSURE, HIGHLIGHTS, SATURATION, SHADOWS, VIBRANCE, Values,
-        WHITES,
+        BLACKS, BRIGHTNESS, CONTRAST, EXPOSURE, HIGHLIGHTS, SATURATION, SHADOWS, VIBRANCE,
+        VIGNETTE, Values, WHITES,
     },
 };
 
@@ -25,40 +25,44 @@ use crate::{
 const POLL: Duration = Duration::from_millis(8);
 
 /// All sliders it sets, some of them always to 0.
-pub const ADJUSTED: [usize; 9] = [
+pub const ADJUSTED: [usize; 10] = [
     EXPOSURE, BRIGHTNESS, CONTRAST, HIGHLIGHTS, SHADOWS, WHITES, BLACKS, VIBRANCE, SATURATION,
+    VIGNETTE,
 ];
 
 // Lightness is that of CIELAB, from 0 to 100.
 
-/// The average lightness of photos whose exposure stays as it is, and how much of the
-/// distance to that is corrected in others.
-const DARKEST: f32 = 36.0;
-const BRIGHTEST: f32 = 48.0;
-const CORRECTED: f32 = 0.9;
+/// The average lightness of photos whose exposure stays as it is.
+const DARKEST: f32 = 44.0;
+const BRIGHTEST: f32 = 50.0;
 const MAX_STOPS: f32 = 2.5;
 /// Dark photos that contain something bright are meant to be dark, such as a face next to a
 /// candle. From the first to the second lightness, less and less is corrected.
-const LIGHTS: [f32; 2] = [65.0, 95.0];
+const LIGHTS: [f32; 2] = [70.0, 100.0];
 /// The exposure is not raised further once the brightest color gets this light. Otherwise,
 /// vivid colors would be lost.
-const LIGHTEST: f32 = 90.0;
+const LIGHTEST: f32 = 95.0;
 /// If hardly anything is brighter, it is night.
 const NIGHT: f32 = 15.0;
 /// Highlights and shadows: from which lightness on, how much for each step beyond it, and
 /// the limit.
-const BRIGHT: [f32; 3] = [85.0, 2.5, 40.0];
-const DARK: [f32; 3] = [9.0, 3.0, 25.0];
-/// Whites and blacks go half of the way to these.
+const BRIGHT: [f32; 3] = [75.0, 2.5, 50.0];
+const DARK: [f32; 3] = [18.0, 3.0, 20.0];
+/// Whites and blacks go a part of the way to these.
 const WHITE: f32 = 94.0;
+const TO_WHITE: f32 = 0.4;
 const BLACK: f32 = 2.0;
+const TO_BLACK: f32 = 0.3;
 const MAX_END: f32 = 50.0;
 /// For pale photos. The most colorful ones, by their average chroma, get nothing.
-const MORE_VIBRANCE: f32 = 25.0;
-const MORE_SATURATION: f32 = 8.0;
-const COLORFUL: [f32; 2] = [20.0, 45.0];
+const MORE_VIBRANCE: f32 = 20.0;
+const MORE_SATURATION: f32 = 3.0;
+const COLORFUL: [f32; 2] = [30.0, 45.0];
 /// Below, the photo has no colors that could become stronger.
 const GRAY: f32 = 0.5;
+/// Leads the eye to the middle. The average gets this much lighter, as the corners get darker.
+const DARKER_CORNERS: f32 = 15.0;
+const LIGHTER: f32 = 2.0;
 
 /// Brightness values the sliders are tried on.
 const SAMPLES: usize = 600;
@@ -187,6 +191,7 @@ pub struct Adjustment {
     pub blacks: f32,
     pub vibrance: f32,
     pub saturation: f32,
+    pub vignette: f32,
 }
 
 impl Adjustment {
@@ -221,12 +226,13 @@ impl Adjustment {
             return result;
         }
         let average = mean(&unedited);
-        // Saturated colors are bright as well, although their luminance is low.
+        // Saturated colors are bright as well, although their luminance is low. Lamps at night
+        // are tiny.
+        let lights = lightness(curve.apply(part(&highest, 0.995)));
         let highest = part(&highest, 0.99);
-        let lights = lightness(curve.apply(highest));
         let too_dark = (DARKEST - average).max(0.0) * (1.0 - smoothstep(LIGHTS, lights));
         let too_bright = (average - BRIGHTEST).max(0.0);
-        let wanted = average + CORRECTED * (too_dark - too_bright);
+        let wanted = average + too_dark - too_bright + LIGHTER;
         let limit = search([0.0, MAX_STOPS], |stops| {
             lightness(curve.apply(highest * stops.exp2())) < LIGHTEST
         });
@@ -249,14 +255,14 @@ impl Adjustment {
 
         let white = part(&shown(&result), 0.995);
         if white < WHITE {
-            let wanted = (white + WHITE) / 2.0;
+            let wanted = white + TO_WHITE * (WHITE - white);
             result.whites = search([0.0, MAX_END], |whites| {
                 part(&shown(&Self { whites, ..result }), 0.995) < wanted
             });
         }
         let black = part(&shown(&result), 0.005);
         if black > BLACK {
-            let wanted = (black + BLACK) / 2.0;
+            let wanted = black + TO_BLACK * (BLACK - black);
             result.blacks = -search([0.0, MAX_END], |blacks| {
                 let blacks = -blacks;
                 part(&shown(&Self { blacks, ..result }), 0.005) > wanted
@@ -276,6 +282,7 @@ impl Adjustment {
             result.vibrance = MORE_VIBRANCE * pale;
             result.saturation = MORE_SATURATION * pale;
         }
+        result.vignette = -DARKER_CORNERS;
         result
     }
 
@@ -292,6 +299,7 @@ impl Adjustment {
             (BLACKS, self.blacks),
             (VIBRANCE, self.vibrance),
             (SATURATION, self.saturation),
+            (VIGNETTE, self.vignette),
         ] {
             values[setting] = f64::from(value.round());
         }
@@ -420,11 +428,12 @@ mod tests {
 
     #[test]
     fn only_a_wrong_exposure_is_corrected() {
-        let normal = photo(0.0);
+        let normal = photo(0.3);
         let before = average(&normal, &Adjustment::default());
         assert!((DARKEST..BRIGHTEST).contains(&before), "{before}");
+        // Only for the darker corners.
         let after = average(&normal, &find(&normal));
-        assert!((after - before).abs() < 0.5, "{before} {after}");
+        assert!((after - before - LIGHTER).abs() < 0.5, "{before} {after}");
 
         for stops in [-3.0, -2.0, 2.0, 3.0] {
             let wrong = photo(stops);
@@ -432,7 +441,7 @@ mod tests {
             let adjustment = find(&wrong);
             let after = average(&wrong, &adjustment);
             assert!(adjustment.exposure * stops < 0.0, "{adjustment:?}");
-            let distance = |value: f32| (value - value.clamp(DARKEST, BRIGHTEST)).abs();
+            let distance = |value: f32| (value - value.clamp(DARKEST, BRIGHTEST + LIGHTER)).abs();
             assert!(
                 distance(after) < 0.35 * distance(before),
                 "{stops}: {before} {after}"

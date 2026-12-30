@@ -7,13 +7,14 @@ there, work from top to bottom: first the exposure, then the rest.
 
 Click "Auto" above the photo, or press ++a++. The app looks at the photo and sets
 the sliders of the tools "Tone" and
-"Vibrance & saturation" for you. This is only a starting point: change
+"Vibrance & saturation" for you, and darkens the corners a little with the
+[vignette](effects.md#vignette). This is only a starting point: change
 whatever you like afterwards.
 
 - It corrects the brightness only if the photo is clearly too dark or too bright.
 - It brings back details in very bright and very dark areas, makes black and white more
   distinct, and pale colors a bit stronger.
-- It replaces what you have set with these two tools. All others stay as they are, such as
+- It replaces what you have set with these sliders. All others stay as they are, such as
   the white balance, the crop and the layers. ++ctrl+z++ takes it back in one step.
 - It only looks at the cropped part of the photo, so crop first if you want to.
 
