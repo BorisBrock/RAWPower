@@ -114,21 +114,48 @@ fn read(file: &Path) -> io::Result<Existing> {
 const NEWER: &str = "The edits were made with a newer version of Raw Power";
 
 pub fn load(photo: &Path) -> Result<Edits, String> {
-    let content = match read(&sidecar(photo)) {
-        Ok(Existing::Valid(content)) => content,
-        Ok(Existing::Missing) => return Ok(Edits::default()),
-        Ok(Existing::Broken) => return Err("The file with the saved edits is damaged".to_owned()),
-        Ok(Existing::Newer) => return Err(NEWER.to_owned()),
-        Err(error) => return Err(format!("Could not load the edits: {error}")),
-    };
-    let edits = content.get("edits");
+    match read(&sidecar(photo)) {
+        Ok(Existing::Valid(content)) => Ok(parse_edits(photo, content.get("edits"))),
+        Ok(Existing::Missing) => Ok(Edits::default()),
+        Ok(Existing::Broken) => Err("The file with the saved edits is damaged".to_owned()),
+        Ok(Existing::Newer) => Err(NEWER.to_owned()),
+        Err(error) => Err(format!("Could not load the edits: {error}")),
+    }
+}
+
+/// The saved edits without the retouched spots, as they are in the file.
+pub struct Look(Value);
+
+impl Look {
+    /// `None` without any. Quick, as nothing is parsed further.
+    pub fn read(photo: &Path) -> Option<Self> {
+        let Ok(Existing::Valid(mut content)) = read(&sidecar(photo)) else {
+            return None;
+        };
+        let mut edits = content.remove("edits")?;
+        let entries = edits.as_object_mut()?;
+        entries.remove("retouch");
+        (!entries.is_empty()).then_some(Self(edits))
+    }
+
+    /// Another one for other edits.
+    pub fn text(&self) -> String {
+        self.0.to_string()
+    }
+
+    pub fn edits(&self, photo: &Path) -> Edits {
+        parse_edits(photo, Some(&self.0))
+    }
+}
+
+fn parse_edits(photo: &Path, edits: Option<&Value>) -> Edits {
     let spots = edits.and_then(|edits| edits.get("retouch")?.as_array());
     let has_objects = spots.is_some_and(|spots| spots.iter().any(|spot| fill_id(spot).is_some()));
     let objects = match has_objects {
         true => read_objects(photo),
         false => Map::new(),
     };
-    Ok(Edits {
+    Edits {
         values: parse_values(edits),
         crop: edits.and_then(|edits| parse_crop(edits.get("crop")?)),
         layers: edits
@@ -138,7 +165,7 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
             let spots = spots.iter().filter_map(|spot| parse_spot(spot, &objects));
             spots.map(Arc::new).collect()
         }),
-    })
+    }
 }
 
 /// Edits without this entry were made before some tools were improved, and keep their look. A
@@ -874,6 +901,7 @@ enum Change {
 
 pub enum Done {
     Saved(PathBuf, Result<(), String>),
+    Marked(PathBuf, Result<(), String>),
     Trashed(PathBuf, Result<(), String>),
 }
 
@@ -924,7 +952,7 @@ impl Saver {
                     }
                     Change::Mark(mark) => {
                         let result = save_mark(&photo, mark);
-                        Done::Saved(photo, result)
+                        Done::Marked(photo, result)
                     }
                     Change::Trash => {
                         let result = trash(&photo);

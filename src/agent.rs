@@ -1197,7 +1197,7 @@ fn to_rgb(pixels: &[u8], [width, height]: [u32; 2]) -> Result<RgbImage, String> 
 }
 
 /// The cropped photo with this long edge.
-fn develop(
+pub fn develop(
     renderer: &Renderer,
     photo: &GpuPhoto,
     edits: &Edits,

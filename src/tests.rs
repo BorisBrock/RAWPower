@@ -1686,6 +1686,33 @@ fn folder_is_listed_and_only_nearby_thumbnails_are_loaded() {
     assert!(h.state().library.loaded_count() < 200);
 }
 
+#[test]
+#[ignore]
+fn thumbnails_follow_the_edits() {
+    let folder = Folder::new("edited-thumbnails");
+    for name in ["a.ARW", "b.ARW"] {
+        fs::write(folder.0.join(name), fake_raw([40, 90, 40], 1)).unwrap();
+    }
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    wait_until(&mut h, |app| app.library.loaded_count() == 2);
+    let size = |app: &App| app.library.selected_thumbnail().unwrap().size();
+    assert_eq!(size(h.state()), [320, 213]);
+
+    let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5, 1.0));
+    h.state_mut().crop = Some(Crop {
+        rect,
+        ..Crop::WHOLE
+    });
+    wait_until(&mut h, |app| {
+        // The old one is shown until then.
+        assert_eq!(app.library.loaded_count(), 2);
+        size(app)[0] < size(app)[1]
+    });
+    h.state_mut().crop = None;
+    wait_until(&mut h, |app| size(app) == [320, 213]);
+}
+
 /// Moves two fingers on a touchpad by three times `delta`, and lifts them.
 fn swipe(h: &mut Harness<'_, App>, delta: f32) {
     for delta in [delta, delta, delta, 0.0] {

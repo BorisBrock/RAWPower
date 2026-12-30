@@ -324,7 +324,7 @@ impl Choice {
             selected: Vec::new(),
             imported: Vec::new(),
             // Not kept on the disk, as most are needed only once.
-            thumbnails: Thumbnails::new(ctx, None),
+            thumbnails: Thumbnails::new(ctx, None, None),
             cells: HashMap::new(),
             kept: 0..0,
             glide: Glide::default(),

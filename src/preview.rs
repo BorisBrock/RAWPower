@@ -82,6 +82,25 @@ pub fn reference(path: &Path) -> Option<Reference> {
     })
 }
 
+/// An upright preview with about this long edge, or a bit less. Unlike `large`, never reads the
+/// whole file just to learn the size of the photo.
+pub fn medium(path: &Path, long_edge: u32) -> Option<RgbImage> {
+    std::panic::catch_unwind(|| {
+        let min = long_edge.clamp(REFERENCE_MIN, LARGE_MIN);
+        let found = embedded(path, min).or_else(|| from_rawler(path, min))?;
+        Some(found.shrink(long_edge))
+    })
+    .ok()
+    .flatten()
+}
+
+/// The curve that the camera has applied to the previews. Reads only the start of the file, so
+/// it is the default for formats where that does not tell the camera, such as JPEG.
+pub fn curve(path: &Path) -> ToneCurve {
+    let found = File::open(path).and_then(|mut file| find_previews(&mut file));
+    found.map_or(DEFAULT_CURVE, |found| tone_curve(&found.make, &found.model))
+}
+
 struct Embedded {
     image: DynamicImage,
     orientation: Orientation,

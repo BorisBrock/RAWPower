@@ -367,6 +367,12 @@ impl Luts {
         self.lock().error.take()
     }
 
+    /// Whether it can be found.
+    pub fn has(&self, name: LutName) -> bool {
+        let folder = self.lock().folder.clone();
+        name.is_built_in() || folder.is_some_and(|folder| name.find(&folder).is_some())
+    }
+
     /// Reads it now.
     pub fn load(&self, name: LutName) -> Result<Lut, String> {
         if let Some(look) = LOOKS.iter().find(|look| look.name == name.0) {

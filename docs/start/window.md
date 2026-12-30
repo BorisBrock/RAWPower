@@ -18,7 +18,9 @@
 2.  **Folder.** Its name and number of photos. "Filter" shows only photos with
     [certain ratings](../guide/rate.md#filter), and "Group" shows
     [which ones belong together](../guide/rate.md#group-photos).
-3.  **Photos.** Right-click one to rate it, or to copy its edits.
+3.  **Photos.** The small pictures show your edits, shortly after each change. They are only
+    a quick view: retouched spots, for example, are still visible in them. Right-click a photo
+    to rate it, or to copy its edits.
 4.  **Toolbar.** Zoom at the left, [export](../guide/export.md) at the right, and the
     [buttons for editing](#the-buttons-for-editing) in the middle.
 5.  **Main view.** [Zoom and move](../guide/view.md) with the mouse. Without photos, it has

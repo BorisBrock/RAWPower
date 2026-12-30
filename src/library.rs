@@ -19,6 +19,7 @@ use eframe::egui::{
 use crate::{
     COPY, EXPORT, MERGE, PASTE, PASTE_MORE, file_name,
     glide::Glide,
+    gpu::Renderer,
     groups::{Grouping, Groups},
     jpeg, merged,
     sidecar::{self, MAX_STARS, Mark},
@@ -189,7 +190,7 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn new(ctx: &Context, cache: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &Context, cache: Option<PathBuf>, renderer: Option<Renderer>) -> Self {
         Self {
             folder: None,
             folder_id: 0,
@@ -215,7 +216,7 @@ impl Library {
             kept: Vec::new(),
             scan: None,
             error: None,
-            thumbnails: Thumbnails::new(ctx, cache),
+            thumbnails: Thumbnails::new(ctx, cache, renderer),
             selected: None,
             chosen: BTreeSet::new(),
             select_after_scan: None,
@@ -797,6 +798,13 @@ impl Library {
             self.cells[index] = Cell::Empty;
             self.folder_id += 1;
             self.open_thumbnails();
+        }
+    }
+
+    /// Updates the thumbnail of a photo whose edits were saved. Shows the old one until then.
+    pub fn edited(&mut self, path: &Path) {
+        if let Some(index) = self.photos.iter().position(|photo| photo == path) {
+            self.thumbnails.renew(index);
         }
     }
 

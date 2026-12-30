@@ -331,7 +331,7 @@ impl App {
         let renderer = render_state.map(Renderer::new);
         let retoucher = renderer.clone().map(|r| Retoucher::new(ctx, r));
         Self {
-            library: Library::new(ctx, cache),
+            library: Library::new(ctx, cache, renderer.clone()),
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
             histogram: renderer.clone().map(Histogram::new),
             auto: renderer.clone().map(Auto::new),
@@ -2283,7 +2283,13 @@ impl App {
                 Done::Trashed(path, Ok(())) => {
                     trashed.insert(path);
                 }
-                Done::Saved(path, result) | Done::Trashed(path, result) => {
+                Done::Saved(path, result) => {
+                    if result.is_ok() {
+                        self.library.edited(&path);
+                    }
+                    results.push((path, result));
+                }
+                Done::Marked(path, result) | Done::Trashed(path, result) => {
                     results.push((path, result));
                 }
             }

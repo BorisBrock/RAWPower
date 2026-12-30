@@ -1346,6 +1346,18 @@ impl LutTextures {
         None
     }
 
+    /// Waits for it, unless it is loaded already.
+    fn get_now(&self, name: LutName) -> Result<wgpu::BindGroup, String> {
+        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_current = cache.changes == self.luts.changes();
+        let entry = cache.entries.iter().find(|(other, _)| *other == name);
+        if let Some((_, Some(group))) = entry.filter(|_| is_current) {
+            return Ok(group.clone());
+        }
+        drop(cache);
+        self.load(name)
+    }
+
     /// Reads it now.
     fn load(&self, name: LutName) -> Result<wgpu::BindGroup, String> {
         let lut = self.luts.load(name)?;
@@ -1705,7 +1717,7 @@ impl GpuPhoto {
     /// Waits for it. Not for the thread of the user interface.
     fn loaded_lut(&self, stack: &Stack) -> Result<Option<wgpu::BindGroup>, String> {
         let name = Self::lut_name(stack);
-        name.map(|name| self.luts.load(name)).transpose()
+        name.map(|name| self.luts.get_now(name)).transpose()
     }
 
     /// `lut` is that of the `stack`.

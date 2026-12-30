@@ -2412,14 +2412,10 @@ pub fn progress_row(ui: &mut Ui, progress: f32, text: String) -> bool {
 
 fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
     if let Some(size) = photo.size {
-        let mut text = "Not cropped".to_owned();
-        if let Some(crop) = &*photo.crop {
-            let size = crop.size(size);
-            text = format!("{:.0} × {:.0}", size.x, size.y);
-            if crop.angle != 0.0 {
-                text += &format!("  ·  {:+.2}°", crop.angle);
-            }
-        }
+        let text = match &*photo.crop {
+            Some(crop) => crop.summary(size),
+            None => Crop::WHOLE.summary(size),
+        };
         ui.label(RichText::new(text).color(theme::text_dim()));
     }
     let button = Button::new("Crop and straighten…");

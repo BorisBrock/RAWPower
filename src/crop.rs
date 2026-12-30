@@ -94,6 +94,24 @@ impl Crop {
         self.rect.size() * photo * self.density(photo)
     }
 
+    /// Shape, size and rotation for the panel, such as "3:2  ·  6000 × 4000 px  ·  +1.50°".
+    pub fn summary(&self, photo: Vec2) -> String {
+        let size = self.size(photo).round();
+        let shape = match self.aspect.map(|index| ASPECTS[index]) {
+            Some((_, width, height)) if width > height && size.x < size.y => {
+                format!("{height}:{width}")
+            }
+            Some((name, ..)) => name.to_owned(),
+            None if self.rect == Self::WHOLE.rect => ASPECTS[0].0.to_owned(),
+            None => "Free".to_owned(),
+        };
+        let mut text = format!("{shape}  ·  {} × {} px", size.x, size.y);
+        if self.angle != 0.0 {
+            text += &format!("  ·  {:+.2}°", self.angle);
+        }
+        text
+    }
+
     /// Correcting the perspective enlarges parts of the photo. There is nothing to gain from
     /// more pixels than the photo has, so then there is less than one for each in the middle.
     fn density(&self, photo: Vec2) -> f32 {
@@ -1290,6 +1308,23 @@ mod tests {
         // Its middle is the middle of the photo.
         let middle = crop.to_photo(vec2(0.5, 0.5), PHOTO);
         assert!((middle - vec2(0.5, 0.5)).length() < 1e-3);
+    }
+
+    #[test]
+    fn summary_tells_shape_size_and_angle() {
+        let summary = |tool: &CropTool| tool.crop().unwrap_or(Crop::WHOLE).summary(PHOTO);
+        let mut tool = CropTool::new(PHOTO, None);
+        assert_eq!(summary(&tool), "Original  ·  6000 × 4000 px");
+        tool.set_aspect(Some(1));
+        assert_eq!(summary(&tool), "1:1  ·  4000 × 4000 px");
+        tool.set_aspect(Some(5));
+        assert_eq!(summary(&tool), "16:9  ·  6000 × 3375 px");
+        tool.swap();
+        assert_eq!(summary(&tool), "9:16  ·  2250 × 4000 px");
+        tool.set_aspect(None);
+        assert_eq!(summary(&tool), "Free  ·  2250 × 4000 px");
+        tool.set_angle(1.5);
+        assert!(summary(&tool).ends_with(" px  ·  +1.50°"));
     }
 
     #[test]

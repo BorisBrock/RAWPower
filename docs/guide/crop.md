@@ -7,6 +7,9 @@
 The rest of the photo is not lost. Press ++r++ again at any time to change the
 crop, or click "Reset" there to remove it.
 
+The tab "Shape" shows the shape of the photo and its size in pixels, such as
+"3:2 · 6000 × 4000 px". If the photo is turned, it also shows the angle.
+
 ## Level the horizon
 
 1.  Press ++r++.
