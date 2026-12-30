@@ -34,7 +34,7 @@ whatever you like afterwards.
 | The contrast needs finer control, or the photo should look faded | [Tone curve](#tone-curve) |
 | Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
 | Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
-| The eye should go to the middle | [Vignette](#add-a-vignette) to the left |
+| The eye should go to the middle | [Vignette](effects.md#vignette) to the left |
 | Black looks gray | Blacks to the left |
 | Skin or snow looks blue | Temperature to the right |
 | Everything looks yellow | Temperature to the left |
@@ -44,6 +44,7 @@ whatever you like afterwards.
 | Only one color is wrong, such as the sky or the grass | [Color mixer](color.md#color-mixer) |
 | Only a very specific color is wrong, such as a shirt or red skin | [Color editor](color.md#color-editor) |
 | Everything is correct, but the photo has no mood | [Color grading](color.md#color-grading) |
+| The photo should look like film | [LUT](effects.md#luts) and [Grain](effects.md#grain) |
 | The photo should be black and white | [Black and white](color.md#black-and-white) |
 
 You can also type the problem into the search above the tools.
@@ -108,16 +109,8 @@ photo. For blue shadows and yellow highlights,
     - **Tinted black and white:** turn on [black and white](color.md#black-and-white), and bend
       the curve for red or blue. A quicker way is [color grading](color.md#color-grading).
 
-The curve is applied after all other tools.
-
-## Add a vignette
-
-You find it in the tab "Light". Expand "Vignette" and drag "Corners" to the left to
-darken the corners, which draws attention to the middle. To the right, they become
-brighter. The effect follows your crop.
-
-To remove dark corners caused by the lens, use the
-[lens correction](lens.md) instead.
+The curve is applied after all other tools, except for a [LUT](effects.md#luts) and
+[grain](effects.md#grain).
 
 ## Colors
 

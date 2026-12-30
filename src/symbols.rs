@@ -47,6 +47,8 @@ pub enum Symbol {
     Detail,
     /// A square seen from below.
     Shape,
+    /// A square with grain.
+    Effects,
     Info,
     /// A frame inside of a photo.
     Navigator,
@@ -226,6 +228,22 @@ impl Symbol {
                 pen.closed([(7.0, 4.0), (17.0, 4.0), (22.0, 20.0), (2.0, 20.0)]);
                 pen.line(&[(12.0, 4.0), (12.0, 20.0)]);
                 pen.line(&[(5.0, 10.5), (19.0, 10.5)]);
+            }
+            Self::Effects => {
+                pen.closed(rounded((2.5, 2.5), (21.5, 21.5), 3.0));
+                for (x, y, radius) in [
+                    (7.5, 7.5, 1.0),
+                    (12.5, 6.5, 0.7),
+                    (16.5, 9.0, 1.2),
+                    (8.0, 12.5, 1.3),
+                    (12.5, 11.5, 1.6),
+                    (16.5, 14.0, 1.7),
+                    (7.5, 17.0, 1.7),
+                    (12.3, 16.8, 1.9),
+                    (17.2, 18.2, 1.3),
+                ] {
+                    pen.dot((x, y), radius);
+                }
             }
             Self::Info => {
                 pen.closed(circle((12.0, 12.0), 9.8));

@@ -23,7 +23,7 @@ use crate::{
     heal, info, raw,
     resize::limited,
     sidecar::{self, Edits},
-    tools::DENOISE,
+    tools::{DENOISE, GRAIN, GRAIN_SIZE, shader_values},
 };
 
 /// A choice in the dialog, which is saved by its name.
@@ -549,6 +549,8 @@ impl Task<'_> {
         let [width, height] = limited(size, options.long_edge());
         let mut picture = picture.shrink(width as usize, height as usize);
         picture.sharpen(options.sharpening.amount());
+        let grain = shader_values(&stack.background);
+        picture.add_grain(grain[GRAIN], grain[GRAIN_SIZE]);
 
         let mut metadata = match options.metadata {
             Metadata::Nothing => None,

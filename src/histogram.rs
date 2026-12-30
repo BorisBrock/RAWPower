@@ -69,8 +69,8 @@ impl Clipping {
     }
 }
 
-/// Photo, its visible part and settings: all that changes the histogram.
-type Key = (u64, Corners, Stack);
+/// Photo, its visible part, settings, and `lut_changes`: all that changes the histogram.
+type Key = (u64, Corners, Stack, u64);
 
 pub struct Histogram {
     renderer: Renderer,
@@ -113,7 +113,8 @@ impl Histogram {
             self.counts = None;
             return;
         };
-        let key = (photo.id(), corners, stack.clone());
+        let changes = self.renderer.lut_changes();
+        let key = (photo.id(), corners, stack.clone(), changes);
         // One at a time, so that fast drags do not pile up work.
         if self.pending.is_none() && self.key.as_ref() != Some(&key) {
             self.key = Some(key);

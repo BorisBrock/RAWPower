@@ -32,6 +32,7 @@ use crate::{
     info, jpeg,
     layers::Stack,
     library, lines, lock,
+    lut::{LutName, Luts},
     mcp::{Tools, text},
     perspective::{ASSUMED_FOCAL, Perspective},
     preview, raw,
@@ -108,6 +109,8 @@ pub struct Files {
     pub thumbnails: Option<PathBuf>,
     pub denoised: Option<PathBuf>,
     pub model: PathBuf,
+    /// The folder with the LUTs.
+    pub luts: PathBuf,
 }
 
 pub struct Agent {
@@ -201,7 +204,9 @@ impl Agent {
 
     fn renderer(&mut self) -> Result<Renderer, String> {
         if self.renderer.is_none() {
-            self.renderer = Some((self.start_gpu)()?);
+            let renderer = (self.start_gpu)()?;
+            renderer.luts().set_folder(self.files.luts.clone());
+            self.renderer = Some(renderer);
         }
         Ok(self.renderer.clone().expect("just started"))
     }
@@ -536,6 +541,18 @@ impl Agent {
                 )?,
             };
         }
+        match arguments.get("lut") {
+            None => {}
+            Some(Value::Null) => edits.values.set_lut(None),
+            Some(lut) => {
+                let name = lut.as_str().ok_or("“lut” must be a name or null")?;
+                let lut = self.luts().into_iter().find(|lut| lut.as_str() == name);
+                let lut = lut.ok_or_else(|| {
+                    format!("There is no LUT “{name}”. describe_settings lists all of them")
+                })?;
+                edits.values.set_lut(Some(lut));
+            }
+        }
         if edits.values[DENOISE] != 0.0 {
             self.check_denoise(&path)?;
         }
@@ -556,6 +573,19 @@ impl Agent {
             )]),
             _ => self.view(&path, &saved, None),
         }
+    }
+
+    /// Those that come with the app, and those that the user has imported.
+    fn luts(&self) -> Vec<LutName> {
+        let luts = Luts::default();
+        luts.set_folder(self.files.luts.clone());
+        LutName::built_in().chain(luts.read_names()).collect()
+    }
+
+    fn describe_luts(&self) -> String {
+        (self.luts().iter())
+            .map(|lut| format!("- {}\n", lut.as_str()))
+            .collect()
     }
 
     fn check_denoise(&mut self, path: &Path) -> Result<(), String> {
@@ -834,6 +864,11 @@ impl Tools for Agent {
                             "description": "Such as {\"curve\": [[0, 0], [25, 20], [100, 100]]}, \
                                             or null to reset one",
                         },
+                        "lut": {
+                            "type": ["string", "null"],
+                            "description": "The name of a LUT from describe_settings; null \
+                                            removes it",
+                        },
                         "crop": {
                             "type": ["object", "null"],
                             "description": "Replaces the crop; null removes it",
@@ -948,7 +983,11 @@ impl Tools for Agent {
             "list_photos" => self.list_photos(arguments),
             "contact_sheet" => self.contact_sheet(arguments),
             "view_photo" => self.view_photo(arguments),
-            "describe_settings" => Ok(vec![text(format!("{}\n{DESCRIPTION}", tools::describe()))]),
+            "describe_settings" => Ok(vec![text(format!(
+                "{}\n## Names for “lut”: looks on top of all other edits, some from the user\n{}\n{DESCRIPTION}",
+                tools::describe(),
+                self.describe_luts()
+            ))]),
             "set_edits" => self.set_edits(arguments),
             "copy_edits" => self.copy_edits(arguments, stop),
             "rate_photos" => self.rate(arguments, stop),
@@ -1033,6 +1072,9 @@ fn edits_to_json(edits: &Edits) -> Value {
         if *curve != Curve::NEUTRAL {
             result["curves"][name] = json!(curve.points());
         }
+    }
+    if let Some(lut) = edits.values.lut {
+        result["lut"] = lut.as_str().into();
     }
     if let Some(crop) = &edits.crop {
         result["crop"] = sidecar::crop_to_json(crop);
@@ -1474,6 +1516,7 @@ mod tests {
                 "2 to 16 points",
             ),
             (json!({"curves": {"pink_curve": null}}), "red_curve"),
+            (json!({"lut": "Gone"}), "There is no LUT"),
         ] {
             let mut arguments = wrong.clone();
             arguments["file"] = "trip/a.jpg".into();

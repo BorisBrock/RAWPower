@@ -24,6 +24,7 @@ use crate::{
     fill::Fill,
     heal::{Method, Spot, Spots},
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
+    lut::LutName,
     perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
     tools::{SETTINGS, UNEDITED, Values},
 };
@@ -144,6 +145,8 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
 /// higher `VERSION` would keep earlier versions of the app from opening any of the edits.
 const TOOLS: &str = "tools";
 const NEW_TOOLS: u64 = 2;
+/// The name of the LUT.
+const LUT: &str = "lut";
 
 /// Without a value, or with one that makes no sense, a setting is neutral.
 fn parse_values(edits: Option<&Value>) -> Values {
@@ -163,6 +166,7 @@ fn parse_values(edits: Option<&Value>) -> Values {
         color_edits: edits
             .and_then(|edits| edits.get("color_edits"))
             .map_or(ColorEdits::NONE, parse_color_edits),
+        lut: edits.and_then(|edits| LutName::new(edits.get(LUT)?.as_str()?)),
     };
     values.forget_old_tools();
     values
@@ -196,6 +200,10 @@ fn insert_values(edits: &mut Map<String, Value>, values: &Values) {
         let list = color_edits.iter().map(color_edit_to_json).collect();
         edits.insert("color_edits".to_owned(), Value::Array(list));
     }
+    match values.lut {
+        Some(lut) => edits.insert(LUT.to_owned(), json!(lut.as_str())),
+        None => edits.remove(LUT),
+    };
 }
 
 /// Leaves out what makes no sense.
@@ -884,13 +892,13 @@ fn trash(photo: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(test))]
-fn move_to_trash(file: &Path) -> Result<(), String> {
+pub fn move_to_trash(file: &Path) -> Result<(), String> {
     trash::delete(file).map_err(|error| error.to_string())
 }
 
 /// Tests use a folder next to the file instead.
 #[cfg(test)]
-fn move_to_trash(file: &Path) -> Result<(), String> {
+pub fn move_to_trash(file: &Path) -> Result<(), String> {
     let folder = file.with_file_name("trash");
     let target = folder.join(file.file_name().unwrap());
     fs::rename(file, target).map_err(|error| error.to_string())

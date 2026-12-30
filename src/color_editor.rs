@@ -307,7 +307,7 @@ pub fn round(value: f64) -> f64 {
 }
 
 /// The same as in `develop.wgsl`, like the next one.
-fn to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
+pub fn to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -318,7 +318,7 @@ fn to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
+pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
     let cube = |value: f32| value * value * value;
     let long = cube(l + 0.396_337_78 * a + 0.215_803_76 * b);
     let middle = cube(l - 0.105_561_346 * a - 0.063_854_17 * b);

@@ -26,6 +26,7 @@ nav = [
     { "Light and color" = "guide/light-and-color.md" },
     { "Color tools" = "guide/color.md" },
     { "Clarity, haze and noise" = "guide/detail.md" },
+    { "Vignette, LUTs and grain" = "guide/effects.md" },
     { "Remove spots" = "guide/retouch.md" },
     { "Layers" = "guide/layers.md" },
     { "Crop and straighten" = "guide/crop.md" },

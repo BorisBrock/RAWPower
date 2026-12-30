@@ -31,6 +31,7 @@ use crate::{
     info::{Info, Row},
     layers::{self, Added, BACKGROUND, LayerId, Layers, List, Stack},
     lens::Source,
+    lut::{LutName, Luts},
     picker::Picking,
     slider::SettingSlider,
     smart::{self, Smart},
@@ -55,16 +56,18 @@ pub enum Tab {
     Light,
     Color,
     Detail,
+    Effects,
     Shape,
     Info,
 }
 
 impl Tab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Favorites,
         Self::Light,
         Self::Color,
         Self::Detail,
+        Self::Effects,
         Self::Shape,
         Self::Info,
     ];
@@ -75,6 +78,7 @@ impl Tab {
             Self::Light => "Light",
             Self::Color => "Color",
             Self::Detail => "Detail",
+            Self::Effects => "Effects",
             Self::Shape => "Shape",
             Self::Info => "Info",
         }
@@ -86,6 +90,7 @@ impl Tab {
             Self::Light => Symbol::Light,
             Self::Color => Symbol::Color,
             Self::Detail => Symbol::Detail,
+            Self::Effects => Symbol::Effects,
             Self::Shape => Symbol::Shape,
             Self::Info => Symbol::Info,
         }
@@ -451,6 +456,11 @@ pub const BRIGHTNESSES: usize = 45;
 pub const GRADING: usize = 53;
 const GRADING_BLENDING: usize = 65;
 const GRADING_BALANCE: usize = 66;
+const VIGNETTE_SIZE: usize = 67;
+const VIGNETTE_SOFTNESS: usize = 68;
+pub const GRAIN: usize = 69;
+pub const GRAIN_SIZE: usize = 70;
+pub const LUT_STRENGTH: usize = 71;
 const GRADING_SETTINGS: [usize; 14] = [
     53,
     54,
@@ -482,7 +492,7 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 67] = [
+pub const SETTINGS: [Setting; 72] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -604,6 +614,11 @@ pub const SETTINGS: [Setting; 67] = [
     ),
     Setting::percent("grading_blending", "Blending", "soft overlap"),
     Setting::percent("grading_balance", "Balance", ""),
+    Setting::percent("vignette_size", "Size", "midpoint"),
+    Setting::percent("vignette_softness", "Softness", "feather edge"),
+    Setting::amount("grain", "Amount", ""),
+    Setting::percent("grain_size", "Coarseness", "size fine"),
+    Setting::amount("lut_strength", "Strength", "opacity intensity"),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -614,6 +629,8 @@ pub struct Values {
     pub settings: [f64; SETTINGS.len()],
     pub curves: Curves,
     pub color_edits: ColorEdits,
+    /// Only for the whole photo.
+    pub lut: Option<LutName>,
     /// Whether the tools in `IMPROVED` work as in earlier versions, which keeps the look of
     /// photos that were edited with those.
     pub old_tools: bool,
@@ -631,12 +648,23 @@ impl Values {
     pub fn forget_old_tools(&mut self) {
         self.old_tools &= self.uses_improved_tools();
     }
+
+    /// With its full effect, unless the user has already chosen how strong it is.
+    pub fn set_lut(&mut self, lut: Option<LutName>) {
+        self.lut = lut;
+        match lut {
+            None => self[LUT_STRENGTH] = 0.0,
+            Some(_) if self[LUT_STRENGTH] == 0.0 => self[LUT_STRENGTH] = 100.0,
+            Some(_) => {}
+        }
+    }
 }
 
 pub const UNEDITED: Values = Values {
     settings: [0.0; SETTINGS.len()],
     curves: curve::UNEDITED,
     color_edits: ColorEdits::NONE,
+    lut: None,
     old_tools: false,
 };
 
@@ -746,6 +774,7 @@ enum Content {
     Mixer(&'static [usize]),
     BlackWhite(&'static [usize]),
     Grading(&'static [usize]),
+    Lut(&'static [usize]),
     Curve,
     ColorEditor,
     Crop,
@@ -799,7 +828,8 @@ impl Tool {
             | Content::Denoise(settings)
             | Content::Mixer(settings)
             | Content::BlackWhite(settings)
-            | Content::Grading(settings) => settings,
+            | Content::Grading(settings)
+            | Content::Lut(settings) => settings,
             _ => &[],
         }
     }
@@ -808,8 +838,13 @@ impl Tool {
     fn is_for_whole_photo(&self) -> bool {
         matches!(
             self.content,
-            Content::Lens(_) | Content::Crop | Content::Perspective | Content::Retouch
+            Content::Lens(_)
+                | Content::Lut(_)
+                | Content::Crop
+                | Content::Perspective
+                | Content::Retouch
         ) || self.settings().contains(&VIGNETTE)
+            || self.settings().contains(&GRAIN)
     }
 
     /// Whether both have the same edits of this tool.
@@ -817,6 +852,7 @@ impl Tool {
         match self.content {
             Content::Curve => a.curves == b.curves,
             Content::ColorEditor => a.color_edits == b.color_edits,
+            Content::Lut(_) if a.lut != b.lut => false,
             _ => self.settings().iter().all(|i| a[*i] == b[*i]),
         }
     }
@@ -826,6 +862,7 @@ impl Tool {
         match self.content {
             Content::Curve => values.curves = curve::UNEDITED,
             Content::ColorEditor => values.color_edits = ColorEdits::NONE,
+            Content::Lut(_) => values.lut = None,
             _ => {}
         }
         for i in self.settings() {
@@ -838,6 +875,7 @@ impl Tool {
         match self.content {
             Content::Curve => to.curves = from.curves,
             Content::ColorEditor => to.color_edits = from.color_edits,
+            Content::Lut(_) => to.lut = from.lut,
             _ => {}
         }
         for i in self.settings() {
@@ -894,6 +932,8 @@ impl Tool {
             Content::BlackWhite(_) => Some(Shown::All),
             // Hue and strength have no sliders.
             Content::Grading(_) => Some(Shown::All),
+            // Its slider only appears with a LUT.
+            Content::Lut(_) => Some(Shown::All),
             _ => Some(Shown::Only(found)),
         }
     }
@@ -912,7 +952,7 @@ const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// layout of the panel.
 const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
 
-const TOOLS: [Tool; 19] = [
+const TOOLS: [Tool; 21] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -929,13 +969,6 @@ const TOOLS: [Tool; 19] = [
         // Not the names of the colors, as for the mixer.
         "gradation contrast s-curve points channels matte faded",
         Content::Curve,
-    ),
-    Tool::new(
-        "Vignette",
-        Tab::Light,
-        false,
-        "dark corners edges effect",
-        Content::Settings(&[VIGNETTE]),
     ),
     // First what is wrong with all colors, then with some of them, and then the look.
     Tool::new(
@@ -1016,6 +1049,30 @@ const TOOLS: [Tool; 19] = [
          heal healing clone copy sensor dirt",
         Content::Retouch,
     ),
+    // In the order in which they are applied.
+    Tool::new(
+        "Vignette",
+        Tab::Effects,
+        true,
+        "dark corners edges",
+        Content::Settings(&[VIGNETTE, VIGNETTE_SIZE, VIGNETTE_SOFTNESS]),
+    ),
+    Tool::new(
+        "LUT",
+        Tab::Effects,
+        true,
+        "look film preset profile cube lookup table color colour grading",
+        Content::Lut(&[LUT_STRENGTH]),
+    )
+    .hint("Gives the photo a look, such as that of a film"),
+    Tool::new(
+        "Grain",
+        Tab::Effects,
+        true,
+        "film analog texture",
+        Content::Settings(&[GRAIN, GRAIN_SIZE]),
+    )
+    .hint("Makes the photo look like film"),
     Tool::new(
         "Crop & straighten",
         Tab::Shape,
@@ -1089,7 +1146,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 15] = [
+const AGENT_NOTES: [(&str, &str); 20] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1115,6 +1172,14 @@ const AGENT_NOTES: [(&str, &str); 15] = [
     ),
     ("black_white_filter", "Only with black_white"),
     ("grading_blending", "How much the three ranges overlap"),
+    (
+        "vignette_size",
+        "Positive reaches further into the middle. Only with vignette",
+    ),
+    ("vignette_softness", "Only with vignette"),
+    ("grain", "Like film. 25 is subtle"),
+    ("grain_size", "Positive is coarser. Only with grain"),
+    ("lut_strength", "Only with a LUT"),
 ];
 
 /// All settings by tool, for AI agents.
@@ -1176,6 +1241,7 @@ pub struct PanelPhoto<'a> {
     pub is_open: bool,
     pub denoise: Status,
     pub smart: smart::Status,
+    pub luts: &'a Luts,
     /// Why there can be no smart masks at the moment.
     pub smart_problem: Option<&'static str>,
     /// What the user is picking in the photo.
@@ -1302,6 +1368,8 @@ pub enum Request {
     /// Needs a neural network, and maybe a download.
     Smart(Smart),
     CancelSmart,
+    /// Choose files first.
+    ImportLuts,
 }
 
 pub struct ToolsPanel {
@@ -1315,6 +1383,9 @@ pub struct ToolsPanel {
     color_edit: usize,
     /// Whether the photo should show the colors of that edit.
     show_selection: bool,
+    /// What the user points at in the list of LUTs, to see it in the photo: one of them, or
+    /// none. The app has to clear it before each frame.
+    pub pointed_lut: Option<Option<LutName>>,
     /// Name of the tool to scroll to.
     reveal: Option<&'static str>,
     layers: List,
@@ -1390,6 +1461,7 @@ impl Default for ToolsPanel {
             curve_color: 0,
             color_edit: 0,
             show_selection: false,
+            pointed_lut: None,
             reveal: None,
             layers: List::default(),
             layers_open: false,
@@ -1755,6 +1827,11 @@ impl ToolsPanel {
                     return Some(Request::Pick(Picking::Color));
                 }
             }
+            (Content::Lut(_), Shown::All) => {
+                if lut_content(ui, photo, &mut self.pointed_lut) {
+                    return Some(Request::ImportLuts);
+                }
+            }
             (Content::Lens(_), Shown::All) => lens_content(ui, photo),
             (Content::Denoise(_), Shown::All) => return denoise_content(ui, photo),
             (Content::Crop, Shown::All) => {
@@ -1876,6 +1953,104 @@ impl ToolsPanel {
             *photo.compare = false;
         }
     }
+}
+
+/// Returns whether the user wants to import some. `pointed` becomes the one below the pointer.
+fn lut_content(ui: &mut Ui, photo: &mut PanelPhoto, pointed: &mut Option<Option<LutName>>) -> bool {
+    const MAX_LIST_HEIGHT: f32 = 340.0;
+    let names = photo.luts.names();
+    let names = names.as_deref().unwrap_or_default();
+    let mut chosen = photo.values.lut;
+    if let Some(lut) = chosen
+        && photo.luts.names().is_some()
+        && !names.contains(&lut)
+        && !lut.is_built_in()
+    {
+        let text = format!("“{}” is missing. Import it to see its look.", lut.as_str());
+        ui.label(RichText::new(text).color(theme::accent()));
+    }
+    ScrollArea::vertical()
+        .id_salt("LUTs")
+        .max_height(MAX_LIST_HEIGHT)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            lut_row(ui, None, &mut chosen, pointed, photo.luts);
+            for lut in LutName::built_in() {
+                lut_row(ui, Some(lut), &mut chosen, pointed, photo.luts);
+            }
+            if !names.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Imported")
+                        .size(11.0)
+                        .color(theme::text_dim()),
+                );
+            }
+            for lut in names {
+                lut_row(ui, Some(*lut), &mut chosen, pointed, photo.luts);
+            }
+        });
+    if chosen != photo.values.lut {
+        photo.values.set_lut(chosen);
+    }
+    if chosen.is_some() {
+        SETTINGS[LUT_STRENGTH].show(ui, &mut photo.values[LUT_STRENGTH]);
+    }
+    let text = match photo.luts.is_importing() {
+        true => "Importing…",
+        false => "Import LUTs…",
+    };
+    ui.add_enabled(!photo.luts.is_importing(), Button::new(text))
+        .on_hover_text(
+            "Files with the ending .cube, or HaldCLUT pictures (.png), for normal photos (sRGB)",
+        )
+        .clicked()
+}
+
+/// `lut` is `None` for no LUT at all.
+fn lut_row(
+    ui: &mut Ui,
+    lut: Option<LutName>,
+    chosen: &mut Option<LutName>,
+    pointed: &mut Option<Option<LutName>>,
+    luts: &Luts,
+) {
+    let name = lut.map_or("None", LutName::as_str);
+    ui.push_id(lut.map(LutName::as_str), |ui| {
+        let size = vec2(ui.available_width(), 24.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let selected = *chosen == lut;
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name)
+        });
+        // Also above the button to remove it.
+        let is_pointed = ui.rect_contains_pointer(rect);
+        if is_pointed {
+            *pointed = Some(lut);
+        }
+        let fill = match selected {
+            true => ui.visuals().selection.bg_fill,
+            false if is_pointed || response.has_focus() => theme::outline(),
+            false => Color32::TRANSPARENT,
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+        let text = layers::egui_label(ui, name, 13.0, theme::text(), rect.width() - 40.0);
+        let corner = rect.left_center() + vec2(8.0, -text.size().y / 2.0);
+        ui.painter().galley(corner, text, theme::text());
+        if response.clicked() {
+            *chosen = lut;
+        }
+        if let Some(lut) = lut.filter(|lut| !lut.is_built_in())
+            && is_pointed
+        {
+            let center = rect.right_center() - vec2(20.0, 0.0);
+            let label = format!("Remove LUT: {name}");
+            let hint = "Move this LUT to the trash. Photos that use it lose its look";
+            if icon_button(ui, center, "✖", 11.0, &label, hint, false).clicked() {
+                luts.remove(lut);
+            }
+        }
+    });
 }
 
 /// Ctrl+F moves to it, and Esc clears it.

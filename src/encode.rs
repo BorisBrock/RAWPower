@@ -166,7 +166,7 @@ fn to_bytes(picture: &Picture) -> Vec<[u8; 3]> {
 }
 
 /// From 0 to 1, different for each pixel. The same as in `develop.wgsl`.
-fn noise(x: usize, y: usize) -> f32 {
+pub fn noise(x: usize, y: usize) -> f32 {
     let x = (x as u32).wrapping_mul(1_597_334_677);
     let n = x.wrapping_add((y as u32).wrapping_mul(3_812_015_801));
     let n = (n ^ (n >> 15)).wrapping_mul(2_246_822_519);

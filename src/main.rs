@@ -16,6 +16,7 @@ mod fill;
 mod glide;
 mod gpu;
 mod grading;
+mod grain;
 mod groups;
 mod heal;
 mod highlights;
@@ -33,6 +34,8 @@ mod lines;
 mod loader;
 mod local;
 mod lock;
+mod looks;
+mod lut;
 mod mcp;
 mod navigator;
 mod network;
@@ -91,6 +94,7 @@ use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_S
 use library::{EditsRequest, Library};
 use lines::LineFinder;
 use loader::Loader;
+use lut::Luts;
 use network::{Engine, Model};
 use paste::{Order, PasteDialog, Paster};
 use picker::{Area, Picker, Picking};
@@ -171,13 +175,14 @@ const PICK_REACH: f32 = 2.5;
 /// Edits are saved when nothing has changed for this many seconds.
 const SAVE_DELAY: f64 = 0.5;
 
-/// What the user wants to choose a folder for.
+/// What the user wants to choose a folder or files for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Open,
     Export,
     ImportFrom,
     ImportTo,
+    Luts,
 }
 
 /// Something Ctrl+Z takes back, or Ctrl+Shift+Z does again.
@@ -202,6 +207,10 @@ struct App {
     auto: Option<Auto>,
     /// `None` without a GPU.
     renderer: Option<Renderer>,
+    /// Those of the renderer, if there is one.
+    luts: Luts,
+    /// Set until the dialog to choose files for them is open.
+    import_luts: bool,
     /// `None` until `enable_denoise`.
     denoiser: Option<Denoiser>,
     /// Set while asking whether to download the model for it.
@@ -285,8 +294,8 @@ struct App {
     confirm_trash: Option<Vec<PathBuf>>,
     /// Why edits could not be loaded or saved.
     warning: Option<String>,
-    /// Set while the folder dialog of the system is open.
-    dialog: Option<(Pick, mpsc::Receiver<Option<PathBuf>>)>,
+    /// Set while the file dialog of the system is open. It gets nothing if that was cancelled.
+    dialog: Option<(Pick, mpsc::Receiver<Vec<PathBuf>>)>,
     /// The folder opened last, maybe before the app was started.
     last_folder: Option<PathBuf>,
     /// Where `last_folder` is kept.
@@ -312,6 +321,8 @@ impl App {
             export_dialog: ExportDialog::new(None),
             import_dialog: ImportDialog::new(None),
             confirm_close: false,
+            luts: (renderer.as_ref()).map_or_else(Luts::default, |r| r.luts().clone()),
+            import_luts: false,
             renderer: renderer.clone(),
             denoiser: None,
             confirm_download: false,
@@ -448,6 +459,7 @@ impl App {
             Pick::Export => ("Export to", self.export_dialog.start_folder()),
             Pick::ImportFrom => ("Import from", self.import_dialog.source()),
             Pick::ImportTo => ("Import to", self.import_dialog.target()),
+            Pick::Luts => ("Import LUTs", None),
         };
         let mut dialog = rfd::AsyncFileDialog::new()
             .set_title(title)
@@ -455,16 +467,25 @@ impl App {
         if let Some(folder) = folder {
             dialog = dialog.set_directory(folder);
         }
-        let dialog = dialog.pick_folder();
         let (sender, receiver) = mpsc::channel();
         self.dialog = Some((pick, receiver));
         let ctx = ctx.clone();
-        thread::spawn(move || {
-            let folder = pollster::block_on(dialog).map(|folder| folder.path().to_owned());
+        let send = move |paths: Vec<rfd::FileHandle>| {
+            let paths = paths.iter().map(|path| path.path().to_owned()).collect();
             // Fails only when the app is closing.
-            let _ = sender.send(folder);
+            let _ = sender.send(paths);
             ctx.request_repaint();
-        });
+        };
+        // Some systems only show dialogs that were made in this thread.
+        if pick == Pick::Luts {
+            let dialog = dialog
+                .add_filter("LUTs", &["cube", "CUBE", "png", "PNG"])
+                .pick_files();
+            thread::spawn(move || send(pollster::block_on(dialog).unwrap_or_default()));
+        } else {
+            let dialog = dialog.pick_folder();
+            thread::spawn(move || send(pollster::block_on(dialog).into_iter().collect()));
+        }
     }
 
     /// Returns whether the user wants to choose a folder.
@@ -472,9 +493,12 @@ impl App {
         if let Some((pick, receiver)) = &self.dialog {
             let pick = *pick;
             match receiver.try_recv() {
-                Ok(folder) => {
+                Ok(mut paths) => {
                     self.dialog = None;
-                    match (folder, pick) {
+                    if pick == Pick::Luts && !paths.is_empty() {
+                        self.luts.import(std::mem::take(&mut paths));
+                    }
+                    match (paths.pop(), pick) {
                         (Some(folder), Pick::Open) => self.open(ctx, folder),
                         (Some(folder), Pick::Export) => self.export_dialog.set_folder(folder),
                         (Some(folder), Pick::ImportFrom) => {
@@ -483,7 +507,7 @@ impl App {
                         (Some(folder), Pick::ImportTo) => {
                             self.import_dialog.set_target(ctx, folder);
                         }
-                        (None, _) => {}
+                        (_, Pick::Luts) | (None, _) => {}
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -533,6 +557,9 @@ impl App {
         if self.library.take_trash_request() {
             self.confirm_trash = Some(self.library.rejected_paths());
         }
+        if let Some(error) = self.luts.take_error() {
+            self.warning = Some(error);
+        }
         self.show_trash_dialog(ctx);
         self.show_download_dialog(ctx);
         self.show_smart_dialog(ctx);
@@ -575,6 +602,7 @@ impl App {
         let (compare, hidden) = (self.compare, self.hidden.clone());
         let (selected, show_mask) = (self.selected, self.show_mask);
         let mut clipping = self.clipping;
+        let pointed_lut = self.tools.pointed_lut.take();
         // The buttons of the toolbar need some space, too.
         let room = ctx.available_rect().width() - MIN_VIEW;
         let max_width = max_width.min(room);
@@ -629,6 +657,7 @@ impl App {
             || self.selected != selected
             || self.show_mask != show_mask
             || self.view != view
+            || self.tools.pointed_lut != pointed_lut
         {
             ctx.request_repaint();
         }
@@ -644,6 +673,9 @@ impl App {
         }
         if import_pick.is_some() {
             return import_pick;
+        }
+        if std::mem::take(&mut self.import_luts) && can_open {
+            return Some(Pick::Luts);
         }
         (open && can_open).then_some(Pick::Open)
     }
@@ -805,6 +837,7 @@ impl App {
             is_open: self.current.is_some(),
             denoise,
             smart: (self.mask_finder.as_ref()).map_or_else(Default::default, MaskFinder::status),
+            luts: &self.luts,
             smart_problem,
             picking: self.picking,
             pick_problem,
@@ -838,6 +871,7 @@ impl App {
                     denoiser.cancel_download();
                 }
             }
+            Ok(Some(Request::ImportLuts)) => self.import_luts = true,
             Ok(Some(Request::RetryDenoise)) => {
                 if let Some(denoiser) = &self.denoiser {
                     denoiser.retry();
@@ -1406,10 +1440,13 @@ impl App {
     /// The edits the photo is shown with at the moment.
     fn shown_stack(&self) -> Stack {
         if self.compare {
-            UNEDITED.into()
-        } else {
-            self.hidden.apply(&self.stack())
+            return UNEDITED.into();
         }
+        let mut stack = self.hidden.apply(&self.stack());
+        if let Some(lut) = self.tools.pointed_lut {
+            stack.background.set_lut(lut);
+        }
+        stack
     }
 
     fn stack(&self) -> Stack {
@@ -2897,6 +2934,7 @@ fn shared_files() -> agent::Files {
         model: in_app(dirs::data_dir())
             .join("models")
             .join(denoise::MODEL_FILE),
+        luts: in_app(dirs::data_dir()).join("luts"),
     }
 }
 
@@ -2946,6 +2984,7 @@ fn main() -> eframe::Result {
             let mut app = App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), thumbnails);
             app.use_settings(settings);
             if dirs::data_dir().is_some() {
+                app.luts.start(&cc.egui_ctx, files.luts);
                 if let Some(folder) = files.model.parent() {
                     app.enable_smart_masks(&cc.egui_ctx, folder);
                 }

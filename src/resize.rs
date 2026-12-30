@@ -25,7 +25,7 @@ pub fn to_linear(value: f32) -> f32 {
     }
 }
 
-fn to_srgb(value: f32) -> f32 {
+pub fn to_srgb(value: f32) -> f32 {
     let value = value.clamp(0.0, 1.0);
     if value <= 0.0031308 {
         value * 12.92

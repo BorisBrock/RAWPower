@@ -32,25 +32,28 @@ use crate::{
     layers::{BACKGROUND, Layer, LayerId, MAX_LAYERS, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens},
     local::{self, GAINS, Haze, Surroundings},
+    lut::{LutName, Luts},
     picker::Area,
     profile::ToneCurve,
     raw::Photo,
     resize::{Picture, to_linear},
     theme,
-    tools::{DENOISE, SETTINGS, SHARPENING, UNEDITED, Values, shader_values},
+    tools::{DENOISE, GRAIN, LUT_STRENGTH, SETTINGS, SHARPENING, UNEDITED, Values, shader_values},
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
-const MAX_SETTINGS: usize = 68;
+const MAX_SETTINGS: usize = 76;
 /// Tells the shader about `Values::old_tools`.
-const OLD_TOOLS: usize = 67;
+const OLD_TOOLS: usize = 75;
 const _: () = assert!(SETTINGS.len() <= OLD_TOOLS && OLD_TOOLS < MAX_SETTINGS);
-/// Orientation, visible part, background, frame, haze, and what else there is to
-/// draw.
-const PLACE: usize = 32;
+/// Orientation, visible part, background, frame, haze, what else there is to draw, and the
+/// size of the frame.
+const PLACE: usize = 36;
+/// Where that size is in `Input::params`.
+const FRAME_SIZE: usize = MAX_SETTINGS + 32;
 /// Two matrices, whose rows are filled up to four values, and the table.
 const LENS: usize = 24 + 4 * KNOTS;
 /// Settings, mask, and what else there is to know about a layer.
@@ -75,6 +78,8 @@ const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12);
 /// `row_bytes`.
 const READBACK: [u32; 2] = [1024, 768];
 const READBACK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// LUTs that stay in GPU memory. Pointing at one in the list already loads it.
+const MAX_LUTS: usize = 12;
 /// Rows uploaded at once, to keep the temporary buffers small.
 const ROWS_PER_UPLOAD: usize = 512;
 /// The same for the way back.
@@ -150,6 +155,7 @@ struct Input {
     tables: Vec<f32>,
     /// The painted ones.
     masks: wgpu::BindGroup,
+    lut: wgpu::BindGroup,
 }
 
 /// Creates GPU photos; can be used from any thread.
@@ -161,6 +167,7 @@ pub struct Renderer {
     mask_layout: wgpu::BindGroupLayout,
     /// Used if there are no painted masks.
     no_masks: wgpu::BindGroup,
+    luts: Arc<LutTextures>,
     sampler: wgpu::Sampler,
     develop: Pipelines,
     develop_small: Pipelines,
@@ -235,6 +242,17 @@ impl Renderer {
                 },
             )],
         });
+        let lut_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("LUT"),
+            entries: &[entry(
+                0,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+            )],
+        });
         let pipeline_layout = |groups| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("photo"),
@@ -242,7 +260,7 @@ impl Renderer {
                 push_constant_ranges: &[],
             })
         };
-        let groups = [&layout, &mask_layout];
+        let groups = [&layout, &mask_layout, &lut_layout];
         let develop_layout = pipeline_layout(&groups);
         let downsample_layout = pipeline_layout(&groups[..1]);
         let pipeline_device = device.clone();
@@ -311,9 +329,20 @@ impl Renderer {
             layout,
             no_masks: mask_group(device, &mask_layout, &mask_texture(device, [1; 2], 1)),
             mask_layout,
+            luts: Arc::new(LutTextures::new(device, &state.queue, lut_layout)),
             device: device.clone(),
             queue: state.queue.clone(),
         }
+    }
+
+    /// The LUTs that photos are developed with.
+    pub fn luts(&self) -> &Luts {
+        &self.luts.luts
+    }
+
+    /// Another number once photos with a LUT look different, as it was loaded or removed.
+    pub fn lut_changes(&self) -> u64 {
+        self.luts.loaded.load(Ordering::Relaxed) + self.luts.luts.changes()
     }
 
     /// `denoised` is the same as `view` until there is a version without noise.
@@ -601,8 +630,8 @@ impl Renderer {
         corners: Corners,
         stack: &Stack,
     ) -> (Readback, mpsc::Receiver<bool>) {
-        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let input = photo.input(corners, whole, stack, Output::Photo);
+        let place = InFrame::whole(READBACK);
+        let input = photo.input(corners, place, stack, Output::Photo, photo.lut(stack));
         self.draw(
             photo,
             &self.develop_small,
@@ -619,9 +648,9 @@ impl Renderer {
         stack: &Stack,
         size: [u32; 2],
     ) -> (Readback, mpsc::Receiver<bool>) {
-        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
         let corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
-        let input = photo.input(corners, whole, stack, Output::Photo);
+        let place = InFrame::whole(size);
+        let input = photo.input(corners, place, stack, Output::Photo, photo.lut(stack));
         self.draw(photo, &self.develop_small, READBACK_FORMAT, size, &input)
     }
 
@@ -634,9 +663,11 @@ impl Renderer {
         stack: &Stack,
         [width, height]: [u32; 2],
     ) -> Result<Vec<u8>, String> {
-        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let input = photo.input(corners, whole, stack, Output::Photo);
         let size = [width, height];
+        // Without a missing one, as in the app.
+        let lut = photo.loaded_lut(stack).unwrap_or(None);
+        let place = InFrame::whole(size);
+        let input = photo.input(corners, place, stack, Output::Photo, lut);
         let (readback, done) = self.draw(photo, &self.develop_small, READBACK_FORMAT, size, &input);
         if !self.wait(&done) {
             return Err("The graphics card could not develop the photo".to_owned());
@@ -649,7 +680,9 @@ impl Renderer {
 
     /// The same for a small part of the photo, with exact colors.
     pub fn pick(&self, area: &Area) -> (Readback, mpsc::Receiver<bool>) {
-        let input = (area.photo).input(area.corners, area.in_frame, area.stack, area.output);
+        let place = InFrame::new(area.in_frame, PICKED);
+        let lut = area.photo.lut(area.stack);
+        let input = (area.photo).input(area.corners, place, area.stack, area.output, lut);
         self.draw(
             area.photo,
             &self.develop_exact,
@@ -667,14 +700,15 @@ impl Renderer {
         corners: Corners,
         stack: &Stack,
     ) -> (Readback, mpsc::Receiver<bool>) {
-        let whole = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
-        let input = photo.input(corners, whole, stack, Output::Picked(BACKGROUND));
+        let place = InFrame::whole(MEASURED);
+        let input = photo.input(corners, place, stack, Output::Picked(BACKGROUND), None);
         self.draw(photo, &self.develop_exact, EXPORT_FORMAT, MEASURED, &input)
     }
 
     /// Develops a photo of this size in pixels, and waits for the result.
     /// `to_photo` finds the place in the photo for one in the result, which is from 0
-    /// to 1, in the form of `Corners`. Not for the thread of the user interface.
+    /// to 1, in the form of `Corners`. The grain is left out, see `Picture::add_grain`. Not for
+    /// the thread of the user interface.
     pub fn export(
         &self,
         photo: &GpuPhoto,
@@ -682,6 +716,9 @@ impl Renderer {
         to_photo: impl Fn(Vec2) -> [f32; 3],
         stack: &Stack,
     ) -> Result<Picture, String> {
+        let lut = photo.loaded_lut(stack)?;
+        let mut stack = stack.clone();
+        stack.background[GRAIN] = 0.0;
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
         for first in (0..height).step_by(ROWS_PER_DOWNLOAD as usize) {
             let rows = ROWS_PER_DOWNLOAD.min(height - first);
@@ -689,8 +726,9 @@ impl Renderer {
             let (top, bottom) = (part(first), part(first + rows));
             let corners = [vec2(0.0, top), vec2(1.0, top), vec2(0.0, bottom)].map(&to_photo);
             let in_frame = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
-            let input = photo.input(corners, in_frame, stack, Output::Photo);
             let (pipelines, size) = (&self.develop_exact, [width, rows]);
+            let place = InFrame::new(in_frame, size);
+            let input = photo.input(corners, place, &stack, Output::Photo, lut.clone());
             let (readback, done) = self.draw(photo, pipelines, EXPORT_FORMAT, size, &input);
             if !self.wait(&done) {
                 return Err("The graphics card could not develop the photo".to_owned());
@@ -778,6 +816,7 @@ impl Renderer {
         pass.set_pipeline(pipelines.get(input));
         pass.set_bind_group(0, &bind_group, &[]);
         pass.set_bind_group(1, &input.masks, &[]);
+        pass.set_bind_group(2, &input.lut, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
         encoder.copy_texture_to_buffer(
@@ -878,6 +917,7 @@ impl Renderer {
         let (transpose, flip_x, flip_y) = flips;
         GpuPhoto {
             pipelines: self.develop.clone(),
+            luts: self.luts.clone(),
             masks: Arc::new(Masks {
                 device: self.device.clone(),
                 queue: self.queue.clone(),
@@ -1181,6 +1221,160 @@ impl Masks {
     }
 }
 
+/// The LUTs in GPU memory.
+struct LutTextures {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::BindGroupLayout,
+    /// Used without a LUT.
+    none: wgpu::BindGroup,
+    luts: Luts,
+    cache: Mutex<LutCache>,
+    /// How many times `cache` has changed what photos look like.
+    loaded: AtomicU64,
+}
+
+#[derive(Default)]
+struct LutCache {
+    /// Of `Luts` when the entries were made.
+    changes: u64,
+    /// `None` while it is loading, or if it cannot be loaded. The last one was used last.
+    entries: Vec<(LutName, Option<wgpu::BindGroup>)>,
+}
+
+impl LutCache {
+    /// Forgets all of them once some were imported or removed.
+    fn update(&mut self, changes: u64) {
+        if self.changes != changes {
+            *self = Self {
+                changes,
+                entries: Vec::new(),
+            };
+        }
+    }
+}
+
+impl LutTextures {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, layout: wgpu::BindGroupLayout) -> Self {
+        Self {
+            none: lut_group(device, &layout, &lut_texture(device, 1)),
+            device: device.clone(),
+            queue: queue.clone(),
+            layout,
+            luts: Luts::default(),
+            cache: Mutex::default(),
+            loaded: AtomicU64::new(0),
+        }
+    }
+
+    /// Never waits: `None` until it is loaded in the background.
+    fn get(self: &Arc<Self>, name: LutName) -> Option<wgpu::BindGroup> {
+        let changes = self.luts.changes();
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.update(changes);
+        if let Some(i) = cache.entries.iter().position(|(other, _)| *other == name) {
+            cache.entries[i..].rotate_left(1);
+            return cache.entries.last()?.1.clone();
+        }
+        if cache.entries.len() >= MAX_LUTS {
+            cache.entries.remove(0);
+        }
+        cache.entries.push((name, None));
+        let textures = self.clone();
+        std::thread::spawn(move || {
+            // The panel already tells which ones are missing.
+            let Ok(group) = textures.load(name) else {
+                return;
+            };
+            let mut cache = (textures.cache.lock()).unwrap_or_else(PoisonError::into_inner);
+            if cache.changes == changes
+                && let Some(entry) = cache.entries.iter_mut().find(|(other, _)| *other == name)
+            {
+                entry.1 = Some(group);
+            }
+            drop(cache);
+            textures.loaded.fetch_add(1, Ordering::Relaxed);
+            textures.luts.repaint();
+        });
+        None
+    }
+
+    /// Reads it now.
+    fn load(&self, name: LutName) -> Result<wgpu::BindGroup, String> {
+        let lut = self.luts.load(name)?;
+        let texture = lut_texture(&self.device, lut.size);
+        let bytes: Vec<u8> = (lut.colors.iter())
+            .flat_map(|[r, g, b]| [*r, *g, *b, 1.0])
+            .flat_map(|value| f16::from_f32(value).to_le_bytes())
+            .collect();
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            &bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(lut.size as u32 * 8),
+                rows_per_image: Some(lut.size as u32),
+            },
+            texture.size(),
+        );
+        Ok(lut_group(&self.device, &self.layout, &texture))
+    }
+}
+
+fn lut_texture(device: &wgpu::Device, size: usize) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("LUT"),
+        size: wgpu::Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: size as u32,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn lut_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("LUT"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
+        }],
+    })
+}
+
+/// Which part of the cropped photo is drawn, and in which size.
+#[derive(Clone, Copy)]
+struct InFrame {
+    /// The whole one is from 0 to 1.
+    part: Rect,
+    /// Of the whole cropped photo, in pixels of the result.
+    size: Vec2,
+}
+
+impl InFrame {
+    /// `size` is that of the part.
+    fn new(part: Rect, [width, height]: [u32; 2]) -> Self {
+        let size = vec2(width as f32, height as f32) / part.size();
+        Self { part, size }
+    }
+
+    fn whole(size: [u32; 2]) -> Self {
+        let part = Rect::from_min_size(Default::default(), vec2(1.0, 1.0));
+        Self::new(part, size)
+    }
+}
+
 /// Where the `Input` is in GPU memory.
 #[derive(Clone)]
 struct Settings {
@@ -1229,6 +1423,7 @@ struct Target {
 pub struct GpuPhoto {
     pipelines: Pipelines,
     masks: Arc<Masks>,
+    luts: Arc<LutTextures>,
     main: Target,
     small: Target,
     plane: Arc<Plane>,
@@ -1428,7 +1623,12 @@ impl GpuPhoto {
             ((rect.min - frame.min) / frame.size()).to_pos2(),
             rect.size() / frame.size(),
         );
-        let input = self.input(corners, in_frame, stack, output);
+        let place = InFrame {
+            part: in_frame,
+            // In points until `prepare`.
+            size: frame.size(),
+        };
+        let input = self.input(corners, place, stack, output, self.lut(stack));
         let paint = PaintPhoto {
             pipeline: self.pipelines.get(&input).clone(),
             settings: target.settings.clone(),
@@ -1438,13 +1638,41 @@ impl GpuPhoto {
         Callback::new_paint_callback(rect, paint)
     }
 
-    /// `in_frame` is the painted part of the cropped photo, which is 0 to 1.
-    fn input(&self, corners: Corners, in_frame: Rect, stack: &Stack, output: Output) -> Input {
+    /// The LUT that has a visible effect.
+    fn lut_name(stack: &Stack) -> Option<LutName> {
+        let values = &stack.background;
+        values.lut.filter(|_| values[LUT_STRENGTH] > 0.0)
+    }
+
+    /// `None` without one, or until it is loaded.
+    fn lut(&self, stack: &Stack) -> Option<wgpu::BindGroup> {
+        self.luts.get(Self::lut_name(stack)?)
+    }
+
+    /// Waits for it. Not for the thread of the user interface.
+    fn loaded_lut(&self, stack: &Stack) -> Result<Option<wgpu::BindGroup>, String> {
+        let name = Self::lut_name(stack);
+        name.map(|name| self.luts.load(name)).transpose()
+    }
+
+    /// `lut` is that of the `stack`.
+    fn input(
+        &self,
+        corners: Corners,
+        in_frame: InFrame,
+        stack: &Stack,
+        output: Output,
+        lut: Option<wgpu::BindGroup>,
+    ) -> Input {
         let values = &stack.background;
         let [corner, right, down] = corners;
         let [right, down] = [right, down].map(|to| [0, 1, 2].map(|i| to[i] - corner[i]));
         let mut params = [0.0; PARAMS];
         params[..MAX_SETTINGS].copy_from_slice(&self.settings(values));
+        if lut.is_none() {
+            params[LUT_STRENGTH] = 0.0;
+        }
+        params[FRAME_SIZE..][..2].copy_from_slice(&[in_frame.size.x, in_frame.size.y]);
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);
@@ -1452,7 +1680,7 @@ impl GpuPhoto {
         rest[10..12].copy_from_slice(&[self.curve.power, self.curve.middle]);
         let background = theme::canvas().to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
-        let (min, size) = (in_frame.min, in_frame.size());
+        let (min, size) = (in_frame.part.min, in_frame.part.size());
         rest[16..20].copy_from_slice(&[min.x, min.y, size.x, size.y]);
         rest[20..23].copy_from_slice(&self.haze.color);
         rest[28..31].copy_from_slice(&[corner[2], right[2], down[2]]);
@@ -1567,6 +1795,7 @@ impl GpuPhoto {
             params,
             tables,
             masks,
+            lut: lut.unwrap_or_else(|| self.luts.none.clone()),
         }
     }
 
@@ -1594,11 +1823,15 @@ impl CallbackTrait for PaintPhoto {
         &self,
         _device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _screen: &ScreenDescriptor,
+        screen: &ScreenDescriptor,
         _encoder: &mut wgpu::CommandEncoder,
         _resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         self.settings.write(queue, &self.input);
+        let size = [0, 1].map(|i| self.input.params[FRAME_SIZE + i] * screen.pixels_per_point);
+        let bytes = size.map(f32::to_ne_bytes);
+        let place = (FRAME_SIZE * 4) as u64;
+        queue.write_buffer(&self.settings.params, place, bytes.as_flattened());
         Vec::new()
     }
 
@@ -1611,6 +1844,7 @@ impl CallbackTrait for PaintPhoto {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_bind_group(1, &self.input.masks, &[]);
+        pass.set_bind_group(2, &self.input.lut, &[]);
         pass.draw(0..3, 0..1);
     }
 }

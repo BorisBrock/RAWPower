@@ -80,7 +80,7 @@ Every layer builds on what is below it: if you make the background brighter, the
 part with the layer gets brighter as well.
 
 Some tools always work on the whole photo, whichever layer is selected: crop, retouch, lens
-correction and vignette.
+correction and all [effects](effects.md).
 
 ## Change the mask
 

@@ -1,6 +1,6 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
-    values: array<vec4f, 17>,
+    values: array<vec4f, 19>,
     // Orientation: transpose, flip x, flip y; and 1 if the camera has
     // already applied its curve.
     flips: vec4f,
@@ -21,6 +21,8 @@ struct Params {
     // What the place in the photo has to be divided by, in the same three parts. Always 1
     // unless the perspective is corrected. See perspective.rs.
     depths: vec4f,
+    // Width and height of the whole cropped photo, in pixels of the result.
+    frame_size: vec4f,
     // Between linear sRGB and the colours of the sensor. The rows are stored as
     // columns, so the colour has to come first when multiplying.
     to_camera: mat3x3f,
@@ -43,7 +45,7 @@ struct Params {
 
 struct Layer {
     // The same as those of the background, which are in `Params`.
-    values: array<vec4f, 17>,
+    values: array<vec4f, 19>,
     // The place in the photo becomes a distance from the middle, which is 1 at the end
     // of the mask: factors for x and y for both parts of it, and what to add. For a
     // painted mask, the first one is its place in `brushes`.
@@ -124,9 +126,14 @@ const BRIGHTNESSES = 45u;
 const GRADING = 53u;
 const GRADING_BLENDING = 65u;
 const GRADING_BALANCE = 66u;
+const VIGNETTE_SIZE = 67u;
+const VIGNETTE_SOFTNESS = 68u;
+const GRAIN = 69u;
+const GRAIN_SIZE = 70u;
+const LUT_STRENGTH = 71u;
 // 1 for edits from before white balance, highlights, shadows and vibrance were improved,
 // which keep their look.
-const OLD_TOOLS = 67u;
+const OLD_TOOLS = 75u;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
@@ -156,6 +163,8 @@ const FILTERS = array<vec3f, 6>(
 @group(0) @binding(5) var tables: texture_2d<f32>;
 // The masks that are painted with a brush. See brush.rs.
 @group(1) @binding(0) var brushes: texture_2d_array<f32>;
+// The LUT of the user, for sRGB colours. See lut.rs.
+@group(2) @binding(0) var lut: texture_3d<f32>;
 
 // The layer that `value` is about; 0 is the background.
 var<private> current: u32 = 0u;
@@ -871,6 +880,47 @@ fn noise(place: vec2u) -> f32 {
     return f32((n ^ (n >> 16u)) >> 8u) / 16777216.0;
 }
 
+// Grains that are this large, in pixels. The same as in grain.rs, which tells more.
+fn grain_layer(place: vec2f, cell: f32, turn: vec2f, start: i32) -> f32 {
+    let turned = vec2f(turn.x * place.x - turn.y * place.y, turn.y * place.x + turn.x * place.y);
+    let at = turned / max(cell, 1.0);
+    let whole = floor(at);
+    // Added to whole numbers, as `at` would lose its precision.
+    let corner = vec2u(vec2i(whole) + start);
+    let part = smoothstep(vec2f(0.0), vec2f(1.0), at - whole);
+    let weights = vec4f(
+        (1.0 - part.x) * (1.0 - part.y),
+        part.x * (1.0 - part.y),
+        (1.0 - part.x) * part.y,
+        part.x * part.y,
+    );
+    let values = vec4f(
+        noise(corner),
+        noise(corner + vec2u(1u, 0u)),
+        noise(corner + vec2u(0u, 1u)),
+        noise(corner + vec2u(1u, 1u)),
+    ) - 0.5;
+    return 3.4641 * dot(weights, values) / length(weights) * min(cell, 1.0);
+}
+
+fn add_grain(color: vec3f, in_frame: vec2f) -> vec3f {
+    let size = params.frame_size.xy;
+    let place = in_frame * size;
+    let cell = max(size.x, size.y) / 2000.0 * exp2(1.5 * value(GRAIN_SIZE));
+    let grain = 0.8 * grain_layer(place, cell, vec2f(0.8829, 0.4695), 10000)
+        + 0.6 * grain_layer(place, 2.1 * cell, vec2f(0.6157, -0.7880), 30000);
+    let light = clamp(dot(color, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    let strength = 0.12 * value(GRAIN) * 4.0 * light * (1.0 - light);
+    return clamp(color + strength * grain, vec3f(0.0), vec3f(1.0));
+}
+
+fn apply_lut(color: vec3f) -> vec3f {
+    let size = f32(textureDimensions(lut).x);
+    // From the middle of the first pixel to that of the last one.
+    let at = (clamp(color, vec3f(0.0), vec3f(1.0)) * (size - 1.0) + 0.5) / size;
+    return clamp(textureSampleLevel(lut, photo_sampler, at, 0.0).rgb, vec3f(0.0), vec3f(1.0));
+}
+
 @fragment
 fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let depth = dot(params.depths.xyz, vec3f(1.0, in.uv));
@@ -944,11 +994,15 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     enter(0u, 1.0);
 
     // Vignette: up to 2 stops in the corners of the cropped photo.
-    let from_center = 2.0 * (params.frame.xy + in.uv * params.frame.zw) - 1.0;
-    let edge = smoothstep(0.3, 1.0, length(from_center) / sqrt(2.0));
+    let in_frame = params.frame.xy + in.uv * params.frame.zw;
+    let from_center = 2.0 * in_frame - 1.0;
+    let middle = 0.65 - 0.35 * value(VIGNETTE_SIZE);
+    let softness = value(VIGNETTE_SOFTNESS);
+    let reach = 0.35 * exp2(softness * select(2.5, 1.0, softness > 0.0));
+    let edge = smoothstep(middle - reach, middle + reach, length(from_center) / sqrt(2.0));
     color *= exp2(2.0 * value(VIGNETTE) * edge);
 
-    // The curves come last, so that their graph has the tones seen on the screen,
+    // The curves come after all of these, so that their graph has the tones seen on the screen,
     // and can also tint black and white photos.
     var shown = apply_curves(srgb_curve(tone_curve(color)));
     for (var i = 1u; i <= layer_count(); i++) {
@@ -956,6 +1010,14 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         if part > 0.0 {
             shown = mix(shown, apply_curves(shown), part);
         }
+    }
+    // For the finished colours, as LUTs are made for those. The grain is on top of everything.
+    enter(0u, 1.0);
+    if value(LUT_STRENGTH) > 0.0 {
+        shown = mix(shown, apply_lut(shown), value(LUT_STRENGTH));
+    }
+    if value(GRAIN) > 0.0 {
+        shown = add_grain(shown, in_frame);
     }
     if params.extras.z == SELECTION {
         let grey = dot(shown, vec3f(0.2126, 0.7152, 0.0722));

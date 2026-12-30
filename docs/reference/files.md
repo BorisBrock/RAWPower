@@ -55,6 +55,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Last folder | `~/.config/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/.config/raw-power/app.lock` |
     | Networks for noise reduction, masks and removing objects | `~/.local/share/raw-power/models` |
+    | Your [LUTs](../guide/effects.md#luts) | `~/.local/share/raw-power/luts` |
     | Thumbnails | `~/.cache/raw-power/thumbnails` |
     | Denoised photos | `~/.cache/raw-power/denoised` |
 
@@ -69,6 +70,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
     | Tells AI agents that the app is open | `%APPDATA%\raw-power\app.lock` |
     | Networks for noise reduction, masks and removing objects | `%APPDATA%\raw-power\models` |
+    | Your [LUTs](../guide/effects.md#luts) | `%APPDATA%\raw-power\luts` |
     | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
     | Denoised photos | `%LOCALAPPDATA%\raw-power\denoised` |
 
@@ -83,8 +85,10 @@ It keeps what was there before, so that the agent can take its changes back.
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/Library/Application Support/raw-power/app.lock` |
     | Networks for noise reduction, masks and removing objects | `~/Library/Application Support/raw-power/models` |
+    | Your [LUTs](../guide/effects.md#luts) | `~/Library/Application Support/raw-power/luts` |
     | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
     | Denoised photos | `~/Library/Caches/raw-power/denoised` |
 
 You can delete any of these while the app is closed. It then starts with the
-default settings, or makes the files again. The networks have to be downloaded again.
+default settings, or makes the files again. The networks have to be downloaded again. The LUTs
+have to be imported again.

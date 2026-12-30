@@ -34,14 +34,17 @@ use crate::{
     info::Info,
     layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
+    lut::{self, LutName},
     picker::{Area, Picking},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
     settings::{HELP, SettingsDialog},
+    sidecar,
     theme::{self, Accent, Look, Theme},
     tools::{
-        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING, Kind,
-        MIXER, RAIL_WIDTH, SETTINGS, SHARPENING, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING,
+        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, RAIL_WIDTH, SETTINGS, SHARPENING, Tab,
+        ToolsPanel, UNEDITED, Values, WIDTH,
     },
     workspace::{LIBRARY, TOOLS},
 };
@@ -236,14 +239,15 @@ fn each_slider_changes_only_its_own_value() {
         h.set_size(vec2(SIZE.x, 1700.0));
         h.run();
         let tab = match i {
+            11 | 67.. => "Effects",
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
             15 | SHARPENING..=DEHAZE => "Detail",
             _ => "Light",
         };
         h.get_by_label(tab).click();
         h.run();
-        if name == "Corners" {
-            h.get_by_label("Vignette").click();
+        if i == LUT_STRENGTH {
+            h.state_mut().values.lut = LutName::new("Film");
             h.run();
         }
         if (MIXER..SHARPENING).contains(&i) {
@@ -252,10 +256,10 @@ fn each_slider_changes_only_its_own_value() {
             h.get_by_label(name.split(' ').next().unwrap()).click();
             h.run();
         }
-        if i >= GRADING {
+        if (GRADING..67).contains(&i) {
             h.get_by_label("Color grading").click();
             h.run();
-        } else if i >= BRIGHTNESSES {
+        } else if (BRIGHTNESSES..GRADING).contains(&i) {
             h.get_by_label("Black and white").click();
             h.run();
             h.get_by_label("Convert to black and white").click();
@@ -2327,7 +2331,6 @@ fn gpu_app(photo: &Photo) -> Harness<'static, App> {
     let file = folder.0.join("test.arw");
     fs::write(&file, fake_raw([90, 90, 90], 1)).unwrap();
 
-    let mut renderer = None;
     let mut h = Harness::builder()
         .with_size(SIZE)
         .with_step_dt(1.0 / 60.0)
@@ -2335,10 +2338,11 @@ fn gpu_app(photo: &Photo) -> Harness<'static, App> {
         .wgpu()
         .build_eframe(|cc| {
             theme::apply(&cc.egui_ctx, Look::default());
-            renderer = cc.wgpu_render_state.as_ref().map(Renderer::new);
             App::new(&cc.egui_ctx, cc.wgpu_render_state.as_ref(), None)
         });
-    let photo = renderer.unwrap().upload(photo).unwrap();
+    // Not with another renderer, which would have its own LUTs.
+    let renderer = h.state().renderer.clone().unwrap();
+    let photo = renderer.upload(photo).unwrap();
     let ctx = h.ctx.clone();
     let loader = h.state_mut().loader.as_mut().unwrap();
     loader.insert(file, photo);
@@ -4847,6 +4851,7 @@ fn screenshot() {
         (Tab::Favorites, "favorites"),
         (Tab::Color, "color"),
         (Tab::Detail, "detail"),
+        (Tab::Effects, "effects"),
         (Tab::Shape, "shape"),
         (Tab::Info, "info"),
     ] {
@@ -5848,11 +5853,8 @@ fn tools_change_only_the_selected_layer() {
     assert!(h.state().shown_stack() == h.state().stack());
 
     // The vignette belongs to the photo.
-    open_tab(&mut h, "Light");
-    let header = h.get_by_label("Vignette").rect().center();
-    slow_click(&mut h, header);
-    h.run();
-    assert_eq!(h.get_all_by_label("For the whole photo").count(), 1);
+    open_tab(&mut h, "Effects");
+    assert_eq!(h.get_all_by_label("For the whole photo").count(), 3);
     let corners = track(&h, "Corners");
     slow_click(&mut h, corners.lerp_inside(vec2(0.25, 0.5)));
     h.run();
@@ -6049,8 +6051,8 @@ fn layers_have_all_tools_of_the_background() {
     let mut edits: Vec<(String, Values)> = SETTINGS
         .iter()
         .enumerate()
-        // Those of the lens and the vignette are for the whole photo.
-        .filter(|(i, _)| ![11, 12, 13, 14, FILTER].contains(i))
+        // Those of the lens and the effects are for the whole photo.
+        .filter(|(i, _)| ![11, 12, 13, 14, FILTER].contains(i) && *i < 67)
         .map(|(i, setting)| {
             let mut values = UNEDITED;
             values[i] = setting.clamp(40.0);
@@ -8203,4 +8205,169 @@ fn showcase() {
     look_at(&mut h, 0.4, [0.78, 0.25]);
     h.hover_at(pos2(400.0, 470.0));
     save(&render(&mut h), "spots");
+}
+
+/// Imports a LUT that swaps red and blue, and waits until the list shows it.
+fn import_lut(h: &mut Harness<'_, App>, folder: &Folder, name: &str) {
+    let file = folder.0.join(format!("{name}.cube"));
+    fs::write(&file, lut::tests::cube(9, |[r, g, b]| [b, g, r])).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().luts.start(&ctx, folder.0.join("luts"));
+    h.state_mut().luts.import(vec![file]);
+    wait_until(h, |app| {
+        !app.luts.is_importing() && app.luts.names().is_some_and(|names| !names.is_empty())
+    });
+    h.state_mut().tools.tab = Tab::Effects;
+    h.run_steps(5);
+}
+
+#[test]
+fn luts_are_chosen_saved_and_removed() {
+    let folder = rating_folder("luts");
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 1300.0));
+    open_photos(&mut h, &folder);
+    import_lut(&mut h, &folder, "Film");
+    let film = LutName::new("Film");
+
+    // Pointing at it only shows it.
+    let at = h.get_by_label("Film").rect().center();
+    h.hover_at(at);
+    h.run_steps(3);
+    assert_eq!(h.state().shown_stack().background.lut, film);
+    assert_eq!(h.state().values, UNEDITED);
+    h.hover_at(pos2(500.0, 500.0));
+    h.run_steps(3);
+    assert_eq!(h.state().shown_stack().background.lut, None);
+
+    h.get_by_label("Film").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values.lut, film);
+    assert_eq!(h.state().values[LUT_STRENGTH], 100.0);
+    h.state_mut().save();
+    let photo = h.state().current.clone().unwrap();
+    wait_until(&mut h, |_| {
+        sidecar::load(&photo).is_ok_and(|edits| edits.values.lut == film)
+    });
+
+    fs::create_dir(folder.0.join("luts/trash")).unwrap();
+    h.state_mut().luts.remove(film.unwrap());
+    wait_until(&mut h, |app| {
+        app.luts.names().is_some_and(|names| names.is_empty())
+    });
+    h.run_steps(5);
+    let missing = "“Film” is missing. Import it to see its look.";
+    assert!(h.query_by_label(missing).is_some());
+    h.get_by_label("None").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, UNEDITED);
+}
+
+#[test]
+#[ignore]
+fn luts_change_the_photo_and_the_export() {
+    let folder = Folder::new("gpu-luts");
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let renderer = h.state().renderer.clone().unwrap();
+    import_lut(&mut h, &folder, "Swap");
+    let mut values = UNEDITED;
+    values.set_lut(LutName::new("Swap"));
+    let photo = renderer.upload(&test_photo(Orientation::Normal)).unwrap();
+    let export = |values: Values| {
+        let picture = renderer.export(&photo, FULL, uncropped, &values.into());
+        picture.map(|picture| PARTS.map(|(x, y)| picture.pixels[y * 600 + x]))
+    };
+    let (before, after) = (export(UNEDITED).unwrap(), export(values).unwrap());
+    let is_close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.004);
+    for (before, after) in before.into_iter().zip(after) {
+        let [r, g, b] = before;
+        assert!(is_close(after, [b, g, r]), "{before:?} {after:?}");
+    }
+    values[LUT_STRENGTH] = 50.0;
+    let half = export(values).unwrap()[0];
+    assert!(is_close(
+        half,
+        [0, 1, 2].map(|i| (before[0][i] + after[0][i]) / 2.0)
+    ));
+
+    // On the screen, it appears once it is loaded.
+    values[LUT_STRENGTH] = 100.0;
+    let corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+    let red = |renderer: &Renderer| {
+        let (readback, done) = renderer.read_back(&photo, corners, &values.into());
+        assert!(renderer.wait(&done));
+        readback.pixels()[0]
+    };
+    let changes = renderer.lut_changes();
+    red(&renderer);
+    wait_until(&mut h, |_| renderer.lut_changes() > changes);
+    assert!(red(&renderer) < 20);
+
+    // Also in the main view: the red quarter becomes blue.
+    let image = |h: &mut Harness<'_, App>| {
+        let image = h.render().unwrap();
+        let [r, g, b, _] = image.get_pixel(450, 320).0;
+        [r, g, b]
+    };
+    let [r, g, b] = image(&mut h);
+    assert!(r > 100 && g < 20 && b < 20);
+    // It is still loaded.
+    h.state_mut().values = values;
+    h.run_steps(3);
+    assert_eq!(image(&mut h), [b, g, r]);
+
+    values.set_lut(LutName::new("Gone"));
+    assert!(export(values).unwrap_err().contains("Gone"));
+}
+
+#[test]
+#[ignore]
+fn grain_is_the_same_on_the_screen_and_in_files() {
+    let renderer = renderer();
+    let photo = renderer.upload(&grey_photo(|_, _| 0.18)).unwrap();
+    let corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+    for (size, coarseness) in [
+        ([600, 400], 100.0),
+        ([600, 400], -50.0),
+        ([3000, 2000], 0.0),
+    ] {
+        let mut values = UNEDITED;
+        values[GRAIN] = 60.0;
+        values[GRAIN_SIZE] = coarseness;
+        let shown = renderer
+            .picture(&photo, corners, &values.into(), size)
+            .unwrap();
+        let mut file = renderer
+            .export(&photo, size, uncropped, &values.into())
+            .unwrap();
+        assert!(file.pixels.iter().all(|pixel| pixel == &file.pixels[0]));
+        file.add_grain(0.6, coarseness as f32 / 100.0);
+        let differences = shown.chunks_exact(4).zip(&file.pixels);
+        let differences =
+            differences.map(|(shown, file)| (f32::from(shown[0]) - file[0] * 255.0).abs());
+        // Only by rounding.
+        assert!(differences.fold(0.0, f32::max) < 1.0);
+        let levels = file.pixels.iter().map(|pixel| pixel[0]);
+        assert!(levels.clone().fold(0.0, f32::max) - levels.fold(1.0, f32::min) > 0.03);
+    }
+}
+
+#[test]
+#[ignore]
+fn vignettes_have_a_size_and_softness() {
+    let renderer = renderer();
+    let photo = grey_photo(|_, _| 0.18);
+    let at = |edits: &[(usize, f64)]| {
+        let edits = [&[(11, -100.0)], edits].concat();
+        let pixels = developed(&renderer, &photo, FULL, &edits);
+        // From the middle to the corner.
+        [0.0, 0.5, 0.9]
+            .map(|part| pixels(300 + (299.0 * part) as usize, 200 + (199.0 * part) as usize)[0])
+    };
+    let [middle, halfway, corner] = at(&[]);
+    assert!(middle > halfway && halfway > corner);
+    let larger = at(&[(67, 60.0)]);
+    assert!(larger[1] < halfway - 0.05 && larger[0] == middle);
+    let harder = at(&[(68, -100.0)]);
+    assert!(harder[1] == middle && harder[2] < corner);
 }
