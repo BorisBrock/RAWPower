@@ -15,7 +15,7 @@ use std::{
 use eframe::egui::Context;
 use ort::{
     environment::Environment,
-    ep,
+    ep::{self, ArbitrarilyConfigurableExecutionProvider, webgpu::BufferCacheMode},
     session::{Session, builder::SessionBuilder},
 };
 use sha2::{Digest, Sha256};
@@ -244,8 +244,14 @@ fn open_session(environment: &Environment, model: &Path, slow: bool) -> Result<S
             .with_intra_threads(cores.saturating_sub(2).max(1))
             .map_err(|e| e.to_string())?
     } else {
+        // Small portions let the graphics card draw the windows in between. Memory that is not
+        // needed any more is freed at once, as the graphics card may run out of it, and then the
+        // app crashes. Networks share what is set here, so it has to be the same for all.
+        let graphics_card = ep::WebGPU::default()
+            .with_storage_buffer_cache_mode(BufferCacheMode::Disabled)
+            .with_arbitrary_config("maxNumPendingDispatches", 1);
         builder
-            .with_execution_providers([ep::WebGPU::default().build().error_on_failure()])
+            .with_execution_providers([graphics_card.build().error_on_failure()])
             .map_err(|e| e.to_string())?
     };
     builder.commit_from_file(model).map_err(|e| e.to_string())
@@ -266,6 +272,11 @@ impl Runner {
             session: None,
             slow,
         }
+    }
+
+    #[cfg(test)]
+    pub fn engine(&self) -> Engine {
+        self.engine.clone()
     }
 
     /// `run` may be called again if it fails, which is then on the processor.

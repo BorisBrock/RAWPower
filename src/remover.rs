@@ -18,6 +18,7 @@ use crate::{
     heal::Pixels,
     network::{Engine, Runner, Source},
     smart::enlarge,
+    strips::{self, field, whole},
 };
 
 const ENCODER_FILE: &str = "osor-sdxl/osor_sdxl_encoder_fp16.onnx";
@@ -25,6 +26,9 @@ const MAIN_FILE: &str = "osor-sdxl/osor_sdxl_unet_q8.onnx";
 const DECODER_FILE: &str = "osor-sdxl/osor_sdxl_decoder_fp16.onnx";
 /// Made from the main one, see `repair`.
 const REPAIRED_FILE: &str = "osor-sdxl/osor_sdxl_unet_q8_repaired.onnx";
+/// These too, see `strips`.
+const SPLIT_ENCODER_FILE: &str = "osor-sdxl/osor_sdxl_encoder_fp16_strips.onnx";
+const SPLIT_DECODER_FILE: &str = "osor-sdxl/osor_sdxl_decoder_fp16_strips.onnx";
 
 /// The name of the file with the weights is also in the other file.
 pub const FILES: [(&str, Source); 4] = [
@@ -131,17 +135,14 @@ impl Remover {
     ) -> Result<Option<Fill>, String> {
         let view = View::new(pixels, marked, flips)?;
         let (picture, hole) = view.input();
-        let main = self.folder.join(REPAIRED_FILE);
-        if !main.exists() {
-            let original = fs::read(self.folder.join(MAIN_FILE)).map_err(|e| e.to_string())?;
-            let repaired = repair(&original).ok_or("The network is damaged")?;
-            // Complete or not there at all.
-            let temporary = main.with_extension("tmp");
-            fs::write(&temporary, repaired)
-                .and_then(|()| fs::rename(&temporary, &main))
-                .map_err(|e| format!("The network could not be saved: {e}"))?;
-        }
-        let known = self.run(0, &self.folder.join(ENCODER_FILE), [3, SIDE], &picture)?;
+        let encoder = self.changed(ENCODER_FILE, SPLIT_ENCODER_FILE, |file| {
+            strips::split(file, SIDE, strips::MOST_WORK)
+        })?;
+        let main = self.changed(MAIN_FILE, REPAIRED_FILE, repair)?;
+        let decoder = self.changed(DECODER_FILE, SPLIT_DECODER_FILE, |file| {
+            strips::split(file, SMALL, strips::MOST_WORK)
+        })?;
+        let known = self.run(0, &encoder, [3, SIDE], &picture)?;
         let count = CHANNELS * SMALL * SMALL;
         if known.len() != count {
             return Err("invalid result".to_owned());
@@ -182,13 +183,32 @@ impl Remover {
                 (known[i] + (clean - known[i]) * part) / RANGE
             })
             .collect();
-        let decoder = self.folder.join(DECODER_FILE);
         let picture = self.run(2, &decoder, [CHANNELS, SMALL], &result)?;
         if picture.len() != 3 * SIDE * SIDE {
             return Err("invalid result".to_owned());
         }
         let likely = enlarge(&likely, SMALL, [SIDE; 2]);
         view.finish(&picture, &likely).map(Some)
+    }
+
+    /// The changed copy of a downloaded file. It is made when it is needed for the first time.
+    fn changed(
+        &self,
+        original: &str,
+        name: &str,
+        change: impl Fn(&[u8]) -> Option<Vec<u8>>,
+    ) -> Result<PathBuf, String> {
+        let file = self.folder.join(name);
+        if !file.exists() {
+            let original = fs::read(self.folder.join(original)).map_err(|e| e.to_string())?;
+            let changed = change(&original).ok_or("The network is damaged")?;
+            // Complete or not there at all.
+            let temporary = file.with_extension("tmp");
+            fs::write(&temporary, changed)
+                .and_then(|()| fs::rename(&temporary, &file))
+                .map_err(|e| format!("The network could not be saved: {e}"))?;
+        }
+        Ok(file)
     }
 
     /// Of one of the three parts, with an input of this many channels and pixels to each side.
@@ -272,19 +292,6 @@ fn repair(file: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
 
-    fn number(mut value: usize) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        while value > 127 {
-            bytes.push((value & 127) as u8 | 128);
-            value >>= 7;
-        }
-        bytes.push(value as u8);
-        bytes
-    }
-    let field = |id: usize, content: &[u8]| {
-        [number(id << 3 | 2), number(content.len()), content.to_vec()].concat()
-    };
-    let whole = |id: usize, value: usize| [number(id << 3), number(value)].concat();
     // Zeros with half precision.
     let zeros = |name: &str, shape: [usize; 4]| {
         let shape_fields = shape.map(|size| whole(1, size)).concat();
@@ -385,5 +392,60 @@ mod tests {
             .sum();
         println!("error: {}", (error / size).sqrt());
         assert!((error / size).sqrt() < 0.05);
+    }
+
+    /// With strips, the result must be the same, and the graphics card must have time for others.
+    /// `NETWORKS=~/.local/share/raw-power/models cargo test strips_leave -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn strips_leave_time_for_other_things() {
+        let Some(folder) = std::env::var_os("NETWORKS").map(PathBuf::from) else {
+            println!("NETWORKS not set, skipped");
+            return;
+        };
+        let remover = Remover::new(&Engine::default(), &folder);
+        let renderer = crate::gpu::Renderer::headless(&crate::wgpu_options()).unwrap();
+        for (file, name, channels, side) in [
+            (ENCODER_FILE, SPLIT_ENCODER_FILE, 3, SIDE),
+            (DECODER_FILE, SPLIT_DECODER_FILE, CHANNELS, SMALL),
+        ] {
+            let split = |file: &[u8]| strips::split(file, side, strips::MOST_WORK);
+            let split = remover.changed(file, name, split).unwrap();
+            let input = randoms(5, channels * side * side);
+            let run = |model: &Path| {
+                let mut runner = Runner::new(remover.runners[0].engine(), false);
+                let is_done = std::sync::atomic::AtomicBool::new(false);
+                let start = std::time::Instant::now();
+                let (result, waits) = std::thread::scope(|scope| {
+                    let waits = scope.spawn(|| {
+                        let mut waits = Vec::new();
+                        while !is_done.load(std::sync::atomic::Ordering::Relaxed) {
+                            let start = std::time::Instant::now();
+                            renderer.wait_for_nothing();
+                            waits.push(start.elapsed());
+                            std::thread::sleep(std::time::Duration::from_millis(8));
+                        }
+                        waits.sort();
+                        waits
+                    });
+                    let shape = [1, channels, side, side];
+                    let result = runner.run(model, |session| run_session(session, shape, &input));
+                    is_done.store(true, std::sync::atomic::Ordering::Relaxed);
+                    (result.unwrap(), waits.join().unwrap())
+                });
+                assert!(!runner.slow);
+                let longest = waits[waits.len() - 1];
+                println!(
+                    "{model:?}: {:.1?}, {} waits, half of them over {:.1?}, longest {longest:.1?}",
+                    start.elapsed(),
+                    waits.len(),
+                    waits[waits.len() / 2],
+                );
+                (result, longest)
+            };
+            let ((expected, _), (result, longest)) = (run(&folder.join(file)), run(&split));
+            assert!(expected == result, "another result");
+            assert!(longest < std::time::Duration::from_millis(600));
+        }
     }
 }

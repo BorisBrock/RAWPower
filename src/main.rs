@@ -54,6 +54,7 @@ mod settings;
 mod sidecar;
 mod slider;
 mod smart;
+mod strips;
 mod symbols;
 #[cfg(test)]
 mod tests;

@@ -122,6 +122,12 @@ replaces an object), `smart.rs` (selection and download) and `retouch.rs` (the t
   small file.
 - **"Try again"** shows the network the photo without the last result. Otherwise, it would only
   draw that again.
+- **Strips keep the windows moving.** A graphics card finishes what it was given first, and the last
+  part of the network kept it busy for up to 4 s. So the app also changes the files of the encoder and
+  the decoder: long steps are split into strips that wait for each other (`strips.rs`). The result is
+  exactly the same. Other work now waits 0.3 s at most, and mostly less than 0.1 s.
+- **Memory of the graphics card is freed at once,** and not kept for later. If it runs out, the app
+  crashes. The decoder now needs 2.7 GB instead of 4.2 GB. Removing noise is about 15 % slower.
 
 ## Sources
 

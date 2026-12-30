@@ -413,6 +413,25 @@ impl Renderer {
         })
     }
 
+    /// Returns once the graphics card has done a tiny job, like the next picture of a window.
+    #[cfg(test)]
+    pub fn wait_for_nothing(&self) {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 1024,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&buffer, 0, None);
+        let job = self.queue.submit([encoder.finish()]);
+        let wait = wgpu::PollType::Wait {
+            submission_index: Some(job),
+            timeout: None,
+        };
+        self.device.poll(wait).unwrap();
+    }
+
     /// Reads a photo back in its full size. Not for the thread of the user interface.
     pub fn download(&self, plane: &Plane) -> Result<Pixels, String> {
         let texture = plane.view.texture();
