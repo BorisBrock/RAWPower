@@ -41,8 +41,8 @@ Wheels for shadows, midtones and highlights, a color mixer, and edits for any co
 </td>
 <td width="50%" valign="top">
 <a href="https://borisbrock.github.io/RawPower/guide/retouch/"><img src="docs/images/features/spots.jpg" alt="Three circles in a blue sky mark dust that was found and removed"></a>
-<h3>🩹 Spots gone with a click</h3>
-Heal dust, pimples and scratches with a click or a brush. The app also finds dust on its own.
+<h3>🩹 Spots and objects gone with a click</h3>
+Heal dust, pimples and scratches with a click or a brush. The app also finds dust on its own, and a neural network removes whole objects.
 </td>
 </tr>
 <tr>
@@ -119,7 +119,8 @@ license. The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written
 by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The neural networks
 are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise reduction, MIT and
-Meta's DINOv3 License for finding the subject, and Apache 2.0 for selecting objects.
+Meta's DINOv3 License for finding the subject, Apache 2.0 for selecting objects, and the CreativeML
+Open RAIL++-M for removing them.
 
 The photos in the pictures are not under the MIT license. See the
 [photo credits](https://borisbrock.github.io/RawPower/reference/credits/).

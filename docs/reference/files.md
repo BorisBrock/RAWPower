@@ -21,7 +21,10 @@ DSC00412.ARW.rawpower.json
 - Other photo editors cannot read them.
 - They also contain the masks of [layers](../guide/layers.md). With masks that the app has found,
   a file can have several hundred KB.
-- To remove all edits and the rating of a photo, close the app and delete the file.
+- If you have [removed objects](../guide/retouch.md#remove-objects), there is a second file, such as
+  `DSC00412.ARW.rawpower.objects.json`, with what replaces them. Keep it with the photo as well.
+  Without it, the objects are visible again.
+- To remove all edits and the rating of a photo, close the app and delete these files.
 
 ??? example "What is inside"
 
@@ -51,7 +54,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Folder for imports | `~/.config/raw-power/import.json` |
     | Last folder | `~/.config/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/.config/raw-power/app.lock` |
-    | Networks for noise reduction and masks | `~/.local/share/raw-power/models` |
+    | Networks for noise reduction, masks and removing objects | `~/.local/share/raw-power/models` |
     | Thumbnails | `~/.cache/raw-power/thumbnails` |
     | Denoised photos | `~/.cache/raw-power/denoised` |
 
@@ -65,7 +68,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Folder for imports | `%APPDATA%\raw-power\import.json` |
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
     | Tells AI agents that the app is open | `%APPDATA%\raw-power\app.lock` |
-    | Networks for noise reduction and masks | `%APPDATA%\raw-power\models` |
+    | Networks for noise reduction, masks and removing objects | `%APPDATA%\raw-power\models` |
     | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
     | Denoised photos | `%LOCALAPPDATA%\raw-power\denoised` |
 
@@ -79,7 +82,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Folder for imports | `~/Library/Application Support/raw-power/import.json` |
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/Library/Application Support/raw-power/app.lock` |
-    | Networks for noise reduction and masks | `~/Library/Application Support/raw-power/models` |
+    | Networks for noise reduction, masks and removing objects | `~/Library/Application Support/raw-power/models` |
     | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
     | Denoised photos | `~/Library/Caches/raw-power/denoised` |
 

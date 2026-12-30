@@ -121,17 +121,19 @@ While you select objects:
 | Back to the brush | ++e++ |
 | Move the photo | ++space++ and drag, or drag with the middle mouse button |
 
-## Removing spots
+## Removing spots and objects
 
 | Action | Keys or mouse |
 |---|---|
 | Start | ++h++ |
 | Finish | ++enter++, ++esc++ or ++h++ |
 | Remove a spot | Click it, or paint over it |
+| Remove an object, with "AI object removal" | Click it, drag a rectangle around it, or paint over it |
+| Stop removing an object | ++esc++ |
 | Straight line from the last spot | ++shift++ and click |
 | Smaller or larger | ++bracket-left++ or ++bracket-right++, or ++shift++ and the mouse wheel |
 | Move a spot or its source | Drag it |
-| Another source for the selected spot | ++n++ |
+| Another source for the selected spot, or another result for the selected object | ++n++ |
 | Delete a spot | Right-click it, or ++delete++ for the selected one |
 | Add a spot on top of another | ++ctrl++ and click |
 | Show spots more clearly | ++v++ |

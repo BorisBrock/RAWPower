@@ -180,7 +180,7 @@ one spot at a time.
 - **Circles are only visible while the pointer is on the photo,** and not while you paint. The
   source is only shown for the selected spot.
 - **While you drag a source,** the result is updated live.
-- **Only two modes:** "Heal" is the default. "Copy" is for edges and patterns, where the color must not
+- **Only two modes:** "Heal" is the default. "Clone" is for edges and patterns, where the color must not
   be adapted.
 - **"Strength" for a selected spot.** Freckles or wrinkles often look more natural at 50 than
   removed completely.
@@ -195,7 +195,7 @@ of edits leaves the spots out, also like crop.
 
 ### Limits, which the help should mention
 
-- Healing next to a strong edge can pull in its color. A smaller spot or "Copy" helps.
+- Healing next to a strong edge can pull in its color. A smaller spot or "Clone" helps.
 - It does not continue lines behind a large object. That is what step 4 is for.
 - Until the RAW photo is loaded, the preview of the camera still shows the spots.
 
@@ -249,7 +249,7 @@ border of the photo.
 
 ## 7. Decisions for you
 
-1. **One tool with two modes,** "Heal" and "Copy"? I recommend yes.
+1. **One tool with two modes,** "Heal" and "Clone"? I recommend yes.
 2. **Name "Retouch" and key `H`?** I recommend yes. "Remove dust" would be too narrow.
 3. **"Find dust" corrects immediately,** instead of only marking spots? I recommend yes: you see
    the result at once, and `Ctrl+Z` takes everything back.

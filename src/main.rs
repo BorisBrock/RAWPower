@@ -11,6 +11,7 @@ mod denoise;
 mod encode;
 mod export;
 mod export_dialog;
+mod fill;
 mod glide;
 mod gpu;
 mod grading;
@@ -38,6 +39,7 @@ mod picker;
 mod preview;
 mod profile;
 mod raw;
+mod remover;
 mod resize;
 mod retouch;
 mod retoucher;
@@ -88,11 +90,11 @@ use lines::LineFinder;
 use loader::Loader;
 use network::{Engine, Model};
 use picker::{Area, Picker, Picking};
-use retouch::{Retouch, Screen};
+use retouch::{Removing, Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::{FIRST_STEPS, HELP, SettingsDialog};
 use sidecar::{Done, Edits, Saver};
-use smart::{MaskFinder, Smart, Wish};
+use smart::{MaskFinder, Outcome, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
     DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, PanelPhoto, Picture, Request, ToolsPanel,
@@ -796,6 +798,7 @@ impl App {
             Ok(Some(Request::Smart(smart))) => self.start_smart(smart),
             Ok(Some(Request::CancelSmart)) => {
                 self.wanted_smart = None;
+                self.retouch_tool.stop_removal();
                 if let Some(finder) = &mut self.mask_finder {
                     finder.cancel();
                 }
@@ -994,6 +997,7 @@ impl App {
     }
 
     fn update_smart(&mut self) {
+        self.update_removal();
         let is_possible = self.smart_problem().is_none();
         let is_clicking = self.can_paint() && self.painting.brush.click;
         let click = self.painting.click.take();
@@ -1030,7 +1034,7 @@ impl App {
             }
             if let Some(click) = click {
                 finder.add(path, photo, values, Wish::Object(click));
-            } else if is_clicking {
+            } else if is_clicking || self.retouch_tool.is_selecting_objects() {
                 finder.prepare(path, photo, values);
             }
         }
@@ -1046,9 +1050,23 @@ impl App {
         };
         // Keeps earlier changes a separate step for `undo`.
         self.record_changes();
+        let id = match &wish {
+            Wish::Remove(order) => order.id,
+            _ => 0,
+        };
         match (wish, found) {
+            (Wish::Remove(_), Ok(Some(Outcome::Fill(fill)))) => {
+                (self.retouch_tool).finish_removal(id, fill, &mut self.retouch);
+            }
+            (Wish::Remove(_), result) => {
+                self.retouch_tool.stop_removal();
+                self.warning = Some(match result {
+                    Err(error) => format!("Could not remove the object: {error}"),
+                    Ok(_) => "No object was found at this place".to_owned(),
+                });
+            }
             (_, Err(error)) => self.warning = Some(format!("Could not make the mask: {error}")),
-            (Wish::Subject { inverted }, Ok(Some(found))) => {
+            (Wish::Subject { inverted }, Ok(Some(Outcome::Mask(found)))) => {
                 let smart = match inverted {
                     true => Smart::Surroundings,
                     false => Smart::Subject,
@@ -1058,20 +1076,44 @@ impl App {
                 // To correct it.
                 self.painting.brush.click = false;
             }
-            (Wish::Subject { .. }, Ok(None)) => {
+            (Wish::Subject { .. }, Ok(_)) => {
                 self.warning = Some("No subject was found in this photo".to_owned());
             }
-            (Wish::Object(click), Ok(Some(found))) => {
+            (Wish::Object(click), Ok(Some(Outcome::Mask(found)))) => {
                 self.layers.change(click.layer, |layer| {
                     if let Shape::Brush(strokes) = &mut layer.mask.shape {
                         strokes.push(Stroke::from_found(found, click.erase));
                     }
                 });
             }
-            (Wish::Object(_), Ok(None)) => {
+            (Wish::Object(_), Ok(_)) => {
                 self.warning = Some("No object was found at this place".to_owned());
             }
             (Wish::Prepare, _) => {}
+        }
+    }
+
+    /// Tells the tool whether objects can be removed, and stops the network if the user wants to.
+    fn update_removal(&mut self) {
+        let tool = &mut self.retouch_tool;
+        let Some(finder) = &mut self.mask_finder else {
+            return;
+        };
+        tool.removing = match finder.model(Smart::Remove) {
+            Model::Missing(reason) => {
+                // Only once after each attempt.
+                if let (Removing::Downloading(_), Some(reason)) = (tool.removing, reason) {
+                    self.warning = Some(reason);
+                }
+                Removing::Missing
+            }
+            Model::Downloading(part) => Removing::Downloading(part),
+            Model::Ready => Removing::Ready {
+                slow: finder.removes_slowly(),
+            },
+        };
+        if finder.is_removing() && !tool.is_removing() {
+            finder.leave_photo();
         }
     }
 
@@ -1102,7 +1144,9 @@ impl App {
             };
             let tool = &self.retouch_tool;
             let (needs_small, search) = (tool.needs_small(), tool.search());
-            retoucher.request(current, photo, spots, tool.is_open, needs_small, search);
+            let wanted = tool.wanted_pixels();
+            let is_open = tool.is_open;
+            retoucher.request(current, photo, spots, is_open, needs_small, search, wanted);
         }
         while let Some((path, photo, news)) = retoucher.news(|path| loader.get_full(path)) {
             let is_current = path == *current;
@@ -1115,7 +1159,16 @@ impl App {
                 (News::Dust(dust), Some(_)) if is_current => {
                     self.retouch_tool.use_dust(dust, &mut self.retouch);
                 }
+                (News::Pixels(id, pixels), Some(photo)) if is_current => {
+                    let order = self.retouch_tool.order(id, pixels);
+                    if let (Some(order), Some(finder)) = (order, &self.mask_finder) {
+                        let mut values = UNEDITED;
+                        values[DISTORTION_OFF] = self.values[DISTORTION_OFF];
+                        finder.add(&path, photo, values, Wish::Remove(order));
+                    }
+                }
                 (News::Failed(error), _) if is_current => {
+                    self.retouch_tool.stop_removal();
                     self.retouch_tool.stop_search();
                     self.warning = Some(error);
                 }
@@ -1142,6 +1195,12 @@ impl App {
         match self.retouch_tool.ui(ui, &mut self.retouch, can_copy) {
             Some(retouch::Action::Done) => self.retouch_tool.close(),
             Some(retouch::Action::CopyDust) => self.confirm_dust = true,
+            Some(retouch::Action::Download) => self.confirm_smart = Some(Smart::Remove),
+            Some(retouch::Action::CancelDownload) => {
+                if let Some(finder) = &self.mask_finder {
+                    finder.cancel_download(Smart::Remove);
+                }
+            }
             None => {}
         }
     }
@@ -1260,12 +1319,18 @@ impl App {
             return;
         };
         let network = smart.network();
-        let text = format!(
+        let mut text = format!(
             "{} needs the network {}. It is downloaded once from huggingface.co ({} MB). After \
             that, everything happens on your computer; your photos are never uploaded.",
             network.task, network.name, network.megabytes
         );
-        let title = "Download the network for masks?";
+        let title = match smart {
+            Smart::Remove => {
+                text += " Its license forbids some uses, such as misleading or harming others.";
+                "Download the network for removing objects?"
+            }
+            _ => "Download the network for masks?",
+        };
         let (license, page) = (network.license, network.page);
         match download_dialog(ctx, title, &text, license, page) {
             None => return,
@@ -1273,7 +1338,9 @@ impl App {
             Some(true) => {
                 if let (Some(finder), Some(path)) = (&self.mask_finder, &self.current) {
                     finder.start_download(smart);
-                    self.wanted_smart = Some((path.clone(), smart));
+                    if smart != Smart::Remove {
+                        self.wanted_smart = Some((path.clone(), smart));
+                    }
                 }
             }
         }

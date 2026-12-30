@@ -4,7 +4,10 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -72,6 +75,15 @@ impl Download {
 
     pub fn is_ready(&self) -> bool {
         self.lock().model == Model::Ready
+    }
+
+    /// Looks at the disk again, as another download may have fetched the same files.
+    pub fn refresh(&self) {
+        let mut state = self.lock();
+        let is_there = || self.files.iter().all(|(source, file)| exists(source, file));
+        if matches!(state.model, Model::Missing(_)) && is_there() {
+            state.model = Model::Ready;
+        }
     }
 
     /// Fetches what is missing, in the background. `ready` is called once all is there.
@@ -148,7 +160,10 @@ pub fn download(
     file: &Path,
     progress: impl Fn(f32) -> bool,
 ) -> Result<(), String> {
-    let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
+    // Two downloads may need the same file.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let temporary = file.with_extension(format!("{}-{id}.tmp", std::process::id()));
     let result = fetch(source, &temporary, progress)
         .and_then(|()| fs::rename(&temporary, file).map_err(|e| e.to_string()));
     if result.is_err() {

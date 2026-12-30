@@ -4,6 +4,8 @@
 //! at a place or in a rectangle within a moment. Rectangles work much better for large things,
 //! as a place could also mean a part of them. Both work with small pictures, so the edges of their masks are
 //! adapted to a larger one afterwards. The networks are downloaded once the user agrees.
+//!
+//! An object can also be removed from the photo, see `remover`.
 
 use std::{
     collections::VecDeque,
@@ -19,11 +21,14 @@ use rayon::prelude::*;
 
 use crate::{
     brush::{Found, Raster},
+    fill::{Fill, Marked},
     gpu::{Corners, GpuPhoto, MASK_SIZE, Renderer},
+    heal::distance_to_path,
     layers::LayerId,
     local::blur,
     network::{Download, Engine, Model, Runner, Source},
-    tools::Values,
+    remover::{self, Order, Remover, Target},
+    tools::{DISTORTION_OFF, Values},
 };
 
 /// Width and height of the pictures for both networks. They are stretched to it.
@@ -40,6 +45,11 @@ const CLEAR: [f32; 2] = [0.1, 0.9];
 const CONTRAST: f32 = 2e-4;
 /// If less of the photo is covered, there is no subject.
 const LEAST: f32 = 2e-4;
+/// This much around a selected object is replaced as well, as a part of the long edge. The mask
+/// is not more exact.
+const MARGIN: f64 = 0.0065;
+/// What is this likely belongs to the object. Rather too much, as rests would be visible.
+const LIKELY: f32 = 0.3;
 const WHOLE: Corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
 
 const SUBJECT_FILE: &str = "birefnet-v2-lite/model_fp16.onnx";
@@ -101,6 +111,8 @@ pub enum Smart {
     Object,
     /// The same for the layer that is selected.
     Click,
+    /// No layer, but for removing objects from the photo.
+    Remove,
 }
 
 impl Smart {
@@ -112,6 +124,7 @@ impl Smart {
             Self::Subject => "Subject",
             Self::Surroundings => "Surroundings",
             Self::Object | Self::Click => "Object",
+            Self::Remove => "Remove",
         }
     }
 
@@ -121,6 +134,7 @@ impl Smart {
             Self::Subject => "Subject auto-detection",
             Self::Surroundings => "Surroundings auto-detection",
             Self::Object | Self::Click => "Assisted object selection",
+            Self::Remove => "Object removal",
         }
     }
 
@@ -131,6 +145,7 @@ impl Smart {
             Self::Object | Self::Click => {
                 "Click things in the photo, or drag a rectangle around them"
             }
+            Self::Remove => "Invent what is behind an object",
         }
     }
 
@@ -140,20 +155,27 @@ impl Smart {
 
     /// For the question before the download.
     pub fn network(self) -> &'static Network {
-        match self.finds_subject() {
-            true => &Network {
+        match self {
+            Self::Subject | Self::Surroundings => &Network {
                 name: "BiRefNet-V2 lite",
                 task: "Finding the subject",
                 megabytes: 72,
                 license: "MIT and DINOv3 License",
                 page: "https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K",
             },
-            false => &Network {
+            Self::Object | Self::Click => &Network {
                 name: "SAM 2.1 small",
                 task: "Selecting objects",
                 megabytes: 92,
                 license: "Apache 2.0",
                 page: "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX",
+            },
+            Self::Remove => &Network {
+                name: "OSOR-SDXL",
+                task: "Removing objects",
+                megabytes: 2741,
+                license: "CreativeML Open RAIL++-M",
+                page: "https://huggingface.co/CyberTimon/RapidRAW-Models/tree/main/osor-sdxl",
             },
         }
     }
@@ -191,7 +213,7 @@ pub struct Click {
     pub erase: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Wish {
     /// The user will probably click soon.
     Prepare,
@@ -200,6 +222,12 @@ pub enum Wish {
         inverted: bool,
     },
     Object(Click),
+    Remove(Order),
+}
+
+pub enum Outcome {
+    Mask(Arc<Found>),
+    Fill(Arc<Fill>),
 }
 
 struct Job {
@@ -213,7 +241,7 @@ struct Job {
 }
 
 /// A photo, what was wanted, and what was found, if anything.
-pub type Answer = (PathBuf, Wish, Result<Option<Arc<Found>>, String>);
+pub type Answer = (PathBuf, Wish, Result<Option<Outcome>, String>);
 
 #[derive(Default)]
 struct State {
@@ -222,6 +250,7 @@ struct State {
     /// Changes when everything is cancelled.
     round: u64,
     slow: bool,
+    slow_removal: bool,
     closed: bool,
 }
 
@@ -241,6 +270,7 @@ pub struct MaskFinder {
     ctx: Context,
     subject: Download,
     object: Download,
+    removal: Download,
     shared: Arc<Shared>,
     answers: mpsc::Receiver<(u64, Answer)>,
     thread: Option<JoinHandle<()>>,
@@ -265,6 +295,8 @@ impl MaskFinder {
             ctx: ctx.clone(),
             subject: download(&SUBJECT),
             object: download(&OBJECT),
+            // Also needs the mask of the object.
+            removal: download(&[&OBJECT[..], &remover::FILES].concat()),
             shared,
             answers,
             thread: Some(thread),
@@ -273,9 +305,10 @@ impl MaskFinder {
     }
 
     fn download(&self, smart: Smart) -> &Download {
-        match smart.finds_subject() {
-            true => &self.subject,
-            false => &self.object,
+        match smart {
+            Smart::Subject | Smart::Surroundings => &self.subject,
+            Smart::Object | Smart::Click => &self.object,
+            Smart::Remove => &self.removal,
         }
     }
 
@@ -284,9 +317,25 @@ impl MaskFinder {
     }
 
     pub fn start_download(&self, smart: Smart) {
-        self.download(smart).start(&self.ctx, || {});
+        let object = self.object.clone();
+        (self.download(smart)).start(&self.ctx, move || object.refresh());
     }
 
+    pub fn cancel_download(&self, smart: Smart) {
+        self.download(smart).cancel();
+    }
+
+    /// Whether the graphics card cannot be used for removing objects.
+    pub fn removes_slowly(&self) -> bool {
+        self.shared.lock().slow_removal
+    }
+
+    pub fn is_removing(&self) -> bool {
+        let state = self.shared.lock();
+        (state.jobs.iter()).any(|job| matches!(job.wish, Wish::Remove(_)))
+    }
+
+    /// Without the removal of objects, which is not in this panel.
     pub fn status(&self) -> Status {
         for download in [&self.subject, &self.object] {
             if let Model::Downloading(progress) = download.model() {
@@ -361,6 +410,7 @@ impl Drop for MaskFinder {
     /// working for it.
     fn drop(&mut self) {
         self.cancel();
+        self.removal.cancel();
         self.shared.lock().closed = true;
         self.shared.wake.notify_all();
         if let Some(thread) = self.thread.take() {
@@ -384,17 +434,26 @@ fn work(
             }
             if let Some(job) = state.jobs.front() {
                 let photo = job.photo.clone();
-                break (job.path.clone(), photo, job.values, job.wish, job.round);
+                break (
+                    job.path.clone(),
+                    photo,
+                    job.values,
+                    job.wish.clone(),
+                    job.round,
+                );
             }
             state = (shared.wake.wait(state)).unwrap_or_else(PoisonError::into_inner);
         };
         drop(state);
         let result = catch_unwind(AssertUnwindSafe(|| {
-            networks.find(renderer, &photo, values, wish)
+            networks.find(renderer, &photo, values, &wish, || {
+                shared.lock().round != round
+            })
         }));
-        let result = result.unwrap_or_else(|_| Err("The mask could not be made".to_owned()));
+        let result = result.unwrap_or_else(|_| Err("internal error".to_owned()));
         let mut state = shared.lock();
         state.slow = networks.subject.slow || networks.encoder.slow;
+        state.slow_removal = networks.remover.is_slow();
         // It is not there any more if it was cancelled.
         if state.round == round {
             state.jobs.pop_front();
@@ -428,6 +487,7 @@ struct Networks {
     encoder: Runner,
     /// Always on the processor, which is fast enough.
     decoder: Runner,
+    remover: Remover,
     /// The last photo.
     view: Option<View>,
 }
@@ -440,6 +500,7 @@ impl Networks {
             subject: runner(false),
             encoder: runner(false),
             decoder: runner(true),
+            remover: Remover::new(&engine, folder),
             view: None,
         }
     }
@@ -449,24 +510,128 @@ impl Networks {
         renderer: &Renderer,
         photo: &GpuPhoto,
         values: Values,
-        wish: Wish,
-    ) -> Result<Option<Arc<Found>>, String> {
-        let picture = |[width, height]: [usize; 2]| {
-            let size = [width as u32, height as u32];
-            renderer.picture(photo, WHOLE, &values.into(), size)
+        wish: &Wish,
+        is_stopped: impl Fn() -> bool,
+    ) -> Result<Option<Outcome>, String> {
+        let order = match wish {
+            Wish::Remove(order) => order,
+            _ => {
+                let found = self.find_mask(renderer, photo, values, wish)?;
+                return Ok(found.map(Outcome::Mask));
+            }
         };
+        let pixels = &order.pixels;
+        let size = [pixels.width, pixels.height];
+        let marked = match &order.target {
+            Target::Object(corners) => {
+                let mask = self.object_mask(renderer, photo, values, *corners)?;
+                let view = self.view.as_ref().ok_or("no photo")?;
+                if !view.has_enough(&mask) {
+                    return Ok(None);
+                }
+                let corrected = values[DISTORTION_OFF] == 0.0;
+                Marked::new(size, MARGIN, |place| {
+                    let at = photo.on_photo(place, corrected);
+                    let is_there = at.iter().all(|v| (0.0..1.0).contains(v));
+                    is_there && {
+                        let [x, y] = [0, 1].map(|i| (at[i] * view.size[i] as f64) as usize);
+                        mask[y * view.size[0] + x] > LIKELY
+                    }
+                })
+            }
+            Target::Path(points, radius) => {
+                let limits = [0, 1].map(|i| {
+                    let along = points.iter().map(|point| point[i]);
+                    let low = along.clone().fold(f64::MAX, f64::min) - radius;
+                    low..along.fold(f64::MIN, f64::max) + radius
+                });
+                Marked::new(size, 0.0, |place| {
+                    (0..2).all(|i| limits[i].contains(&place[i]))
+                        && distance_to_path(place, points) < *radius
+                })
+            }
+            Target::Again(fill) => Marked::new(size, 0.0, |place| fill.is_inside(place)),
+        };
+        if is_stopped() {
+            return Ok(None);
+        }
+        let fill = (self.remover).remove(pixels, &marked, photo.flips(), order.id, is_stopped)?;
+        Ok(fill.map(|fill| Outcome::Fill(Arc::new(fill))))
+    }
+
+    fn picture(
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+        [width, height]: [usize; 2],
+    ) -> Result<Vec<u8>, String> {
+        let size = [width as u32, height as u32];
+        renderer.picture(photo, WHOLE, &values.into(), size)
+    }
+
+    fn view(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+    ) -> Result<&mut View, String> {
         let key = (photo.id(), values);
         let view = match self.view.take().filter(|view| view.photo == key) {
             Some(view) => view,
-            None => View::new(key, photo.size(), picture)?,
+            None => View::new(key, photo.size(), |size| {
+                Self::picture(renderer, photo, values, size)
+            })?,
         };
-        let view = self.view.insert(view);
+        Ok(self.view.insert(view))
+    }
+
+    /// What SAM has to know about the photo before it can find objects.
+    fn look(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+    ) -> Result<(), String> {
+        if self.view(renderer, photo, values)?.features.is_some() {
+            return Ok(());
+        }
+        let input = input(&Self::picture(renderer, photo, values, [INPUT; 2])?);
+        let model = self.folder.join(ENCODER_FILE);
+        let features = self.encoder.run(&model, |session| encode(session, &input));
+        self.encoder.close();
+        self.view(renderer, photo, values)?.features = Some(features?);
+        Ok(())
+    }
+
+    /// How likely each pixel of the view belongs to the object.
+    fn object_mask(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+        corners: [[f64; 2]; 2],
+    ) -> Result<Vec<f32>, String> {
+        self.look(renderer, photo, values)?;
+        let view = self.view.as_ref().ok_or("no photo")?;
+        let features = view.features.as_ref().ok_or("no photo")?;
+        let model = self.folder.join(DECODER_FILE);
+        let mask = (self.decoder).run(&model, |s| decode(s, features, corners))?;
+        Ok(view.mask(&mask, COARSE))
+    }
+
+    fn find_mask(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+        wish: &Wish,
+    ) -> Result<Option<Arc<Found>>, String> {
         match wish {
             Wish::Subject { .. } => {
-                if let Some(found) = &view.subject {
+                if let Some(found) = &self.view(renderer, photo, values)?.subject {
                     return Ok(found.clone());
                 }
-                let input = input(&picture([INPUT; 2])?);
+                let input = input(&Self::picture(renderer, photo, values, [INPUT; 2])?);
                 let model = self.folder.join(SUBJECT_FILE);
                 let mask = self.subject.run(&model, |session| {
                     let input = Tensor::from_array(([1, 3, INPUT, INPUT], input.clone()));
@@ -479,27 +644,18 @@ impl Networks {
                 });
                 // Frees the memory of the graphics card.
                 self.subject.close();
-                let found = view.finish(&mask?, INPUT);
+                let view = self.view(renderer, photo, values)?;
+                let found = view.finish(&view.mask(&mask?, INPUT));
                 view.subject = Some(found.clone());
                 Ok(found)
             }
-            Wish::Prepare | Wish::Object(_) => {
-                let features = match &mut view.features {
-                    Some(features) => features,
-                    empty => {
-                        let input = input(&picture([INPUT; 2])?);
-                        let model = self.folder.join(ENCODER_FILE);
-                        let features = self.encoder.run(&model, |session| encode(session, &input));
-                        self.encoder.close();
-                        empty.insert(features?)
-                    }
-                };
-                let Wish::Object(click) = wish else {
-                    return Ok(None);
-                };
-                let model = self.folder.join(DECODER_FILE);
-                let mask = (self.decoder).run(&model, |s| decode(s, features, click.corners))?;
-                Ok(view.finish(&mask, COARSE))
+            Wish::Object(click) => {
+                let mask = self.object_mask(renderer, photo, values, click.corners)?;
+                Ok(self.view(renderer, photo, values)?.finish(&mask))
+            }
+            Wish::Prepare | Wish::Remove(_) => {
+                self.look(renderer, photo, values)?;
+                Ok(None)
             }
         }
     }
@@ -602,20 +758,27 @@ impl View {
         })
     }
 
-    /// Makes the mask from what a network returns: a square with this many pixels on each
-    /// side, where positive numbers belong to the mask.
-    fn finish(&self, result: &[f32], side: usize) -> Option<Arc<Found>> {
+    /// How likely each pixel belongs to it, from what a network returns: a square with this many
+    /// pixels on each side, where positive numbers belong to the mask.
+    fn mask(&self, result: &[f32], side: usize) -> Vec<f32> {
         let mask: Vec<f32> = result.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect();
         // The edges are not known more exactly than this.
         let reach = self.size[0].max(self.size[1]) as f32 / side as f32;
-        let mask = follow(
+        follow(
             &self.guide,
             enlarge(&mask, side, self.size),
             self.size[0],
             reach,
-        );
+        )
+    }
+
+    fn has_enough(&self, mask: &[f32]) -> bool {
         let covered = mask.iter().filter(|v| **v > 0.5).count();
-        if (covered as f32) < LEAST * mask.len() as f32 {
+        covered as f32 >= LEAST * mask.len() as f32
+    }
+
+    fn finish(&self, mask: &[f32]) -> Option<Arc<Found>> {
+        if !self.has_enough(mask) {
             return None;
         }
         let pixel = |v: &f32| {
@@ -628,7 +791,7 @@ impl View {
 }
 
 /// Stretches a square to this size, with values in between.
-fn enlarge(values: &[f32], side: usize, [width, height]: [usize; 2]) -> Vec<f32> {
+pub fn enlarge(values: &[f32], side: usize, [width, height]: [usize; 2]) -> Vec<f32> {
     let near = |i: usize, size: usize| {
         let at = (i as f32 + 0.5) * side as f32 / size as f32 - 0.5;
         let at = at.clamp(0.0, (side - 1) as f32);
@@ -688,7 +851,7 @@ mod tests {
         let side = 40;
         let rough = |i: usize| (22.6 - (i % side) as f32 - 0.5) * 1.5;
         let result: Vec<f32> = (0..side * side).map(rough).collect();
-        let found = view.finish(&result, side).unwrap();
+        let found = view.finish(&view.mask(&result, side)).unwrap();
         let mut strokes = crate::brush::Strokes::default();
         strokes.push(crate::brush::Stroke::from_found(found, false));
         let mut raster = Raster::new(Vec2::new(600.0, 400.0), 600);
@@ -702,7 +865,10 @@ mod tests {
             &row[320..340]
         );
         // Nothing at all.
-        assert_eq!(view.finish(&vec![-9.0; side * side], side), None);
+        assert_eq!(
+            view.finish(&view.mask(&vec![-9.0; side * side], side)),
+            None
+        );
     }
 
     #[test]

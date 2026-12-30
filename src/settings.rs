@@ -672,7 +672,7 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{brush, heal::Method, retouch};
+    use crate::{brush, retouch};
 
     #[test]
     fn settings_survive_saving_and_damage() {
@@ -697,7 +697,7 @@ mod tests {
                     ..Default::default()
                 },
                 retouch: retouch::Brush {
-                    method: Method::Copy,
+                    section: retouch::Section::Spots,
                     size: 40.0,
                     softness: 60.0,
                 },

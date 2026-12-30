@@ -4,7 +4,8 @@
 > [What was built](#7-what-was-built). The other sections are the analysis from before.
 >
 > **Decided:** only masks. Removing objects is dropped for now: LaMa is large, and not reliable
-> enough. What this document says about it is kept as a record.
+> enough. What this document says about it is kept as a record. Newer research is in
+> [object-removal.md](object-removal.md).
 
 **Verdict:**
 
@@ -160,7 +161,7 @@ tool is used, as for a new brush layer.
 
 ### Remove (dropped)
 
-- **Interface:** a third mode in "Retouch", next to "Heal" and "Copy". Paint roughly over the
+- **Interface:** a third mode in "Retouch", next to "Heal" and "Clone". Paint roughly over the
   object, or click it, once masks exist.
 - **Place:** before everything else, like healing. The network expects a normal picture, so the
   area is brightened and converted for it, and the result is converted back. Bright skies above the

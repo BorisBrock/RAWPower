@@ -15,7 +15,10 @@ use std::{collections::VecDeque, sync::Arc};
 use half::f16;
 use rayon::prelude::*;
 
-use crate::local::blur;
+use crate::{
+    fill::{Fill, mix},
+    local::blur,
+};
 
 /// Places and ways are whole numbers; this one is the long edge of the photo.
 pub const UNITS: f64 = 1e5;
@@ -31,6 +34,8 @@ pub enum Method {
     Heal,
     /// Copies the pixels as they are.
     Copy,
+    /// For objects: replaces them with what a neural network has invented.
+    Remove,
 }
 
 /// A place in the photo that is replaced. All places are those on the sensor: before the
@@ -51,6 +56,8 @@ pub struct Spot {
     pub method: Method,
     /// Found by the app, and not changed by the user since.
     pub found: bool,
+    /// Only for `Method::Remove`. The points are its middle then, and the source is not used.
+    pub fill: Option<Arc<Fill>>,
 }
 
 pub fn to_units(place: [f64; 2]) -> [i32; 2] {
@@ -93,6 +100,21 @@ pub fn distance_to_path(place: [f64; 2], path: &[[f64; 2]]) -> f64 {
 }
 
 impl Spot {
+    /// Removes an object.
+    pub fn from_fill(fill: Arc<Fill>) -> Self {
+        let (middle, radius) = fill.circle();
+        Self {
+            points: vec![to_units(middle)],
+            source: [0; 2],
+            radius: radius.clamp(RADII[0], RADII[1]),
+            softness: 0.0,
+            strength: 100.0,
+            method: Method::Remove,
+            found: false,
+            fill: Some(fill),
+        }
+    }
+
     /// Keeps everything within what is possible; `None` without any points or numbers.
     pub fn limited(self) -> Option<Self> {
         let limit = (FARTHEST * UNITS) as i32;
@@ -200,6 +222,7 @@ impl Spots {
 }
 
 /// All pixels of a photo in linear light, as the graphics card has them.
+#[derive(Clone)]
 pub struct Pixels {
     pub width: usize,
     pub height: usize,
@@ -279,6 +302,15 @@ impl Tiles {
                 || self.marked[self.at(left, bottom)]
                 || self.marked[self.at(right, bottom)]
         })
+    }
+
+    /// Whether something in an area with this first pixel and size is marked.
+    fn is_in(&self, [min, size]: [[usize; 2]; 2]) -> bool {
+        let end = |i: usize| (min[i] + size[i]).min(self.size[i]);
+        let rows = (min[1] / TILE..end(1).div_ceil(TILE)).map(|row| row * self.columns);
+        let columns = min[0] / TILE..end(0).div_ceil(TILE);
+        rows.into_iter()
+            .any(|row| columns.clone().any(|column| self.marked[row + column]))
     }
 
     /// First column and row, and width and height of what is marked, in pixels.
@@ -371,13 +403,15 @@ impl Canvas {
                 known = old.pop_front();
             }
             let way = way_in_pixels(spot, &self.pixels);
-            let applied = match known {
-                Some(known)
-                    if !different.is_near(&known.pixels, [0; 2])
-                        && !different.is_near(&known.pixels, way) =>
-                {
-                    known
+            let is_same_ground = |known: &Applied| match &spot.fill {
+                Some(fill) => !different.is_in(fill.view()),
+                None => {
+                    !different.is_near(&known.pixels, [0; 2])
+                        && !different.is_near(&known.pixels, way)
                 }
+            };
+            let applied = match known {
+                Some(known) if is_same_ground(&known) => known,
                 known => {
                     if let Some(known) = known {
                         different.mark(&known.pixels);
@@ -421,6 +455,9 @@ fn way_in_pixels(spot: &Spot, pixels: &Pixels) -> [i64; 2] {
 
 /// Finds the new colors of a spot.
 fn replace(photo: &Pixels, spot: &Arc<Spot>) -> Applied {
+    if let Some(fill) = &spot.fill {
+        return replace_object(photo, spot, fill);
+    }
     let long = photo.long_edge();
     let path: Vec<[f64; 2]> = (spot.path().iter()).map(|p| p.map(|v| v * long)).collect();
     let radius = spot.radius * long;
@@ -488,6 +525,24 @@ fn replace(photo: &Pixels, spot: &Arc<Spot>) -> Applied {
                 f16::from_f32(old + part * (new[i] - old))
             })
         })
+        .collect();
+    Applied {
+        spot: spot.clone(),
+        pixels,
+        before,
+        after,
+    }
+}
+
+fn replace_object(photo: &Pixels, spot: &Arc<Spot>, fill: &Fill) -> Applied {
+    let filled = fill.apply(photo);
+    let pixels: Vec<u32> = filled.iter().map(|pixel| pixel.index).collect();
+    let before: Vec<[f16; 3]> = (pixels.iter())
+        .map(|index| photo.colors[*index as usize])
+        .collect();
+    let strength = spot.strength as f32 / 100.0;
+    let after = (before.iter().zip(&filled))
+        .map(|(old, new)| mix(*old, new, strength))
         .collect();
     Applied {
         spot: spot.clone(),
@@ -1073,6 +1128,7 @@ pub fn remove_dust(dust: &[Dust], small: &Small) -> Vec<Arc<Spot>> {
                 strength: 100.0,
                 method: Method::Heal,
                 found: true,
+                fill: None,
             })
         })
         .collect();
@@ -1125,6 +1181,7 @@ mod tests {
             strength: 100.0,
             method: Method::Heal,
             found: false,
+            fill: None,
         }
     }
 

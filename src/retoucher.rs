@@ -20,7 +20,7 @@ use eframe::egui::Context;
 
 use crate::{
     gpu::{GpuPhoto, Light, Plane, Renderer},
-    heal::{self, Canvas, Dust, Method, Small, Spot, Spots},
+    heal::{self, Canvas, Dust, Method, Pixels, Small, Spot, Spots},
     local::Surroundings,
     raw,
 };
@@ -41,6 +41,8 @@ struct Job {
     needs_small: bool,
     /// Set while the user waits for dust to be found; different for each search.
     dust: Option<u64>,
+    /// Set while something else needs the pixels with these spots; different each time.
+    wanted: Option<(u64, Spots)>,
 }
 
 impl Job {
@@ -59,6 +61,8 @@ pub enum News {
     Measured(Box<Surroundings>),
     /// Spots that remove the dust, and how visible it is, the most visible first.
     Dust(Vec<(f32, Arc<Spot>)>),
+    /// Those that were wanted.
+    Pixels(u64, Arc<Pixels>),
     Failed(String),
 }
 
@@ -112,6 +116,7 @@ impl Retoucher {
                     ctx,
                     current: None,
                     last_dust: 0,
+                    last_wanted: 0,
                 };
                 worker.run(&shared);
             }
@@ -125,6 +130,7 @@ impl Retoucher {
     }
 
     /// Sets how the current photo should look, once it is loaded. Call it on every frame.
+    #[allow(clippy::too_many_arguments)]
     pub fn request(
         &mut self,
         path: &Path,
@@ -133,6 +139,7 @@ impl Retoucher {
         is_open: bool,
         needs_small: bool,
         dust: Option<u64>,
+        wanted: Option<(u64, Spots)>,
     ) {
         let job = Job {
             path: path.to_owned(),
@@ -142,15 +149,20 @@ impl Retoucher {
             is_open,
             needs_small,
             dust,
+            wanted,
         };
         let is_known = match &self.last {
             Some(last) => {
                 let same_photo = last.has_same_photo(&job);
                 let same = (last.is_open, last.needs_small, last.dust);
-                same_photo && last.spots == job.spots && same == (is_open, needs_small, dust)
+                let id = |job: &Job| job.wanted.as_ref().map(|(id, _)| *id);
+                same_photo
+                    && last.spots == job.spots
+                    && same == (is_open, needs_small, dust)
+                    && id(last) == id(&job)
             }
             // Most photos never have any.
-            None => spots.is_empty() && !is_open,
+            None => spots.is_empty() && !is_open && job.wanted.is_none(),
         };
         if !is_known {
             self.last = Some(job.clone());
@@ -218,6 +230,8 @@ struct Worker {
     current: Option<Current>,
     /// The last search for dust.
     last_dust: u64,
+    /// The last pixels that were wanted.
+    last_wanted: u64,
 }
 
 impl Worker {
@@ -277,7 +291,7 @@ impl Worker {
         if !self.current.as_ref().is_some_and(is_same) {
             self.leave();
             let is_done = |plane: &Arc<Plane>| lock(plane).is_up_to_date(&job.spots);
-            if !job.is_open && job.planes.iter().all(is_done) {
+            if !job.is_open && job.wanted.is_none() && job.planes.iter().all(is_done) {
                 return;
             }
             let load = |plane: &Arc<Plane>| {
@@ -346,6 +360,16 @@ impl Worker {
                 let strengths = dust.iter().map(|dust| dust.strength);
                 self.send(job, News::Dust(strengths.zip(spots).collect()));
             }
+        }
+        if let Some((id, spots)) = &job.wanted
+            && *id != self.last_wanted
+        {
+            self.last_wanted = *id;
+            let canvas = &mut current.canvases[0];
+            canvas.update(spots);
+            let pixels = Arc::new(canvas.pixels.clone());
+            canvas.update(&job.spots);
+            self.send(job, News::Pixels(*id, pixels));
         }
         let can_leave = !job.is_open && job.spots.is_empty();
         self.current = Some(current);

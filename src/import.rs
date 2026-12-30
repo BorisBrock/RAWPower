@@ -21,7 +21,11 @@ use std::{
 use eframe::egui::Context;
 use sysinfo::{DiskRefreshKind, Disks};
 
-use crate::{file_name, jpeg, library::is_raw, sidecar::sidecar};
+use crate::{
+    file_name, jpeg,
+    library::is_raw,
+    sidecar::{objects_file, sidecar},
+};
 
 /// Enough for a smooth progress bar.
 const BLOCK: usize = 1 << 20;
@@ -241,15 +245,17 @@ fn picture(stem: OsString, mut files: Vec<PathBuf>) -> io::Result<Picture> {
     for path in &files {
         let mut ending = OsString::from(".");
         ending.push(path.extension().unwrap_or_default());
-        let file = sidecar(path);
-        match fs::metadata(&file) {
-            Ok(metadata) => edits.push(Part {
-                ending: sidecar(Path::new(&ending)).into(),
-                path: file,
-                size: metadata.len(),
-            }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        for name in [sidecar, objects_file] {
+            let file = name(path);
+            match fs::metadata(&file) {
+                Ok(metadata) => edits.push(Part {
+                    ending: name(Path::new(&ending)).into(),
+                    path: file,
+                    size: metadata.len(),
+                }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         photos.push(Part {
             size: fs::metadata(path)?.len(),
@@ -362,9 +368,10 @@ fn place<'a>(picture: &'a Picture, folder: &Path) -> Vec<(&'a Part, PathBuf)> {
                 return is_same(part, &file);
             }
             // Edits without a photo would become those of this one.
-            let edits = sidecar(&file);
-            let mut own = picture.edits.iter();
-            !exists(&edits) || own.any(|e| target(number, e) == edits && is_same(e, &edits))
+            [sidecar(&file), objects_file(&file)].iter().all(|edits| {
+                let mut own = picture.edits.iter();
+                !exists(edits) || own.any(|e| target(number, e) == *edits && is_same(e, edits))
+            })
         })
     };
     let number = (1..).find(|number| fits(*number)).unwrap_or(1);
@@ -375,7 +382,9 @@ fn place<'a>(picture: &'a Picture, folder: &Path) -> Vec<(&'a Part, PathBuf)> {
     let photos = missing(&picture.photos);
     let mut files = missing(&picture.edits);
     // The user may have removed the edits of those that are there.
-    files.retain(|(_, edits)| photos.iter().any(|(_, photo)| sidecar(photo) == *edits));
+    files.retain(|(_, edits)| {
+        (photos.iter()).any(|(_, photo)| [sidecar(photo), objects_file(photo)].contains(edits))
+    });
     // The edits first. If the import is interrupted, a photo is never without them.
     files.extend(photos);
     files
@@ -724,6 +733,7 @@ mod tests {
         folder.write("card/a.ARW", "raw");
         folder.write("card/a.JPG", "jpeg");
         folder.write("card/a.ARW.rawpower.json", "edits");
+        folder.write("card/a.ARW.rawpower.objects.json", "objects");
         let time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         let file = File::options()
             .write(true)
@@ -733,7 +743,12 @@ mod tests {
         let status = folder.import();
         assert_eq!((status.copied, status.bytes), (1, status.total_bytes));
         assert!(status.is_complete());
-        let names = ["a.ARW", "a.ARW.rawpower.json", "a.JPG"];
+        let names = [
+            "a.ARW",
+            "a.ARW.rawpower.json",
+            "a.ARW.rawpower.objects.json",
+            "a.JPG",
+        ];
         assert_eq!(folder.names("photos/new"), names);
         assert_eq!(folder.names("card"), names);
         assert_eq!(folder.read("photos/new/a.JPG"), "jpeg");

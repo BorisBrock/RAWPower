@@ -2014,12 +2014,12 @@ fn perspective_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
 
 fn retouch_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
     let text = match photo.retouch.len() {
-        0 => "Removes dust, pimples, scratches and more".to_owned(),
-        1 => "1 spot removed".to_owned(),
-        count => format!("{count} spots removed"),
+        0 => "Healing, cloning, spot removal and AI object removal".to_owned(),
+        1 => "1 place retouched".to_owned(),
+        count => format!("{count} places retouched"),
     };
     ui.label(RichText::new(text).color(theme::text_dim()));
-    ui.add_enabled(photo.size.is_some(), Button::new("Remove spots…"))
+    ui.add_enabled(photo.size.is_some(), Button::new("Retouch…"))
         .on_hover_text("H")
         .clicked()
 }

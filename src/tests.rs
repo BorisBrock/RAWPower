@@ -650,7 +650,7 @@ fn sizes_and_brushes_are_kept() {
     h.drop_at(edge + vec2(50.0, 0.0));
     h.state_mut().painting.brush.size = 12.0;
     h.state_mut().painting.brush.erase = true;
-    h.state_mut().retouch_tool.brush.method = Method::Copy;
+    h.state_mut().retouch_tool.brush.section = crate::retouch::Section::Clone;
     h.state_mut().retouch_tool.sensitivity = 80.0;
     h.run_steps(5);
     assert!(!file.exists(), "not on every step");
@@ -685,7 +685,10 @@ fn sizes_and_brushes_are_kept() {
     assert!(!app.library.advance);
     assert_eq!(app.painting.brush.size, 13.0);
     assert!(!app.painting.brush.erase);
-    assert_eq!(app.retouch_tool.brush.method, Method::Copy);
+    assert_eq!(
+        app.retouch_tool.brush.section,
+        crate::retouch::Section::Clone
+    );
     assert_eq!(app.retouch_tool.sensitivity, 80.0);
 }
 
@@ -7043,6 +7046,47 @@ fn open_retouch(h: &mut Harness<'_, App>) {
     wait_for_spots(h);
 }
 
+fn open_section(h: &mut Harness<'_, App>, name: &str) {
+    h.get_by_label(name).click();
+    h.run_steps(3);
+}
+
+#[test]
+#[ignore]
+fn the_open_section_decides_what_a_click_does() {
+    let mut h = gpu_app(&sky_with_dust(&[[400.0, 300.0]], 7.0));
+    h.state_mut().tools.tab = Tab::Detail;
+    h.run_steps(3);
+    h.get_by_label("Retouch…").click();
+    h.run_steps(3);
+    assert!(h.state().retouch_tool.is_open);
+    wait_for_spots(&mut h);
+    let sections = [
+        ("Cloning", 300.0, Method::Copy),
+        ("Spot removal", 500.0, Method::Heal),
+        ("Healing", 700.0, Method::Heal),
+    ];
+    for (i, (name, x, method)) in sections.into_iter().enumerate() {
+        open_section(&mut h, name);
+        assert_eq!(
+            h.query_by_label("Find dust").is_some(),
+            name == "Spot removal"
+        );
+        let at = on_screen(&h, [x, 500.0]);
+        click(&mut h, at);
+        wait_for_spots(&mut h);
+        assert_eq!(h.state().retouch.len(), i + 1);
+        assert_eq!(h.state().retouch.get()[i].method, method);
+    }
+    // The photo does not stay in high contrast without its checkbox.
+    open_section(&mut h, "Spot removal");
+    h.get_by_label("Show spots").click();
+    h.run_steps(3);
+    assert!(h.state().retouch_tool.show_spots);
+    open_section(&mut h, "AI object removal");
+    assert!(!h.state().retouch_tool.show_spots);
+}
+
 #[test]
 #[ignore]
 fn a_click_removes_a_spot_and_undo_brings_it_back() {
@@ -7214,6 +7258,7 @@ fn dust_is_found_and_follows_the_sensitivity() {
     let dust = [[200.0, 200.0], [500.0, 600.0], [900.0, 300.0]];
     let mut h = gpu_app(&sky_with_dust(&dust, 9.0));
     open_retouch(&mut h);
+    open_section(&mut h, "Spot removal");
     h.get_by_label("Find dust").click();
     h.run_steps(2);
     wait_until(&mut h, |app| app.retouch_tool.search().is_none());
@@ -7313,6 +7358,7 @@ fn dust_is_copied_only_where_it_is_visible() {
         app.loader.as_ref().unwrap().is_complete(path)
     });
     open_retouch(&mut h);
+    open_section(&mut h, "Spot removal");
     h.get_by_label("Find dust").click();
     h.run_steps(2);
     wait_until(&mut h, |app| app.retouch.len() == 2);
@@ -7378,6 +7424,7 @@ fn exported_files_have_no_spots() {
         strength: 100.0,
         method: Method::Heal,
         found: false,
+        fill: None,
     });
     h.state_mut().retouch = spots;
     h.run_steps(3);
@@ -7423,6 +7470,7 @@ fn retouching_a_real_photo() {
     h.run_steps(3);
     h.render().unwrap().save("target/real-spots.png").unwrap();
     h.key_press(Key::V);
+    open_section(&mut h, "Spot removal");
     h.get_by_label("Find dust").click();
     time(&mut h, "find dust");
     h.hover_at(pos2(630.0, 420.0));
@@ -7438,6 +7486,138 @@ fn retouching_a_real_photo() {
     h.key_press(Key::B);
     time(&mut h, "back");
     println!("{} spots", h.state().retouch.len());
+}
+
+#[test]
+#[ignore]
+fn removing_objects_asks_before_downloading() {
+    let folder = Folder::new("no-networks");
+    let mut h = gpu_app(&sky_with_dust(&[[400.0, 300.0]], 7.0));
+    open_retouch(&mut h);
+    open_section(&mut h, "AI object removal");
+    h.run_steps(3);
+    h.get_by_label("Not available on this computer");
+    let ctx = h.ctx.clone();
+    h.state_mut().enable_smart_masks(&ctx, &folder.0);
+    h.run_steps(3);
+    // Nothing happens without the network.
+    let at = on_screen(&h, [400.0, 300.0]);
+    click(&mut h, at);
+    h.run_steps(3);
+    assert!(h.state().retouch.is_empty() && !h.state().retouch_tool.is_removing());
+    h.get_by_label("Download…").click();
+    h.run_steps(3);
+    h.get_by_label("Download the network for removing objects?");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().confirm_smart, None);
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+}
+
+/// `SELECT=x,y,x,y` are two corners around an object in the photo, from 0 to 1. With `PAINT=1`,
+/// a line is painted from one to the other instead. Writes target/remove-*.png.
+/// `RAW_FILE=photo.arw NETWORKS=~/.local/share/raw-power/models cargo test
+/// removing_an_object_from_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn removing_an_object_from_a_real_photo() {
+    let (Some(raw), Some(networks)) = (std::env::var_os("RAW_FILE"), std::env::var_os("NETWORKS"))
+    else {
+        println!("RAW_FILE or NETWORKS not set, skipped");
+        return;
+    };
+    let folder = Folder::new("remove-real");
+    let photo = folder.0.join("a.ARW");
+    fs::copy(raw, &photo).unwrap();
+    let mut h = gpu_harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .enable_smart_masks(&ctx, &PathBuf::from(networks));
+    h.state_mut().open(&ctx, photo.clone());
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&photo)
+    });
+    open_retouch(&mut h);
+    open_section(&mut h, "AI object removal");
+    h.run_steps(3);
+    let paints = std::env::var_os("PAINT").is_some();
+    if paints {
+        h.get_by_label("Paint").click();
+        h.state_mut().retouch_tool.brush.size = 75.0;
+        h.run_steps(3);
+    }
+    let place = std::env::var("SELECT").unwrap_or("0.4,0.4,0.6,0.6".to_owned());
+    let place: Vec<f32> = place.split(',').map(|v| v.parse().unwrap()).collect();
+    let places = [[place[0], place[1]], [place[2], place[3]]].map(Vec2::from);
+    let save = |h: &mut Harness<'_, App>, name: &str| {
+        h.run_steps(5);
+        let file = format!("target/remove-{name}.png");
+        h.render().unwrap().save(file).unwrap();
+    };
+    // Close enough to judge it, without anything on top.
+    let show = |h: &mut Harness<'_, App>, name: &str| {
+        h.hover_at(pos2(5.0, 5.0));
+        h.state_mut().view.set_zoom(0.5);
+        let middle = (places[0] + places[1]) / 2.0;
+        h.state_mut().view.move_to(middle);
+        save(h, name);
+        h.state_mut().view.fit();
+        h.run_steps(5);
+    };
+    let wait = |h: &mut Harness<'_, App>, name: &str| {
+        let start = Instant::now();
+        h.step();
+        let mut slowest = Duration::ZERO;
+        while h.state().retouch_tool.is_removing() {
+            assert!(start.elapsed() < Duration::from_secs(100), "timeout");
+            std::thread::sleep(Duration::from_millis(5));
+            let frame = Instant::now();
+            h.step();
+            slowest = slowest.max(frame.elapsed());
+        }
+        assert_eq!(h.state().warning, None);
+        println!(
+            "{name}: {:.1?}, slowest frame {slowest:.1?}",
+            start.elapsed()
+        );
+        wait_for_spots(h);
+    };
+    show(&mut h, "before");
+    let size = h.state().photo_size().unwrap() * h.state().view.zoom();
+    let button = h.get_by_role_and_label(Role::Button, "Compare").rect();
+    let area = Rect::from_min_max(
+        pos2(311.0, button.bottom() + 9.0),
+        pos2(SIZE.x - WIDTH - 1.0, SIZE.y),
+    );
+    let rect = Rect::from_center_size(area.center(), size);
+    let [from, to] = places.map(|place| rect.lerp_inside(place));
+    drag(&mut h, from, to, Modifiers::NONE);
+    assert!(h.state().retouch_tool.is_removing());
+    save(&mut h, "busy");
+    wait(&mut h, "remove");
+    h.hover_at(area.center());
+    save(&mut h, "done");
+    show(&mut h, "after");
+    h.key_press(Key::N);
+    h.run_steps(2);
+    wait(&mut h, "again");
+    show(&mut h, "again");
+    assert_eq!(h.state().retouch.len(), 1);
+
+    let mut app_spots = h.state().retouch.clone();
+    h.state_mut().save();
+    let app = h.state_mut();
+    app.saver = crate::sidecar::Saver::new(&ctx);
+    let file = crate::sidecar::objects_file(&photo);
+    println!("objects: {} KB", fs::metadata(&file).unwrap().len() / 1000);
+    assert!(crate::sidecar::load(&photo).unwrap().retouch == app_spots);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert!(h.state().retouch != app_spots && h.state().retouch.len() == 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    app_spots = h.state().retouch.clone();
+    assert!(app_spots.is_empty());
 }
 
 /// Writes target/retouch.png and target/retouch-spots.png.
@@ -7474,6 +7654,7 @@ fn retouch_screenshot() {
         .save("target/retouch-spots.png")
         .unwrap();
     h.key_press(Key::V);
+    open_section(&mut h, "Spot removal");
     h.get_by_label("Find dust").click();
     h.run_steps(2);
     wait_until(&mut h, |app| app.retouch_tool.search().is_none());
@@ -7634,6 +7815,7 @@ fn showcase() {
 
     open(&mut h, "tufa.cr2");
     open_retouch(&mut h);
+    open_section(&mut h, "Spot removal");
     press(&mut h, "Find dust");
     h.run_steps(2);
     wait_until(&mut h, |app| app.retouch_tool.search().is_none());

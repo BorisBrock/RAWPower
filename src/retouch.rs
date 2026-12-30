@@ -1,17 +1,27 @@
 //! The tool that removes dust, pimples, scratches and the like: its panel, and what the
-//! mouse does in the photo. `heal` calculates the result, and `retoucher` when.
+//! mouse does in the photo. `heal` calculates the result, and `retoucher` when. Whole objects are
+//! removed by a neural network (`remover`).
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use eframe::egui::{
-    Button, Color32, CursorIcon, Event, Frame, Key, Margin, Modifiers, MouseWheelUnit, Painter,
-    PointerButton, Pos2, Rect, Response, RichText, ScrollArea, Spinner, Stroke, Ui, Vec2, vec2,
+    Align2, Button, Color32, CursorIcon, Event, FontId, Frame, Key, Label, Margin, Modifiers,
+    MouseWheelUnit, Painter, PointerButton, Pos2, ProgressBar, Rect, Response, RichText,
+    ScrollArea, Sense, Spinner, Stroke, StrokeKind, TopBottomPanel, Ui, Vec2, WidgetInfo,
+    WidgetType, vec2,
 };
 
 use crate::{
+    fill::Fill,
     gpu::GpuPhoto,
-    heal::{FAINTEST, Method, RADII, Small, Spot, Spots, UNITS, distance_to_path, to_units},
+    heal::{
+        FAINTEST, Method, Pixels, RADII, Small, Spot, Spots, UNITS, distance_to_path, to_units,
+    },
     layers::{Place, WHEEL_STEP, moves_photo},
+    remover::{Order, Target},
     retoucher::{DustCopier, is_dust},
     slider::SettingSlider,
     theme,
@@ -62,6 +72,36 @@ impl Screen<'_> {
 pub enum Action {
     Done,
     CopyDust,
+    /// Of the network that removes objects.
+    Download,
+    CancelDownload,
+}
+
+/// Whether objects can be removed.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Removing {
+    #[default]
+    Unavailable,
+    Missing,
+    /// From 0 to 1.
+    Downloading(f32),
+    Ready {
+        /// The graphics card cannot be used.
+        slow: bool,
+    },
+}
+
+/// An object that is being removed.
+struct Removal {
+    /// Also decides how the result looks.
+    id: u64,
+    target: Target,
+    /// This one gets a new result.
+    replaces: Option<Arc<Spot>>,
+    /// The network sees the photo with these.
+    before: Spots,
+    /// It has the pixels.
+    is_sent: bool,
 }
 
 /// As a part of the long edge, for a value of the slider. Finer for small spots.
@@ -83,6 +123,11 @@ enum Drag {
     Paint {
         points: Vec<[f64; 2]>,
     },
+    /// A rectangle around an object, on the screen.
+    Select {
+        from: Pos2,
+        to: Pos2,
+    },
     /// `last` is where the pointer was before. It starts to move after a short way.
     Move {
         last: Pos2,
@@ -94,17 +139,50 @@ enum Drag {
     },
 }
 
+/// The parts of the panel. The open one decides what the mouse does in the photo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    Heal,
+    Clone,
+    /// Finds dust, and heals what the user clicks.
+    Spots,
+    /// By a neural network.
+    Objects,
+}
+
+impl Section {
+    pub const ALL: [Self; 4] = [Self::Heal, Self::Clone, Self::Spots, Self::Objects];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Heal => "Healing",
+            Self::Clone => "Cloning",
+            Self::Spots => "Spot removal",
+            Self::Objects => "AI object removal",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Heal => "Repairs pimples, scratches and other small flaws",
+            Self::Clone => "Copies another place exactly as it is, for edges and patterns",
+            Self::Spots => "Finds and removes dust, also in other photos",
+            Self::Objects => "Removes whole objects, and invents what is behind them",
+        }
+    }
+}
+
 /// How new spots are, which stays the same for all photos.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Brush {
-    pub method: Method,
+    pub section: Section,
     /// From 0 to 100.
     pub size: f64,
     pub softness: f64,
 }
 
 pub const USUAL: Brush = Brush {
-    method: Method::Heal,
+    section: Section::Heal,
     size: 28.0,
     softness: 20.0,
 };
@@ -118,6 +196,10 @@ pub struct Retouch {
     pub brush: Brush,
     /// From 0 to 100.
     pub sensitivity: f64,
+    /// Whether objects are painted over instead of selected.
+    pub paints_objects: bool,
+    /// Set by the app.
+    pub removing: Removing,
     /// All others are only about the current photo. A position in its list.
     selected: Option<usize>,
     /// Finds sources, once it is there.
@@ -132,6 +214,7 @@ pub struct Retouch {
     dust: Option<Vec<(f32, Arc<Spot>)>>,
     /// Which of that the user does not want to be removed.
     dismissed: Vec<Arc<Spot>>,
+    removal: Option<Removal>,
 }
 
 impl Default for Retouch {
@@ -141,6 +224,8 @@ impl Default for Retouch {
             show_spots: false,
             brush: USUAL,
             sensitivity: USUAL_SENSITIVITY,
+            paints_objects: false,
+            removing: Removing::Unavailable,
             selected: None,
             small: None,
             drag: None,
@@ -149,6 +234,7 @@ impl Default for Retouch {
             searching: false,
             dust: None,
             dismissed: Vec::new(),
+            removal: None,
         }
     }
 }
@@ -161,11 +247,14 @@ impl Retouch {
             show_spots: self.show_spots,
             brush: self.brush,
             sensitivity: self.sensitivity,
+            paints_objects: self.paints_objects,
+            removing: self.removing,
             searches: self.searches,
             ..Default::default()
         };
     }
 
+    /// The removal of an object goes on.
     pub fn close(&mut self) {
         self.is_open = false;
         self.show_spots = false;
@@ -263,8 +352,97 @@ impl Retouch {
         Some((index, spots.get().get(index)?.clone()))
     }
 
-    /// Uses the next best place that the pixels can come from.
+    fn start_removal(&mut self, target: Target, replaces: Option<Arc<Spot>>, before: Spots) {
+        if !self.can_remove() {
+            return;
+        }
+        let time = SystemTime::now().duration_since(UNIX_EPOCH);
+        self.removal = Some(Removal {
+            id: time.map_or(0, |time| time.as_nanos() as u64),
+            target,
+            replaces,
+            before,
+            is_sent: false,
+        });
+    }
+
+    /// One after the other, as the network works for some seconds.
+    fn can_remove(&self) -> bool {
+        self.removal.is_none() && matches!(self.removing, Removing::Ready { .. })
+    }
+
+    /// Whether the user will probably click an object soon.
+    pub fn is_selecting_objects(&self) -> bool {
+        self.is_open && self.selects_objects() && self.can_remove()
+    }
+
+    pub fn is_removing(&self) -> bool {
+        self.removal.is_some()
+    }
+
+    pub fn stop_removal(&mut self) {
+        self.removal = None;
+    }
+
+    /// What pixels are needed to remove an object: those with these spots.
+    pub fn wanted_pixels(&self) -> Option<(u64, Spots)> {
+        let removal = self.removal.as_ref().filter(|removal| !removal.is_sent)?;
+        Some((removal.id, removal.before.clone()))
+    }
+
+    /// Once they are there.
+    pub fn order(&mut self, id: u64, pixels: Arc<Pixels>) -> Option<Order> {
+        let removal = self.removal.as_mut().filter(|removal| removal.id == id)?;
+        removal.is_sent = true;
+        Some(Order {
+            id,
+            pixels,
+            target: removal.target.clone(),
+        })
+    }
+
+    /// Uses the result of the network.
+    pub fn finish_removal(&mut self, id: u64, fill: Arc<Fill>, spots: &mut Spots) {
+        let Some(removal) = self.removal.take_if(|removal| removal.id == id) else {
+            return;
+        };
+        let index = match removal.replaces {
+            None => {
+                spots.push(Spot::from_fill(fill));
+                spots.len() - 1
+            }
+            Some(old) => {
+                // It may have been deleted, or changed.
+                let is_same = |spot: &Arc<Spot>| spot.fill == old.fill;
+                let Some(index) = spots.get().iter().position(is_same) else {
+                    return;
+                };
+                spots.change(index, |spot| {
+                    let strength = spot.strength;
+                    *spot = Spot {
+                        strength,
+                        ..Spot::from_fill(fill)
+                    };
+                });
+                index
+            }
+        };
+        if self.is_open {
+            self.selected = Some(index);
+        }
+    }
+
+    /// Uses the next best place that the pixels can come from, or invents something else.
     fn next_source(&mut self, spots: &mut Spots) {
+        if let Some((index, spot)) = self.selected(spots)
+            && let Some(fill) = &spot.fill
+        {
+            if !fill.is_lost() {
+                let before = spots.get()[..index].iter().cloned().collect();
+                self.start_removal(Target::Again(fill.clone()), Some(spot), before);
+            }
+            return;
+        }
         let (Some((index, spot)), Some(small)) = (self.selected(spots), self.small.clone()) else {
             return;
         };
@@ -296,7 +474,12 @@ impl Retouch {
         if delete && let Some((index, _)) = self.selected(spots) {
             self.delete(spots, index);
         }
-        pressed(Key::Enter) | pressed(Key::Escape)
+        let (enter, escape) = (pressed(Key::Enter), pressed(Key::Escape));
+        if escape && self.removal.is_some() {
+            self.stop_removal();
+            return false;
+        }
+        enter || escape
     }
 
     fn resize(&mut self, change: f64) {
@@ -317,6 +500,10 @@ impl Retouch {
         let place = screen.to_sensor(at);
         let is_here = |index: &usize| {
             let spot = &spots.get()[*index];
+            if let Some(fill) = &spot.fill {
+                // Otherwise, nothing in this area could be healed.
+                return self.removes_objects() && fill.covers(place);
+            }
             let reach = spot
                 .radius
                 .max(f64::from(GRAB / screen.place.long_edge(at)));
@@ -326,8 +513,29 @@ impl Retouch {
         (selected.into_iter().chain((0..spots.len()).rev())).find(is_here)
     }
 
+    fn choose(&mut self, section: Section) {
+        if self.brush.section != section {
+            self.brush.section = section;
+            self.deselect();
+            // Its checkbox is not there any more.
+            self.show_spots = false;
+        }
+    }
+
+    fn removes_objects(&self) -> bool {
+        self.brush.section == Section::Objects
+    }
+
+    /// Whether the user can only click or drag rectangles.
+    fn selects_objects(&self) -> bool {
+        self.removes_objects() && !self.paints_objects
+    }
+
     fn is_on_source(&self, spots: &Spots, at: Pos2, screen: &Screen) -> bool {
         self.selected(spots).is_some_and(|(_, spot)| {
+            if spot.fill.is_some() {
+                return false;
+            }
             let way = spot.way();
             let place = screen.to_sensor(at);
             let place = [place[0] - way[0], place[1] - way[1]];
@@ -349,12 +557,21 @@ impl Retouch {
             && let Some(index) = self.spot_at(spots, at, screen)
         {
             self.selected = Some(index);
-            Some(Drag::Move {
+            // A removed object fits only there.
+            let can_move = spots.get()[index].fill.is_none();
+            can_move.then_some(Drag::Move {
                 last: at,
                 moving: false,
             })
         } else if screen.is_in_photo(at) {
             self.selected = None;
+            if self.removes_objects() && !self.can_remove() {
+                return;
+            }
+            if self.selects_objects() {
+                self.drag = Some(Drag::Select { from: at, to: at });
+                return;
+            }
             let start = self.last_end.filter(|_| modifiers.shift);
             Some(Drag::Paint {
                 points: start.into_iter().chain([place]).collect(),
@@ -378,6 +595,7 @@ impl Retouch {
                     points.push(place);
                 }
             }
+            Drag::Select { to, .. } => *to = at,
             Drag::Move { last, moving } | Drag::MoveSource { last, moving } => {
                 *moving |= last.distance(at) > CLICK;
                 if *moving && let Some(index) = self.selected {
@@ -404,21 +622,46 @@ impl Retouch {
         self.drag = Some(drag);
     }
 
-    fn release(&mut self, spots: &mut Spots) {
-        let (Some(Drag::Paint { points }), Some(small)) = (self.drag.take(), &self.small) else {
-            return;
+    fn release(&mut self, spots: &mut Spots, screen: &Screen) {
+        let points = match self.drag.take() {
+            Some(Drag::Paint { points }) => points,
+            Some(Drag::Select { from, to }) => {
+                let place = |at| screen.place.to_photo(at).map(|v| v.clamp(0.0, 1.0));
+                let corners = match from.distance(to) > CLICK {
+                    true => [from.min(to), from.max(to)].map(place),
+                    false => [place(from); 2],
+                };
+                self.start_removal(Target::Object(corners), None, spots.clone());
+                return;
+            }
+            _ => return,
         };
         self.last_end = points.last().copied();
+        if self.removes_objects() {
+            let target = Target::Path(points, radius(self.brush.size));
+            self.start_removal(target, None, spots.clone());
+            return;
+        }
+        let Some(small) = &self.small else {
+            return;
+        };
         let mut units: Vec<[i32; 2]> = points.into_iter().map(to_units).collect();
         units.dedup();
+        let (method, softness) = match self.brush.section {
+            Section::Clone => (Method::Copy, self.brush.softness),
+            // There is no slider for it.
+            Section::Spots => (Method::Heal, USUAL.softness),
+            _ => (Method::Heal, self.brush.softness),
+        };
         let spot = Spot {
             points: units,
             source: [0; 2],
             radius: radius(self.brush.size),
-            softness: self.brush.softness,
+            softness,
             strength: 100.0,
-            method: self.brush.method,
+            method,
             found: false,
+            fill: None,
         };
         let source = small.sources(&spot, spots.get())[0];
         spots.push(Spot { source, ..spot });
@@ -448,7 +691,7 @@ impl Retouch {
                         modifiers,
                     } => {
                         if !pressed {
-                            self.release(spots);
+                            self.release(spots, screen);
                         } else if is_here && !moves_photo && is_ready {
                             self.press(spots, *pos, *modifiers, screen);
                         }
@@ -482,9 +725,49 @@ impl Retouch {
             self.delete(spots, index);
         }
         let pointer = response.hover_pos().or(response.interact_pointer_pos());
+        self.paint_removal(ui, area, screen);
         // They would only be in the way of judging the result.
         if ui.rect_contains_pointer(area) || self.drag.is_some() {
             self.paint(ui, area, screen, spots, pointer);
+        }
+    }
+
+    /// What is being removed.
+    fn paint_removal(&self, ui: &Ui, area: Rect, screen: &Screen) {
+        let Some(removal) = &self.removal else {
+            return;
+        };
+        let painter = ui.painter_at(area);
+        let color = theme::accent_on_photo();
+        let middle = match &removal.target {
+            Target::Object(corners) => {
+                let rect = Rect::from_points(&corners.map(|at| screen.place.to_screen(at)));
+                if rect.is_positive() {
+                    paint_rect(&painter, rect, color);
+                }
+                rect.center()
+            }
+            Target::Path(points, radius) => {
+                let path: Vec<Pos2> = points.iter().map(|at| screen.to_screen(*at)).collect();
+                let middle = path[path.len() / 2];
+                paint_outline(
+                    &painter,
+                    &path,
+                    screen.radius(*radius, middle),
+                    color,
+                    false,
+                );
+                middle
+            }
+            Target::Again(fill) => {
+                paint_fill(&painter, fill, screen, color);
+                screen.to_screen(fill.circle().0)
+            }
+        };
+        if area.contains(middle) {
+            painter.circle_filled(middle, 17.0, Color32::from_black_alpha(140));
+            let rect = Rect::from_center_size(middle, Vec2::splat(20.0));
+            Spinner::new().color(theme::ON_PHOTO).paint_at(ui, rect);
         }
     }
 
@@ -500,6 +783,11 @@ impl Retouch {
             ui.ctx().set_cursor_icon(CursorIcon::None);
             return;
         }
+        if let Some(Drag::Select { from, to }) = &self.drag {
+            paint_rect(&painter, Rect::from_two_pos(*from, *to), theme::ON_PHOTO);
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            return;
+        }
         let selected = self.selected(spots);
         for (index, spot) in spots.get().iter().enumerate() {
             if selected
@@ -508,14 +796,24 @@ impl Retouch {
             {
                 continue;
             }
+            let color = theme::ON_PHOTO.gamma_multiply(0.75);
+            if let Some(fill) = &spot.fill {
+                if self.removes_objects() {
+                    paint_fill(&painter, fill, screen, color);
+                }
+                continue;
+            }
             let path = on_screen(&spot.path());
             let radius = screen.radius(spot.radius, path[path.len() / 2]);
-            let color = theme::ON_PHOTO.gamma_multiply(0.75);
             if Rect::from_points(&path).expand(radius).intersects(area) {
                 paint_outline(&painter, &path, radius, color, false);
             }
         }
-        if let Some((_, spot)) = &selected {
+        if let Some((_, spot)) = &selected
+            && let Some(fill) = &spot.fill
+        {
+            paint_fill(&painter, fill, screen, theme::accent_on_photo());
+        } else if let Some((_, spot)) = &selected {
             let (path, way) = (spot.path(), spot.way());
             let source: Vec<[f64; 2]> = (path.iter())
                 .map(|at| [at[0] + way[0], at[1] + way[1]])
@@ -552,7 +850,18 @@ impl Retouch {
             && (self.is_on_source(spots, pointer, screen)
                 || self.spot_at(spots, pointer, screen).is_some())
         {
-            CursorIcon::Grab
+            let at = self.spot_at(spots, pointer, screen);
+            match at.is_some_and(|index| spots.get()[index].fill.is_some()) {
+                true => CursorIcon::PointingHand,
+                false => CursorIcon::Grab,
+            }
+        } else if self.removes_objects() && !self.can_remove() {
+            match self.removal.is_some() {
+                true => CursorIcon::Progress,
+                false => CursorIcon::Default,
+            }
+        } else if self.selects_objects() && screen.is_in_photo(pointer) {
+            CursorIcon::Crosshair
         } else if screen.is_in_photo(pointer) {
             let radius = screen.radius(radius(self.brush.size), pointer);
             let mut path = vec![pointer];
@@ -576,52 +885,156 @@ impl Retouch {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Retouch").size(16.0));
             if !spots.is_empty() {
-                ui.label(dim(&count(spots.len(), "spot")));
+                ui.label(dim(&count(spots.len(), "place")));
             }
             if self.small.is_none() {
                 ui.add(Spinner::new().size(14.0).color(theme::accent()));
             }
         });
-        ui.label(dim("Click a spot to remove it. Paint over larger ones."));
+        ui.label(dim("Choose a tool, then use it in the photo."));
+        // Always in the same place, however long the sections are.
+        let end = Frame::new().inner_margin(Margin {
+            top: 10,
+            ..Margin::ZERO
+        });
+        TopBottomPanel::bottom("end of retouch")
+            .frame(end)
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let size = part_size(ui, 2);
+                    let reset =
+                        ui.add_enabled(!spots.is_empty(), Button::new("Reset").min_size(size));
+                    if reset
+                        .on_hover_text("Take back all retouching of this photo")
+                        .clicked()
+                    {
+                        *spots = Spots::default();
+                        self.dust = None;
+                        self.dismissed.clear();
+                        self.deselect();
+                        self.stop_removal();
+                    }
+                    let done = RichText::new("Done").color(theme::on_accent());
+                    let done = Button::new(done).fill(theme::accent()).min_size(size);
+                    if ui.add(done).on_hover_text("Enter").clicked() {
+                        action = Some(Action::Done);
+                    }
+                });
+            });
         ScrollArea::vertical().show(ui, |ui| {
-            card(ui, |ui| {
-                method_buttons(ui, &mut self.brush.method);
-                size_sliders(ui, &mut self.brush.size, &mut self.brush.softness);
-            });
-            card(ui, |ui| {
-                if self.dust_ui(ui, spots, can_copy) {
-                    action = Some(Action::CopyDust);
+            for section in Section::ALL {
+                let is_open = self.brush.section == section;
+                let is_busy = match section {
+                    Section::Spots => self.searching,
+                    Section::Objects => self.removal.is_some(),
+                    _ => false,
+                };
+                let chosen = section_card(ui, section, is_open, is_busy, |ui| match section {
+                    Section::Heal | Section::Clone => {
+                        ui.label("Click a spot, or paint over it.");
+                        size_sliders(ui, &mut self.brush.size, &mut self.brush.softness);
+                    }
+                    Section::Spots => {
+                        if self.dust_ui(ui, spots, can_copy) {
+                            action = Some(Action::CopyDust);
+                        }
+                    }
+                    Section::Objects => action = self.removal_ui(ui),
+                });
+                if chosen {
+                    self.choose(section);
                 }
-            });
+            }
             if let Some((index, spot)) = self.selected(spots) {
                 card(ui, |ui| self.selected_ui(ui, spots, index, &spot));
             }
-            ui.horizontal(|ui| {
-                let size = half_size(ui);
-                let reset = ui.add_enabled(!spots.is_empty(), Button::new("Reset").min_size(size));
-                if reset.on_hover_text("Remove all spots").clicked() {
-                    *spots = Spots::default();
-                    self.dust = None;
-                    self.dismissed.clear();
-                    self.deselect();
+            let hint = match (self.removes_objects(), self.paints_objects) {
+                (false, _) => {
+                    "Drag a spot or its source to move it, and right-click to delete it.\n\
+                     Shift+click draws a straight line. Shift+wheel changes the size.\n\
+                     Ctrl adds a spot on top of another. Space+drag moves the photo."
                 }
-                let done = RichText::new("Done").color(theme::on_accent());
-                let done = Button::new(done).fill(theme::accent()).min_size(size);
-                if ui.add(done).on_hover_text("Enter").clicked() {
-                    action = Some(Action::Done);
+                (true, false) => {
+                    "Right-click a removed object to bring it back.\n\
+                     Space+drag moves the photo."
                 }
-            });
-            let hint = "Drag a spot or its source to move it, and right-click to delete it.\n\
-                        Shift+click draws a straight line. Shift+wheel changes the size.\n\
-                        Ctrl adds a spot on top of another. Space+drag moves the photo.";
+                (true, true) => {
+                    "Right-click a removed object to bring it back.\n\
+                     Ctrl paints on top of it. Shift+wheel changes the size.\n\
+                     Space+drag moves the photo."
+                }
+            };
             ui.label(dim(hint).size(11.0));
         });
         action
     }
 
+    /// The settings for removing objects.
+    fn removal_ui(&mut self, ui: &mut Ui) -> Option<Action> {
+        let dim = |text: &str| RichText::new(text).color(theme::text_dim());
+        let wide = vec2(ui.available_width(), 26.0);
+        let mut action = None;
+        match self.removing {
+            Removing::Unavailable => {
+                ui.label(dim("Not available on this computer"));
+            }
+            Removing::Missing => {
+                ui.label(dim("The neural network for this must be downloaded once."));
+                if ui.add_sized(wide, Button::new("Download…")).clicked() {
+                    action = Some(Action::Download);
+                }
+            }
+            Removing::Downloading(part) => {
+                ui.label(format!("Downloading… {:.0} %", part * 100.0));
+                ui.add(ProgressBar::new(part).desired_height(6.0));
+                if ui.add_sized(wide, Button::new("Cancel")).clicked() {
+                    action = Some(Action::CancelDownload);
+                }
+            }
+            Removing::Ready { slow } => {
+                ui.horizontal(|ui| {
+                    let size = part_size(ui, 2);
+                    for (name, paints, hint) in [
+                        ("Select", false, "Finds the object that you click"),
+                        ("Paint", true, "Removes everything that you paint over"),
+                    ] {
+                        let button = Button::new(name).min_size(size);
+                        let button = button.selected(self.paints_objects == paints);
+                        if ui.add(button).on_hover_text(hint).clicked() {
+                            self.paints_objects = paints;
+                        }
+                    }
+                });
+                ui.label(match self.paints_objects {
+                    false => "Click an object, or drag a rectangle around it.",
+                    true => "Paint over an object, and over its shadow.",
+                });
+                if self.paints_objects {
+                    size_slider(ui, &mut self.brush.size);
+                }
+                if self.removal.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add(Spinner::new().size(14.0).color(theme::accent()));
+                        ui.label("Removing the object…");
+                    });
+                    let stop = ui.add_sized(wide, Button::new("Stop"));
+                    if stop.on_hover_text("Esc").clicked() {
+                        self.stop_removal();
+                    }
+                }
+                if slow {
+                    ui.label(dim(
+                        "The graphics card cannot be used, so this takes some minutes.",
+                    ));
+                }
+            }
+        }
+        action
+    }
+
     /// Returns true if the user wants to copy it.
     fn dust_ui(&mut self, ui: &mut Ui, spots: &mut Spots, can_copy: bool) -> bool {
-        ui.label("Dust");
         let wide = vec2(ui.available_width(), 26.0);
         let find = Button::new(match self.searching {
             true => "Looking for dust…",
@@ -656,6 +1069,8 @@ impl Retouch {
                 self.apply_sensitivity(spots);
             }
         }
+        ui.label("Click what is left to remove it as well.");
+        size_slider(ui, &mut self.brush.size);
         ui.checkbox(&mut self.show_spots, "Show spots")
             .on_hover_text("Makes everything visible that is a bit brighter or darker (V)");
         let is_possible = can_copy && spots.get().iter().any(|spot| is_dust(spot));
@@ -668,8 +1083,48 @@ impl Retouch {
             .clicked()
     }
 
+    fn selected_fill_ui(&mut self, ui: &mut Ui, spots: &mut Spots, index: usize, fill: &Fill) {
+        ui.label("Removed object");
+        if fill.is_lost() {
+            let text = "What was behind it is missing: the file next to the photo is gone.";
+            ui.label(RichText::new(text).color(theme::text_dim()));
+        } else {
+            let mut strength = spots.get()[index].strength;
+            ui.push_id("selected", |ui| {
+                SettingSlider::new(&mut strength, 0.0..=100.0, "Strength")
+                    .default(100.0)
+                    .one_row(ui);
+            });
+            self.change(spots, index, |spot| spot.strength = strength);
+        }
+        ui.horizontal(|ui| {
+            let half = part_size(ui, 2);
+            let again = Button::new("Try again").min_size(half);
+            let is_possible = self.can_remove() && !fill.is_lost();
+            if (ui.add_enabled(is_possible, again))
+                .on_hover_text("Invent something else (N)")
+                .clicked()
+            {
+                self.next_source(spots);
+            }
+            let delete = Button::new("Delete").min_size(half);
+            if (ui.add(delete))
+                .on_hover_text("Bring the object back")
+                .clicked()
+            {
+                self.delete(spots, index);
+            }
+        });
+    }
+
     fn selected_ui(&mut self, ui: &mut Ui, spots: &mut Spots, index: usize, spot: &Spot) {
+        if let Some(fill) = &spot.fill {
+            self.selected_fill_ui(ui, spots, index, fill);
+            return;
+        }
         ui.label("Selected spot");
+        let hint = "Changes only this one, not those you add next";
+        ui.label(RichText::new(hint).color(theme::text_dim()).size(11.0));
         let mut new = spot.clone();
         method_buttons(ui, &mut new.method);
         let mut size = size(spot.radius).round();
@@ -688,7 +1143,7 @@ impl Retouch {
             *spot = Spot { found, ..new };
         });
         ui.horizontal(|ui| {
-            let half = half_size(ui);
+            let half = part_size(ui, 2);
             let source = Button::new("Other source").min_size(half);
             let hint = "Take the pixels from another place (N)";
             if (ui.add_enabled(self.small.is_some(), source))
@@ -719,39 +1174,106 @@ fn count(count: usize, name: &str) -> String {
     }
 }
 
+/// Shows the settings of a section only while it is open. Returns whether the user has
+/// clicked its title or description.
+fn section_card(
+    ui: &mut Ui,
+    section: Section,
+    is_open: bool,
+    is_busy: bool,
+    settings: impl FnOnce(&mut Ui),
+) -> bool {
+    let outline = match is_open {
+        true => theme::accent(),
+        false => theme::outline(),
+    };
+    outlined_card(ui, outline, |ui| {
+        let width = ui.available_width();
+        let top = ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let (row, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+            let text = RichText::new(section.description());
+            ui.add(Label::new(text.color(theme::text_dim()).size(11.5)).selectable(false));
+            row
+        });
+        let row = top.inner;
+        let area = top.response.rect.expand2(vec2(14.0, 8.0));
+        let id = ui.id().with(("section", section.name()));
+        let response =
+            (ui.interact(area, id, Sense::click())).on_hover_cursor(CursorIcon::PointingHand);
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::RadioButton, true, is_open, section.name())
+        });
+        let is_marked = is_open || response.hovered() || response.has_focus();
+        let color = match is_marked {
+            true => theme::accent(),
+            false => theme::text_dim(),
+        };
+        let circle = row.left_center() + vec2(6.0, 0.0);
+        let painter = ui.painter();
+        painter.circle_stroke(circle, 5.5, Stroke::new(1.5_f32, color));
+        if is_open {
+            painter.circle_filled(circle, 3.0, color);
+        }
+        painter.text(
+            row.left_center() + vec2(20.0, 0.0),
+            Align2::LEFT_CENTER,
+            section.name(),
+            FontId::proportional(14.0),
+            theme::text(),
+        );
+        if is_busy {
+            let middle = row.right_center() - vec2(7.0, 0.0);
+            let rect = Rect::from_center_size(middle, Vec2::splat(14.0));
+            Spinner::new().color(theme::accent()).paint_at(ui, rect);
+        }
+        if is_open {
+            settings(ui);
+        }
+        response.clicked()
+    })
+}
+
 fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    outlined_card(ui, theme::outline(), add);
+}
+
+fn outlined_card<T>(ui: &mut Ui, outline: Color32, add: impl FnOnce(&mut Ui) -> T) -> T {
     Frame::new()
         .fill(theme::panel())
-        .stroke(Stroke::new(1.0_f32, theme::outline()))
+        .stroke(Stroke::new(1.0_f32, outline))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            add(ui);
-        });
+            add(ui)
+        })
+        .inner
 }
 
-/// Of one of two buttons next to each other.
-fn half_size(ui: &Ui) -> Vec2 {
-    let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+/// Of one of some buttons next to each other.
+fn part_size(ui: &Ui, count: usize) -> Vec2 {
+    let gaps = ui.spacing().item_spacing.x * (count - 1) as f32;
+    let width = (ui.available_width() - gaps) / count as f32;
     vec2(width.floor(), 28.0)
 }
 
 fn method_buttons(ui: &mut Ui, method: &mut Method) {
     ui.horizontal(|ui| {
-        let size = half_size(ui);
-        for (name, this, hint) in [
+        let size = part_size(ui, 2);
+        let all = [
             (
                 "Heal",
                 Method::Heal,
                 "Adapts brightness and color to the surroundings: best for nearly everything",
             ),
             (
-                "Copy",
+                "Clone",
                 Method::Copy,
                 "Copies the source as it is, for edges and patterns",
             ),
-        ] {
+        ];
+        for (name, this, hint) in all {
             let button = Button::new(name).selected(*method == this).min_size(size);
             if ui.add(button).on_hover_text(hint).clicked() {
                 *method = this;
@@ -760,10 +1282,14 @@ fn method_buttons(ui: &mut Ui, method: &mut Method) {
     });
 }
 
-fn size_sliders(ui: &mut Ui, size: &mut f64, softness: &mut f64) {
+fn size_slider(ui: &mut Ui, size: &mut f64) {
     SettingSlider::new(size, 0.0..=100.0, "Size")
         .default(USUAL.size)
         .one_row(ui);
+}
+
+fn size_sliders(ui: &mut Ui, size: &mut f64, softness: &mut f64) {
+    size_slider(ui, size);
     SettingSlider::new(softness, 0.0..=100.0, "Softness")
         .default(USUAL.softness)
         .one_row(ui);
@@ -812,11 +1338,33 @@ fn outline(path: &[Pos2], radius: f32) -> Vec<[Pos2; 2]> {
     pieces
 }
 
+/// Visible on every photo.
+fn strokes(color: Color32) -> [Stroke; 2] {
+    let shadow = Stroke::new(3.5_f32, Color32::from_black_alpha(80));
+    [shadow, Stroke::new(1.5_f32, color)]
+}
+
+fn paint_rect(painter: &Painter, rect: Rect, color: Color32) {
+    for stroke in strokes(color) {
+        painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
+    }
+}
+
+fn paint_fill(painter: &Painter, fill: &Fill, screen: &Screen, color: Color32) {
+    let lines = fill.outline();
+    let lines: Vec<[Pos2; 2]> = (lines.into_iter())
+        .map(|line| line.map(|place| screen.to_screen(place)))
+        .collect();
+    for stroke in strokes(color) {
+        for line in &lines {
+            painter.line_segment(*line, stroke);
+        }
+    }
+}
+
 fn paint_outline(painter: &Painter, path: &[Pos2], radius: f32, color: Color32, dashed: bool) {
     let radius = radius.max(2.5);
-    // Visible on every photo.
-    let shadow = Stroke::new(3.5_f32, Color32::from_black_alpha(80));
-    let line = Stroke::new(1.5_f32, color);
+    let [shadow, line] = strokes(color);
     if !dashed && let [at] = path {
         painter.circle_stroke(*at, radius, shadow);
         painter.circle_stroke(*at, radius, line);
@@ -853,7 +1401,7 @@ pub fn copy_status(ui: &mut Ui, copier: &DustCopier) -> bool {
         ui.label(text);
         if is_running {
             let part = copier.done as f32 / copier.total as f32;
-            ui.add(eframe::egui::ProgressBar::new(part).desired_height(6.0));
+            ui.add(ProgressBar::new(part).desired_height(6.0));
         }
         let button = Button::new(if is_running { "Stop" } else { "OK" }).small();
         clicked = ui.add(button).clicked();
@@ -876,6 +1424,7 @@ mod tests {
             strength: 100.0,
             method: Method::Heal,
             found: true,
+            fill: None,
         };
         (strength, Arc::new(spot))
     }
@@ -926,6 +1475,54 @@ mod tests {
             assert_eq!(places(&spots), expected);
         }
         assert_eq!(spots.get()[1].strength, 50.0);
+    }
+
+    #[test]
+    fn objects_are_removed_one_after_the_other() {
+        let (pixels, fill) = crate::fill::tests::example();
+        let (pixels, fill) = (Arc::new(pixels), Arc::new(fill));
+        let mut tool = Retouch {
+            is_open: true,
+            ..Default::default()
+        };
+        let object = || Target::Object([[0.5; 2]; 2]);
+        let mut spots = Spots::default();
+        spots.push(Spot::clone(&dust(10_000, 0.0).1));
+        // Not without the network.
+        tool.start_removal(object(), None, spots.clone());
+        assert!(!tool.is_removing());
+        tool.removing = Removing::Ready { slow: false };
+        tool.start_removal(object(), None, spots.clone());
+        let (id, before) = tool.wanted_pixels().unwrap();
+        assert!(before == spots);
+        tool.start_removal(Target::Path(vec![[0.1; 2]], 0.1), None, spots.clone());
+        assert!(tool.order(id + 1, pixels.clone()).is_none());
+        let order = tool.order(id, pixels.clone()).unwrap();
+        assert!(order.target == object() && tool.wanted_pixels().is_none());
+        // One that was stopped does not matter any more.
+        tool.finish_removal(id + 1, fill.clone(), &mut spots);
+        assert!(tool.is_removing() && spots.len() == 1);
+        tool.finish_removal(id, fill.clone(), &mut spots);
+        assert!(!tool.is_removing() && spots.len() == 2 && tool.selected == Some(1));
+
+        // Another result replaces it, and does not see the first one.
+        tool.change(&mut spots, 1, |spot| spot.strength = 70.0);
+        tool.next_source(&mut spots);
+        let (id, before) = tool.wanted_pixels().unwrap();
+        assert_eq!(before.len(), 1);
+        tool.finish_removal(id, fill.clone(), &mut spots);
+        assert_eq!((spots.len(), spots.get()[1].strength), (2, 70.0));
+
+        // Unless it was deleted, or the user has stopped it.
+        tool.next_source(&mut spots);
+        let (id, _) = tool.wanted_pixels().unwrap();
+        spots.remove(1);
+        tool.finish_removal(id, fill.clone(), &mut spots);
+        assert_eq!(spots.len(), 1);
+        tool.start_removal(object(), None, spots.clone());
+        assert!(!tool.keys(&mut spots, |key| key == Key::Escape));
+        assert!(!tool.is_removing());
+        assert!(tool.keys(&mut spots, |key| key == Key::Escape));
     }
 
     #[test]

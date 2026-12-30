@@ -61,7 +61,7 @@ Your originals are never changed.
 
     Click dust, a pimple or a scratch, and it is gone.
 
-    [Remove spots](guide/retouch.md)
+    [Remove spots and objects](guide/retouch.md)
 
 -   :lucide-crop:{ .lg .middle } __Straighten the horizon__
 

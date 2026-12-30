@@ -7,8 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     brush,
-    heal::Method,
-    retouch,
+    retouch::{self, Section},
     tools::{self, RAIL_WIDTH},
 };
 
@@ -84,7 +83,8 @@ impl Workspace {
             value.map_or(usual, |value| value.clamp(0.0, 100.0))
         };
         let maximized = json.pointer("/window/maximized").and_then(Value::as_bool);
-        let method = json.pointer("/retouch/method").and_then(Value::as_str);
+        // Named like this before there were sections.
+        let section = json.pointer("/retouch/method").and_then(Value::as_str);
         Self {
             window: [
                 size("/window/width", MIN_WINDOW[0], usual.window[0]),
@@ -100,10 +100,12 @@ impl Workspace {
                 ..usual.brush
             },
             retouch: retouch::Brush {
-                method: match method {
-                    Some("Heal") => Method::Heal,
-                    Some("Copy") => Method::Copy,
-                    _ => usual.retouch.method,
+                section: match section {
+                    Some("Heal") => Section::Heal,
+                    Some("Copy") => Section::Clone,
+                    Some("Spots") => Section::Spots,
+                    Some("Remove") => Section::Objects,
+                    _ => usual.retouch.section,
                 },
                 size: percent("/retouch/size", usual.retouch.size),
                 softness: percent("/retouch/softness", usual.retouch.softness),
@@ -128,9 +130,11 @@ impl Workspace {
                 "strength": self.brush.strength,
             },
             "retouch": {
-                "method": match self.retouch.method {
-                    Method::Heal => "Heal",
-                    Method::Copy => "Copy",
+                "method": match self.retouch.section {
+                    Section::Heal => "Heal",
+                    Section::Clone => "Copy",
+                    Section::Spots => "Spots",
+                    Section::Objects => "Remove",
                 },
                 "size": self.retouch.size,
                 "softness": self.retouch.softness,

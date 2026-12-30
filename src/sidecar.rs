@@ -1,8 +1,11 @@
 //! Stores the edits and the rating of a photo in a small JSON file next to it.
 //!
-//! `photo.ARW` gets `photo.ARW.rawpower.json`. The photo is never changed.
+//! `photo.ARW` gets `photo.ARW.rawpower.json`. The photo is never changed. What replaces removed
+//! objects is large, so it is in `photo.ARW.rawpower.objects.json`, and only written when it
+//! changes.
 
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -18,6 +21,7 @@ use crate::{
     color_editor::{ColorEdit, ColorEdits},
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
+    fill::Fill,
     heal::{Method, Spot, Spots},
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
     perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
@@ -76,6 +80,13 @@ pub fn sidecar(photo: &Path) -> PathBuf {
     name.into()
 }
 
+/// Where the pictures are that replace removed objects.
+pub fn objects_file(photo: &Path) -> PathBuf {
+    let mut name = photo.as_os_str().to_owned();
+    name.push(".rawpower.objects.json");
+    name.into()
+}
+
 enum Existing {
     Missing,
     Broken,
@@ -110,18 +121,22 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
         Err(error) => return Err(format!("Could not load the edits: {error}")),
     };
     let edits = content.get("edits");
+    let spots = edits.and_then(|edits| edits.get("retouch")?.as_array());
+    let has_objects = spots.is_some_and(|spots| spots.iter().any(|spot| fill_id(spot).is_some()));
+    let objects = match has_objects {
+        true => read_objects(photo),
+        false => Map::new(),
+    };
     Ok(Edits {
         values: parse_values(edits),
         crop: edits.and_then(|edits| parse_crop(edits.get("crop")?)),
         layers: edits
             .and_then(|edits| edits.get("layers"))
             .map_or_else(Layers::default, parse_layers),
-        retouch: edits
-            .and_then(|edits| edits.get("retouch")?.as_array())
-            .map_or_else(Spots::default, |spots| {
-                let spots = spots.iter().filter_map(parse_spot);
-                spots.map(Arc::new).collect()
-            }),
+        retouch: spots.map_or_else(Spots::default, |spots| {
+            let spots = spots.iter().filter_map(|spot| parse_spot(spot, &objects));
+            spots.map(Arc::new).collect()
+        }),
     })
 }
 
@@ -271,10 +286,97 @@ fn stroke_to_json(stroke: &Stroke) -> Value {
     })
 }
 
-fn parse_spot(spot: &Value) -> Option<Spot> {
+/// The entry in the file with the objects.
+fn fill_id(spot: &Value) -> Option<&str> {
+    spot.get("object")?.as_str()
+}
+
+/// Empty if there are none, or the file is damaged.
+fn read_objects(photo: &Path) -> Map<String, Value> {
+    match read(&objects_file(photo)) {
+        Ok(Existing::Valid(mut content)) => match content.remove("objects") {
+            Some(Value::Object(objects)) => objects,
+            _ => Map::new(),
+        },
+        _ => Map::new(),
+    }
+}
+
+fn write_objects(photo: &Path, objects: Map<String, Value>) -> Result<(), String> {
+    let file = objects_file(photo);
+    let result = match objects.is_empty() {
+        true => fs::remove_file(&file),
+        false => {
+            let content = json!({"version": VERSION, "objects": objects});
+            write(&file, &format!("{content}\n"))
+        }
+    };
+    match result {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(format!("Could not save the removed objects: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Before the edits that need them are saved.
+fn add_objects(photo: &Path, spots: &Spots) -> Result<(), String> {
+    let fills: Vec<&Arc<Fill>> = (spots.get().iter())
+        .filter_map(|spot| spot.fill.as_ref())
+        .collect();
+    if fills.is_empty() {
+        return Ok(());
+    }
+    if let Ok(Existing::Newer) = read(&objects_file(photo)) {
+        return Err(format!("{NEWER}, so they are not overwritten"));
+    }
+    let mut objects = read_objects(photo);
+    let mut has_changed = false;
+    for fill in fills {
+        if let Some(json) = fill.json()
+            && objects.get(&fill.id) != Some(json)
+        {
+            objects.insert(fill.id.clone(), json.clone());
+            has_changed = true;
+        }
+    }
+    match has_changed {
+        true => write_objects(photo, objects),
+        false => Ok(()),
+    }
+}
+
+/// Removes those that the edits do not need any more, also not the ones from before an agent.
+fn remove_unused_objects(photo: &Path, content: &Map<String, Value>) -> Result<(), String> {
+    fn collect<'a>(value: &'a Value, used: &mut BTreeSet<&'a str>) {
+        match value {
+            Value::Object(map) => {
+                used.extend(fill_id(value));
+                map.values().for_each(|value| collect(value, used));
+            }
+            Value::Array(list) => list.iter().for_each(|value| collect(value, used)),
+            _ => {}
+        }
+    }
+    if !matches!(read(&objects_file(photo)), Ok(Existing::Valid(_))) {
+        return Ok(());
+    }
+    let mut used = BTreeSet::new();
+    content.values().for_each(|value| collect(value, &mut used));
+    let mut objects = read_objects(photo);
+    let before = objects.len();
+    objects.retain(|id, _| used.contains(id.as_str()));
+    match objects.len() == before && before > 0 {
+        true => Ok(()),
+        false => write_objects(photo, objects),
+    }
+}
+
+fn parse_spot(spot: &Value, objects: &Map<String, Value>) -> Option<Spot> {
     let number = |name: &str| spot.get(name)?.as_f64();
     let points = |name: &str| brush::points_from_text(spot.get(name)?.as_str()?, i32::MAX / 2);
     let [source] = points("source")?.try_into().ok()?;
+    let fill = fill_id(spot).map(|id| Arc::new(Fill::load(id.to_owned(), objects.get(id))));
     Spot {
         points: points("points")?,
         source,
@@ -282,16 +384,18 @@ fn parse_spot(spot: &Value) -> Option<Spot> {
         softness: number("softness").unwrap_or(0.0),
         strength: number("strength").unwrap_or(100.0),
         method: match spot.get("method").and_then(Value::as_str) {
+            _ if fill.is_some() => Method::Remove,
             Some("copy") => Method::Copy,
             _ => Method::Heal,
         },
         found: spot.get("found").and_then(Value::as_bool) == Some(true),
+        fill,
     }
     .limited()
 }
 
 fn spot_to_json(spot: &Spot) -> Value {
-    json!({
+    let mut json = json!({
         "points": brush::points_to_text(&spot.points),
         "source": brush::points_to_text(&[spot.source]),
         "radius": spot.radius,
@@ -300,9 +404,14 @@ fn spot_to_json(spot: &Spot) -> Value {
         "method": match spot.method {
             Method::Heal => "heal",
             Method::Copy => "copy",
+            Method::Remove => "remove",
         },
         "found": spot.found,
-    })
+    });
+    if let Some(fill) = &spot.fill {
+        json["object"] = fill.id.clone().into();
+    }
+    json
 }
 
 fn layer_to_json(layer: &Layer) -> Value {
@@ -496,6 +605,7 @@ pub fn crop_to_json(crop: &Crop) -> Value {
 }
 
 fn save(photo: &Path, new: &Edits) -> Result<(), String> {
+    add_objects(photo, &new.retouch)?;
     update(photo, |content| insert_edits(content, new))
 }
 
@@ -654,6 +764,7 @@ pub fn authors(photo: &Path) -> [Author; 2] {
 
 /// Saves edits of an AI agent at once.
 pub fn save_from_agent(photo: &Path, new: &Edits) -> Result<(), String> {
+    add_objects(photo, &new.retouch)?;
     update(photo, |content| {
         Part::Edits.change(content, |content| insert_edits(content, new));
     })
@@ -684,6 +795,7 @@ fn update(photo: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> Result<
     let file = sidecar(photo);
     let failed = |error: io::Error| format!("Could not save the edits: {error}");
 
+    let mut is_damaged = false;
     // Keep entries this version does not know.
     let mut content = match read(&file).map_err(failed)? {
         Existing::Valid(content) => content,
@@ -694,19 +806,27 @@ fn update(photo: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> Result<
             let mut backup = file.clone().into_os_string();
             backup.push(".damaged");
             fs::rename(&file, backup).map_err(failed)?;
+            is_damaged = true;
             Map::new()
         }
     };
     content.remove("version");
     change(&mut content);
     if content.is_empty() {
-        return match fs::remove_file(&file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(error)),
-            _ => Ok(()),
-        };
+        match fs::remove_file(&file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
+            _ => {}
+        }
+    } else {
+        content.insert("version".to_owned(), json!(VERSION));
+        let text = format!("{:#}\n", Value::Object(content.clone()));
+        write(&file, &text).map_err(failed)?;
     }
-    content.insert("version".to_owned(), json!(VERSION));
-    write(&file, &format!("{:#}\n", Value::Object(content))).map_err(failed)
+    match is_damaged {
+        // The backup may need them.
+        true => Ok(()),
+        false => remove_unused_objects(photo, &content),
+    }
 }
 
 /// Replaces the file in one step, so that a crash cannot leave half of it.
@@ -736,14 +856,15 @@ pub enum Done {
     Trashed(PathBuf, Result<(), String>),
 }
 
-/// Moves a photo and the file with its edits to the trash of the system.
+/// Moves a photo and the files with its edits to the trash of the system.
 fn trash(photo: &Path) -> Result<(), String> {
     let failed = |error: String| format!("Could not move it to the trash: {error}");
     move_to_trash(photo).map_err(failed)?;
-    let file = sidecar(photo);
-    if file.exists() {
-        // Harmless, and the photo is gone already.
-        let _ = move_to_trash(&file);
+    for file in [sidecar(photo), objects_file(photo)] {
+        if file.exists() {
+            // Harmless, and the photo is gone already.
+            let _ = move_to_trash(&file);
+        }
     }
     Ok(())
 }
@@ -1139,6 +1260,7 @@ mod tests {
                 strength: 55.0,
                 method: Method::Copy,
                 found: false,
+                fill: None,
             };
             let mut edits = Edits::default();
             edits.retouch.push(spot.clone());
@@ -1162,6 +1284,42 @@ mod tests {
             assert_eq!(loaded.get()[0].radius, crate::heal::RADII[1]);
             save(photo, &Edits::default()).unwrap();
             assert!(!sidecar(photo).exists());
+        });
+    }
+
+    #[test]
+    fn removed_objects_are_saved_in_a_file_of_their_own() {
+        with_photo("objects", |photo| {
+            let (_, fill) = crate::fill::tests::example();
+            let mut edits = values(1.0, 0.0);
+            edits.retouch.push(Spot::from_fill(Arc::new(fill)));
+            save(photo, &edits).unwrap();
+            let file = objects_file(photo);
+            let is_lost = |edits: &Edits| edits.retouch.get()[0].fill.as_ref().unwrap().is_lost();
+            let loaded = load(photo).unwrap();
+            assert!(loaded == edits && !is_lost(&loaded));
+            assert!(fs::metadata(sidecar(photo)).unwrap().len() < 1000);
+
+            // An agent removes it, which can be taken back.
+            save_from_agent(photo, &values(2.0, 0.0)).unwrap();
+            assert!(file.exists() && load(photo).unwrap().retouch.is_empty());
+            assert!(restore(photo).unwrap());
+            assert!(!is_lost(&load(photo).unwrap()));
+
+            // Without the file, saving other edits does not forget it.
+            let other = file.with_extension("moved");
+            fs::rename(&file, &other).unwrap();
+            let mut lost = load(photo).unwrap();
+            assert!(is_lost(&lost));
+            lost.values = values(3.0, 0.0).values;
+            save(photo, &lost).unwrap();
+            assert!(!file.exists());
+            fs::rename(&other, &file).unwrap();
+            assert!(!is_lost(&load(photo).unwrap()));
+
+            // Not needed any more.
+            save(photo, &values(1.0, 0.0)).unwrap();
+            assert!(!file.exists() && sidecar(photo).exists());
         });
     }
 

@@ -1254,6 +1254,12 @@ fn lens_params(lens: Option<&Lens>) -> [f32; LENS] {
 }
 
 impl GpuPhoto {
+    /// Whether to swap both sides of the upright photo, and then to flip each of them, to get to
+    /// the sensor.
+    pub fn flips(&self) -> [bool; 3] {
+        self.flips
+    }
+
     /// Size in pixels, after rotation.
     pub fn size(&self) -> Vec2 {
         self.size
