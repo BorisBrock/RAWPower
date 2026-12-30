@@ -13,7 +13,8 @@ struct Params {
     background: vec4f,
     // The viewport's top left corner and size, relative to the cropped photo.
     frame: vec4f,
-    // Square roots of the colour of the haze in Rec. 2020. See local.rs.
+    // Square roots of the colour of the haze in Rec. 2020, and how bright the brightest areas
+    // are, in stops from 1. See local.rs.
     haze: vec4f,
     // 1 if there is a tone curve of the user, the number of color edits, what to
     // draw (see below), and the edit whose colours are shown.
@@ -131,9 +132,12 @@ const VIGNETTE_SOFTNESS = 68u;
 const GRAIN = 69u;
 const GRAIN_SIZE = 70u;
 const LUT_STRENGTH = 71u;
-// 1 for edits from before white balance, highlights, shadows and vibrance were improved,
-// which keep their look.
-const OLD_TOOLS = 75u;
+// Which version of the tools the edits were made with, so that they keep their look. White
+// balance and vibrance were improved in version 2, highlights and shadows in 2 and 3.
+const VERSION = 75u;
+
+// How much more visible structures become for each stop that shadows are brightened.
+const SHADOW_STRUCTURE = 0.5;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
@@ -186,6 +190,11 @@ var<private> sums: Sums;
 // How many stops brighter this pixel is than its surroundings. Highlights and shadows depend
 // on those, which keeps the details in clouds and dark areas.
 var<private> detail: f32 = 0.0;
+// The same without noise and the finest details, and how many stops those add to this pixel.
+var<private> structure: f32 = 0.0;
+var<private> finest: f32 = 0.0;
+// How bright the brightest areas are by now, in stops from 1.
+var<private> white: f32 = 0.0;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -319,6 +328,25 @@ fn lightness_around(place: vec2f, correction: vec4f, offset: vec2f) -> f32 {
         + lightness(color_at(place + mirrored, correction))
         + lightness(color_at(place - mirrored, correction))
     );
+}
+
+// The long edge of the copy of the photo that has no noise and no finest details.
+const SMOOTH_EDGE = 1000.0;
+
+// The luminance of the photo without those.
+fn smooth_light(place: vec2f, correction: vec4f) -> f32 {
+    let size = vec2f(textureDimensions(photo));
+    let level = max(log2(max(size.x, size.y) / SMOOTH_EDGE), 0.0);
+    let offset = 0.5 * exp2(level) / size;
+    var sum = 0.0;
+    // Between the pixels, or they would be visible as squares.
+    for (var i = 0u; i < 4u; i++) {
+        let side = vec2f(vec2u(i & 1u, i >> 1u)) * 2.0 - 1.0;
+        let color = textureSampleLevel(photo, photo_sampler, 0.5 + place + side * offset, level).rgb;
+        let light = max(color, vec3f(0.0)) * correction.w;
+        sum += 0.25 * luminance(select(light, inverse_tone_curve(light), params.flips.w > 0.5));
+    }
+    return sum;
 }
 
 // Linear light at a place relative to the middle, with what `lens` has for it.
@@ -720,8 +748,8 @@ fn change_haze(original: vec3f, guide: vec2f) -> vec3f {
 
 // How many stops a colour is brighter than its surroundings. `guide` turns its brightness
 // into theirs. Strong edges count less and less, or they would get a bright seam.
-fn local_detail(color: vec3f, guide: vec2f) -> f32 {
-    let own = log2(luminance(color) / 0.18);
+fn local_detail(light: f32, guide: vec2f) -> f32 {
+    let own = log2(light / 0.18);
     let above = own - (guide.x * own + guide.y);
     return above / (1.0 + above * above / 2.25);
 }
@@ -755,7 +783,7 @@ fn balance_light(color: vec3f) -> vec3f {
     if temperature == 0.0 && tint == 0.0 {
         return color;
     }
-    if full_value(OLD_TOOLS) > 0.5 {
+    if full_value(VERSION) < 1.5 {
         let warmth = 0.4 * temperature;
         let gains = exp2(vec3f(warmth, -0.4 * tint, -warmth));
         return color * gains / luminance(gains);
@@ -778,20 +806,63 @@ fn from_cones(cones: vec3f) -> vec3f {
     );
 }
 
+// How many stops darker (or brighter) highlights make an area, which is this many stops
+// brighter than 1. The same as in auto.rs.
+fn highlight_change(area: f32) -> f32 {
+    let full = 1.5 * value(HIGHLIGHTS);
+    var change = full * smoothstep(0.5, 1.0, tone(vec3f(exp2(area))));
+    if full < 0.0 {
+        // The brightest areas become white again if they were brighter, but not grey. If
+        // they are far from white, there is no white to keep. One stop below still looks white.
+        let part_of_it = select(smoothstep(1.0, 3.0, -white), min(white / -full, 1.0), white > 0.0);
+        change *= mix(1.0, part_of_it, smoothstep(white - 2.0, white, area));
+    }
+    return change;
+}
+
+// The same for shadows. `own` is the brightness of the place itself.
+fn shadow_change(area: f32, own: f32) -> f32 {
+    let mask = 1.0 - smoothstep(0.0, 0.6, tone(vec3f(exp2(area))));
+    let change = 1.5 * value(SHADOWS) * mask;
+    // Black stays black, or it would look like grey haze.
+    return select(change, change * smoothstep(-10.5, -6.0, own), change > 0.0);
+}
+
+// Highlights and shadows: up to 1.5 stops, on their part of the tones only, as they appear
+// on the screen. The surroundings tell which part that is.
+fn change_ranges(color: vec3f) -> vec3f {
+    let own = log2(luminance(color));
+    let highlights = highlight_change(own - detail);
+    let shadows = shadow_change(own - detail, own - finest);
+    white += highlight_change(white);
+    // The curve of the camera has less contrast for brighter tones, and noise needs none.
+    let clearer = SHADOW_STRUCTURE * max(shadows, 0.0) * structure;
+    return color * exp2(highlights + shadows + clearer);
+}
+
+// As it was in version 2, and without surroundings in version 1.
+fn change_ranges_as_before(color: vec3f) -> vec3f {
+    let around = select(exp2(-detail), 1.0, full_value(VERSION) < 1.5);
+    let before = tone(color * around);
+    let highlight_mask = smoothstep(0.4, 1.0, before);
+    let shadow_mask = 1.0 - smoothstep(0.0, 0.6, before);
+    return color * exp2(1.5 * (value(HIGHLIGHTS) * highlight_mask + value(SHADOWS) * shadow_mask));
+}
+
 // The light tools and the white balance of the current layer.
 fn change_light(original: vec3f, clearer: f32) -> vec3f {
     var color = balance_light(original);
 
     // The light tools scale the whole colour, which keeps its hue.
     color *= exp2(value(EXPOSURE) + clearer);
-
-    // Highlights and shadows: up to 1.5 stops, on their part of the tones only,
-    // as they appear on the screen. The surroundings tell which part that is.
-    let around = select(exp2(-detail), 1.0, full_value(OLD_TOOLS) > 0.5);
-    let before = tone(color * around);
-    let highlight_mask = smoothstep(0.4, 1.0, before);
-    let shadow_mask = 1.0 - smoothstep(0.0, 0.6, before);
-    color *= exp2(1.5 * (value(HIGHLIGHTS) * highlight_mask + value(SHADOWS) * shadow_mask));
+    white += value(EXPOSURE);
+    if value(HIGHLIGHTS) != 0.0 || value(SHADOWS) != 0.0 {
+        if full_value(VERSION) < 2.5 {
+            color = change_ranges_as_before(color);
+        } else {
+            color = change_ranges(color);
+        }
+    }
 
     // Whites and blacks: the same for the ends of the tones. Stronger effects
     // would make some tones darker than those below them.
@@ -838,7 +909,7 @@ fn change_colors(original: vec3f) -> vec4f {
         let high = highest(color);
         let saturation = clamp((high - lowest(color)) / max(high, 1e-5), 0.0, 1.0);
         var vibrance = value(VIBRANCE);
-        if vibrance > 0.0 && full_value(OLD_TOOLS) < 0.5 {
+        if vibrance > 0.0 && full_value(VERSION) > 1.5 {
             vibrance *= 1.0 - 0.5 * skin(color);
         }
         let amount = (1.0 + value(SATURATION)) * (1.0 + vibrance * (1.0 - saturation));
@@ -965,12 +1036,18 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         let guide = textureSampleLevel(guides, photo_sampler, 0.5 + place, 0.0);
         let corners = whole_lens(distance * distortion).w / correction.w;
         clearer = clarity(color * corners, guide.xy);
-        detail = local_detail(color * corners, guide.xy) + clearer;
+        detail = local_detail(luminance(color * corners), guide.xy) + clearer;
+        if sums.ranges != 0.0 {
+            let smooth_color = smooth_light(place, correction);
+            finest = log2(luminance(color) / smooth_color);
+            structure = local_detail(smooth_color * corners, guide.xy);
+        }
         if sums.dehaze != 0.0 {
             color = change_haze(color * corners, guide.zw) / corners;
         }
     }
 
+    white = params.haze.w;
     let shown_layer = u32(params.layering.w);
     var selected = 1.0;
     for (var i = 0u; i <= layer_count(); i++) {

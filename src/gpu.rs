@@ -46,9 +46,9 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 76;
-/// Tells the shader about `Values::old_tools`.
-const OLD_TOOLS: usize = 75;
-const _: () = assert!(SETTINGS.len() <= OLD_TOOLS && OLD_TOOLS < MAX_SETTINGS);
+/// Tells the shader about `Values::version`.
+const VERSION: usize = 75;
+const _: () = assert!(SETTINGS.len() <= VERSION && VERSION < MAX_SETTINGS);
 /// Orientation, visible part, background, frame, haze, what else there is to draw, and the
 /// size of the frame.
 const PLACE: usize = 36;
@@ -512,6 +512,7 @@ impl Renderer {
     pub fn use_surroundings(&self, photo: &mut GpuPhoto, around: &Surroundings) {
         photo.guides = self.upload_guides(around);
         photo.haze = around.haze;
+        photo.white = around.white;
         let denoised = photo.denoised.as_ref().unwrap_or(&photo.plane);
         for target in [&mut photo.main, &mut photo.small] {
             target.bind_group = self.bind_group(
@@ -930,6 +931,7 @@ impl Renderer {
             plane: Plane::new(view),
             guides,
             haze: around.haze,
+            white: around.white,
             denoised: None,
             can_denoise,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -1430,6 +1432,7 @@ pub struct GpuPhoto {
     /// See `Surroundings`.
     guides: wgpu::TextureView,
     haze: Haze,
+    white: f32,
     denoised: Option<Arc<Plane>>,
     can_denoise: Result<(), &'static str>,
     id: u64,
@@ -1488,6 +1491,11 @@ impl GpuPhoto {
 
     pub fn curve(&self) -> ToneCurve {
         self.curve
+    }
+
+    /// See `Surroundings`.
+    pub fn white(&self) -> f32 {
+        self.white
     }
 
     /// The temperature of the light that the camera has assumed. `None` if it is unknown.
@@ -1683,6 +1691,7 @@ impl GpuPhoto {
         let (min, size) = (in_frame.part.min, in_frame.part.size());
         rest[16..20].copy_from_slice(&[min.x, min.y, size.x, size.y]);
         rest[20..23].copy_from_slice(&self.haze.color);
+        rest[23] = self.white;
         rest[28..31].copy_from_slice(&[corner[2], right[2], down[2]]);
         let (place, tables) = rest.split_at_mut(PLACE);
         let (lens, tables) = tables.split_at_mut(LENS);
@@ -1802,7 +1811,7 @@ impl GpuPhoto {
     fn settings(&self, values: &Values) -> [f32; MAX_SETTINGS] {
         let mut settings = [0.0; MAX_SETTINGS];
         settings[..SETTINGS.len()].copy_from_slice(&shader_values(values));
-        settings[OLD_TOOLS] = f32::from(values.old_tools);
+        settings[VERSION] = f32::from(values.version);
         if self.is_preview {
             // Its pixels are bigger, and the camera has already sharpened them.
             settings[SHARPENING] = 0.0;

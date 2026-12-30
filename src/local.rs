@@ -49,6 +49,9 @@ pub struct Surroundings {
     /// grey. The other one does so for the haze and the darkest color.
     pub guides: Vec<[f32; 4]>,
     pub haze: Haze,
+    /// How bright the brightest areas are, in stops from the brightest light that the sensor
+    /// can measure. More if that has been rebuilt.
+    pub white: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -108,7 +111,15 @@ pub fn measure(
             .map(|(clarity, haze)| [clarity[0], clarity[1], haze[0], haze[1]])
             .collect(),
         haze,
+        white: white(pixels.iter().map(|pixel| luminance(*pixel)).collect()),
     }
+}
+
+/// Without the very brightest pixels, which are often lamps or reflections.
+pub fn white(light: Vec<f32>) -> f32 {
+    let skipped = light.len() * 3 / 1000;
+    let last = light.len().saturating_sub(1 + skipped);
+    nth(light, last).max(DARKEST).log2()
 }
 
 fn at_distance(table: &[f32; KNOTS], distance: f32) -> f32 {

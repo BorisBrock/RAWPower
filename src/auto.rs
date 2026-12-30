@@ -65,6 +65,23 @@ const SAMPLES: usize = 600;
 /// Halvings of the range in the search for a slider value; exact enough for its steps.
 const TRIES: usize = 10;
 
+/// What the light tools have to know about a photo.
+#[derive(Clone, Copy)]
+pub struct Tones {
+    pub curve: ToneCurve,
+    /// See `Surroundings`.
+    pub white: f32,
+}
+
+impl Tones {
+    fn of(photo: &GpuPhoto) -> Self {
+        Self {
+            curve: photo.curve(),
+            white: photo.white(),
+        }
+    }
+}
+
 /// Measures photos on the GPU, without waiting for it.
 pub struct Auto {
     renderer: Renderer,
@@ -73,7 +90,7 @@ pub struct Auto {
 
 struct Pending {
     photo: PathBuf,
-    curve: ToneCurve,
+    tones: Tones,
     readback: Readback,
     ready: mpsc::Receiver<bool>,
 }
@@ -95,7 +112,7 @@ impl Auto {
         let (readback, ready) = self.renderer.measure(photo, corners, &values.into());
         self.pending = Some(Pending {
             photo: path.to_owned(),
-            curve: photo.curve(),
+            tones: Tones::of(photo),
             readback,
             ready,
         });
@@ -109,7 +126,7 @@ impl Auto {
             Ok(true) => {
                 let pending = self.pending.take()?;
                 let pixels = pixels(&pending.readback.pixels());
-                Some((pending.photo, Adjustment::find(&pixels, pending.curve)))
+                Some((pending.photo, Adjustment::find(&pixels, pending.tones)))
             }
             Ok(false) | Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending = None;
@@ -136,7 +153,10 @@ pub fn find(
     if !renderer.wait(&done) {
         return Err("The graphics card could not measure the photo".to_owned());
     }
-    Ok(Adjustment::find(&pixels(&readback.pixels()), photo.curve()))
+    Ok(Adjustment::find(
+        &pixels(&readback.pixels()),
+        Tones::of(photo),
+    ))
 }
 
 fn clear(values: &mut Values) {
@@ -171,7 +191,8 @@ pub struct Adjustment {
 
 impl Adjustment {
     /// For a small copy of the photo in linear light.
-    pub fn find(pixels: &[[f32; 3]], curve: ToneCurve) -> Self {
+    pub fn find(pixels: &[[f32; 3]], tones: Tones) -> Self {
+        let curve = tones.curve;
         let mut light: Vec<f32> = pixels.iter().map(|pixel| luminance(*pixel)).collect();
         let mut highest: Vec<f32> = pixels
             .iter()
@@ -190,7 +211,7 @@ impl Adjustment {
         let shown = |adjustment: &Self| -> Vec<f32> {
             let shown = light
                 .iter()
-                .map(|light| lightness(curve.apply(adjustment.light(*light, curve))));
+                .map(|light| lightness(curve.apply(adjustment.light(*light, tones))));
             shown.collect()
         };
 
@@ -246,7 +267,7 @@ impl Adjustment {
 
         let chroma = |pixel: &[f32; 3]| {
             let before = luminance(*pixel);
-            let gain = result.light(before, curve) / before;
+            let gain = result.light(before, tones) / before;
             chroma(pixel.map(|value| curve.apply(value * gain).clamp(0.0, 1.0)))
         };
         let chroma = mean(&pixels.iter().map(chroma).collect::<Vec<f32>>());
@@ -261,6 +282,7 @@ impl Adjustment {
     /// Replaces the values of all sliders in `ADJUSTED`.
     pub fn apply(&self, values: &mut Values) {
         clear(values);
+        values.forget_version();
         // Nobody sees less than that, and round numbers are easier to read.
         values[EXPOSURE] = f64::from((self.exposure * 20.0).round()) / 20.0;
         for (setting, value) in [
@@ -281,13 +303,26 @@ impl Adjustment {
 
     /// What the light tools make of a luminance: the same as `change_light` in
     /// `develop.wgsl`, as far as it is needed here.
-    pub fn light(&self, light: f32, curve: ToneCurve) -> f32 {
+    pub fn light(&self, light: f32, Tones { curve, white }: Tones) -> f32 {
         let tone = |light: f32| curve.apply(light.max(1e-5)).powf(1.0 / 2.2);
         let light = light * self.exposure.exp2();
         let before = tone(light);
-        let highlights = self.highlights / 100.0 * smoothstep([0.4, 1.0], before);
-        let shadows = self.shadows / 100.0 * (1.0 - smoothstep([0.0, 0.6], before));
-        let light = light * (1.5 * (highlights + shadows)).exp2();
+        let (own, white) = (light.max(1e-5).log2(), white + self.exposure);
+        let full = 1.5 * self.highlights / 100.0;
+        let mut highlights = full * smoothstep([0.5, 1.0], before);
+        if full < 0.0 {
+            let part = match white > 0.0 {
+                true => (white / -full).min(1.0),
+                false => smoothstep([1.0, 3.0], -white),
+            };
+            let bright = smoothstep([white - 2.0, white], own);
+            highlights *= 1.0 + (part - 1.0) * bright;
+        }
+        let mut shadows = 1.5 * self.shadows / 100.0 * (1.0 - smoothstep([0.0, 0.6], before));
+        if shadows > 0.0 {
+            shadows *= smoothstep([-10.5, -6.0], own);
+        }
+        let light = light * (highlights + shadows).exp2();
         let after = tone(light);
         let whites = self.whites / 100.0 * smoothstep([0.6, 1.0], after);
         let blacks = self.blacks / 100.0 * (1.0 - smoothstep([0.0, 0.4], after));
@@ -365,12 +400,19 @@ mod tests {
     }
 
     fn find(pixels: &[[f32; 3]]) -> Adjustment {
-        Adjustment::find(pixels, DEFAULT_CURVE)
+        Adjustment::find(pixels, tones(pixels))
+    }
+
+    fn tones(pixels: &[[f32; 3]]) -> Tones {
+        Tones {
+            curve: DEFAULT_CURVE,
+            white: crate::local::white(pixels.iter().map(|pixel| luminance(*pixel)).collect()),
+        }
     }
 
     fn average(pixels: &[[f32; 3]], adjustment: &Adjustment) -> f32 {
         let shown = pixels.iter().map(|pixel| {
-            let light = adjustment.light(luminance(*pixel), DEFAULT_CURVE);
+            let light = adjustment.light(luminance(*pixel), tones(pixels));
             lightness(DEFAULT_CURVE.apply(light))
         });
         mean(&shown.collect::<Vec<f32>>())

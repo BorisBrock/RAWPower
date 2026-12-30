@@ -26,7 +26,7 @@ use crate::{
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
     lut::LutName,
     perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
-    tools::{SETTINGS, UNEDITED, Values},
+    tools::{NEWEST_VERSION, SETTINGS, UNEDITED, Values},
 };
 
 /// Everything the user changed on a photo.
@@ -144,7 +144,6 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
 /// Edits without this entry were made before some tools were improved, and keep their look. A
 /// higher `VERSION` would keep earlier versions of the app from opening any of the edits.
 const TOOLS: &str = "tools";
-const NEW_TOOLS: u64 = 2;
 /// The name of the LUT.
 const LUT: &str = "lut";
 
@@ -152,7 +151,7 @@ const LUT: &str = "lut";
 fn parse_values(edits: Option<&Value>) -> Values {
     let tools = edits.and_then(|edits| edits.get(TOOLS)?.as_u64());
     let mut values = Values {
-        old_tools: tools.is_none_or(|tools| tools < NEW_TOOLS),
+        version: tools.map_or(1, |tools| tools.clamp(1, NEWEST_VERSION.into()) as u8),
         settings: std::array::from_fn(|i| {
             edits
                 .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
@@ -168,7 +167,7 @@ fn parse_values(edits: Option<&Value>) -> Values {
             .map_or(ColorEdits::NONE, parse_color_edits),
         lut: edits.and_then(|edits| LutName::new(edits.get(LUT)?.as_str()?)),
     };
-    values.forget_old_tools();
+    values.forget_version();
     values
 }
 
@@ -181,8 +180,8 @@ fn insert_values(edits: &mut Map<String, Value>, values: &Values) {
             edits.insert(setting.key.to_owned(), json!(value));
         }
     }
-    if values.uses_improved_tools() && !values.old_tools {
-        edits.insert(TOOLS.to_owned(), json!(NEW_TOOLS));
+    if values.uses_improved_tools() && values.version > 1 {
+        edits.insert(TOOLS.to_owned(), json!(values.version));
     } else {
         edits.remove(TOOLS);
     }
@@ -1026,21 +1025,21 @@ mod tests {
             }]}}"#;
             fs::write(sidecar(photo), text).unwrap();
             let mut edits = load(photo).unwrap();
-            assert!(edits.values.old_tools);
+            assert_eq!(edits.values.version, 1);
             // It has none of the improved tools.
-            assert!(!edits.layers.get()[0].values.old_tools);
+            assert_eq!(edits.layers.get()[0].values.version, NEWEST_VERSION);
             edits.values[crate::tools::EXPOSURE] = 1.0;
             save(photo, &edits).unwrap();
             assert_eq!(load(photo).unwrap(), edits);
 
-            edits.values.old_tools = false;
-            save(photo, &edits).unwrap();
-            assert_eq!(load(photo).unwrap(), edits);
-            let text = fs::read_to_string(sidecar(photo)).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(&text).unwrap()["edits"]["tools"],
-                2
-            );
+            for version in [2, 3] {
+                edits.values.version = version;
+                save(photo, &edits).unwrap();
+                assert_eq!(load(photo).unwrap(), edits);
+                let text = fs::read_to_string(sidecar(photo)).unwrap();
+                let saved: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(saved["edits"]["tools"], version);
+            }
         });
     }
 

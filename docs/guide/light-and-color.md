@@ -66,17 +66,19 @@ Contrast
 
 Highlights
 :   Changes the bright areas only, such as the sky. Details stay clear, for example in clouds.
+    White stays white when you drag it to the left.
 
 Shadows
-:   Changes the dark areas only. Their details stay clear, too.
+:   Changes the dark areas only. Their details become clearer when you drag it to the right,
+    while black stays black. To make black brighter as well, use "Blacks".
 
 Whites and Blacks
 :   Change the very ends: the brightest and the darkest areas.
 
 ### Photos from earlier versions { #earlier-versions }
 
-Some tools have been improved: white balance, highlights, shadows and vibrance. Photos that you
-have edited with them before keep their look. For these photos, the tools say "Works as in
+Some tools have been improved: white balance, vibrance, and highlights and shadows, the last two
+even twice. Photos that you have edited with them before keep their look. For these photos, the tools say "Works as in
 earlier versions".
 
 Click "Update" next to it to use the improved tools for the photo and all of its layers. The

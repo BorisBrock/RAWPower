@@ -43,8 +43,8 @@ use crate::{
     theme::{self, Accent, Look, Theme},
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING,
-        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, RAIL_WIDTH, SETTINGS, SHARPENING, Tab,
-        ToolsPanel, UNEDITED, Values, WIDTH,
+        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, SETTINGS,
+        SHARPENING, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
     },
     workspace::{LIBRARY, TOOLS},
 };
@@ -1335,15 +1335,18 @@ fn edits_are_pasted_to_several_photos() {
 fn pasting_some_tools_keeps_the_look_of_the_others() {
     let (mut old, mut new) = (UNEDITED, UNEDITED);
     old[crate::tools::HIGHLIGHTS] = -50.0;
-    old.old_tools = true;
+    old.version = 1;
     new[crate::tools::VIBRANCE] = 20.0;
     let paste = |to, from, tool| crate::tools::with_tools(to, from, &[tool]);
     // The tone stays, so it still has to work as before.
-    assert!(paste(&old, &new, "Vibrance & saturation").old_tools);
-    assert!(!paste(&old, &new, "Tone").old_tools);
-    assert!(!paste(&new, &old, "Tone").old_tools);
-    assert!(paste(&UNEDITED, &old, "Tone").old_tools);
-    assert!(!paste(&UNEDITED, &old, "Sharpening").old_tools);
+    assert_eq!(paste(&old, &new, "Vibrance & saturation").version, 1);
+    assert_eq!(paste(&old, &new, "Tone").version, NEWEST_VERSION);
+    assert_eq!(paste(&new, &old, "Tone").version, NEWEST_VERSION);
+    assert_eq!(paste(&UNEDITED, &old, "Tone").version, 1);
+    assert_eq!(paste(&UNEDITED, &old, "Sharpening").version, NEWEST_VERSION);
+    // Vibrance is the same in both, so the tone can keep its look.
+    let old = Values { version: 2, ..old };
+    assert_eq!(paste(&new, &old, "Tone").version, 2);
 }
 
 #[test]
@@ -6365,7 +6368,7 @@ fn improved_tools_on_a_real_photo() {
             for (setting, value) in settings.iter().filter(|_| i > 0) {
                 values[*setting] = *value;
             }
-            values.old_tools = i == 1;
+            values.version = if i == 1 { 1 } else { NEWEST_VERSION };
             let picture = renderer.export(&loaded, [800, height], uncropped, &values.into());
             for (at, pixel) in picture.unwrap().pixels.iter().enumerate() {
                 let (x, y) = (at as u32 % 800 + 800 * i, at as u32 / 800);
@@ -6375,6 +6378,57 @@ fn improved_tools_on_a_real_photo() {
         result
             .save(format!("target/improved-{name}-{tool}.png"))
             .unwrap();
+    }
+}
+
+/// Writes the photo to `target/light-*.png`: with only the exposure of its saved edits, then also
+/// with highlights and shadows, first as in the version before and then as they are now.
+/// `RAW_FILE=photo.arw cargo test light_on_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn light_on_a_real_photo() {
+    let Some(path) = std::env::var_os("RAW_FILE").map(PathBuf::from) else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let photo = raw::load(&path).unwrap();
+    let renderer = renderer();
+    let loaded = renderer.upload(&photo).unwrap();
+    let size = loaded.size();
+    let (width, height) = match size.x > size.y {
+        true => (1500, (1500.0 * size.y / size.x) as u32),
+        false => ((1500.0 * size.x / size.y) as u32, 1500),
+    };
+    let name = path.file_stem().unwrap().to_string_lossy();
+    let saved = crate::sidecar::load(&path).unwrap().values;
+    let exposure = saved[crate::tools::EXPOSURE];
+    println!("white: {}", loaded.white());
+    for (edit, highlights, shadows) in [
+        ("exposed", 0.0, 0.0),
+        ("shadows", 0.0, 89.0),
+        ("highlights", -100.0, 0.0),
+        ("both", -100.0, 100.0),
+    ] {
+        for old in [true, false] {
+            let mut values = UNEDITED;
+            values[crate::tools::EXPOSURE] = exposure;
+            values[crate::tools::HIGHLIGHTS] = highlights;
+            values[crate::tools::SHADOWS] = shadows;
+            if old {
+                values.version = 2;
+            }
+            let picture = renderer.export(&loaded, [width, height], uncropped, &values.into());
+            let pixels = picture.unwrap().pixels;
+            let bytes = pixels.iter().flatten();
+            let bytes = bytes.map(|v| (v * 255.0).round() as u8).collect();
+            image::RgbImage::from_raw(width, height, bytes)
+                .unwrap()
+                .save(format!(
+                    "target/light-{name}-{edit}-{}.png",
+                    if old { "before" } else { "now" }
+                ))
+                .unwrap();
+        }
     }
 }
 
@@ -6414,19 +6468,57 @@ fn highlights_and_shadows_keep_details() {
         let new = with_settings(&renderer, &photo, |values| values[setting] = value);
         let old = with_settings(&renderer, &photo, |values| {
             values[setting] = value;
-            values.old_tools = true;
+            values.version = 1;
         });
         let [before, new, old] = [&before, &new, &old].map(|pixels| measure(pixels, first));
         assert!(
             new.0 > 0.9 * before.0 && old.0 < 0.75 * before.0,
             "{before:?} {new:?} {old:?}"
         );
-        // As strong as before for the whole area.
-        assert!(
-            (new.1 - before.1).abs() > 0.5 && (new.1 - old.1).abs() < 0.1,
-            "{new:?} {old:?}"
-        );
+        // The whole area changes as well.
+        let change = (new.1 - before.1) * value.signum() as f32;
+        assert!(change > 0.3, "{before:?} {new:?}");
     }
+}
+
+#[test]
+#[ignore]
+fn highlights_and_shadows_keep_white_and_black() {
+    let renderer = &renderer();
+    // Wide steps, in stops from the brightest light.
+    let steps = |brightest: f32| {
+        let photo = grey_photo(|x, _| (brightest - (x / 60) as f32).exp2());
+        let photo = renderer.upload(&photo).unwrap();
+        move |version: u8, highlights: f64, shadows: f64| {
+            let pixels = with_settings(renderer, &photo, |values| {
+                values[crate::tools::HIGHLIGHTS] = highlights;
+                values[crate::tools::SHADOWS] = shadows;
+                values.version = version;
+            });
+            let step = |i: usize| pixels[200 * 600 + 60 * i + 30][0] * 255.0;
+            std::array::from_fn::<f32, 10, _>(step)
+        }
+    };
+    let shown = steps(0.0);
+    let (before, old, new) = (
+        shown(NEWEST_VERSION, 0.0, 0.0),
+        shown(2, -100.0, 100.0),
+        shown(NEWEST_VERSION, -100.0, 100.0),
+    );
+    // White was grey, and black as well.
+    assert!(old[0] < 230.0 && new[0] > 250.0, "{old:?} {new:?}");
+    assert!(new[9] < 0.7 * old[9], "{old:?} {new:?}");
+    // What is between still changes.
+    assert!(new[2] < before[2] - 20.0 && new[5] > before[5] + 20.0);
+    assert!(new.is_sorted_by(|a, b| a > b), "{new:?}");
+
+    // What was brighter than white becomes visible.
+    let shown = steps(1.0);
+    let (before, new) = (
+        shown(NEWEST_VERSION, 0.0, 0.0),
+        shown(NEWEST_VERSION, -100.0, 0.0),
+    );
+    assert!(before[1] > 254.0 && new[1] < 245.0, "{before:?} {new:?}");
 }
 
 #[test]
@@ -6447,10 +6539,10 @@ fn white_balance_reaches_from_lamps_to_daylight() {
         ([0.17, 0.18, 0.24], 1.0),
         ([0.2, 0.25, 0.2], 0.0),
     ] {
-        for old_tools in [false, true] {
+        for version in [NEWEST_VERSION, 1] {
             let mut values = UNEDITED;
-            values.old_tools = old_tools;
-            crate::tools::balance(color, old_tools)
+            values.version = version;
+            crate::tools::balance(color, version)
                 .unwrap()
                 .apply(&mut values);
             assert!(values[5] * sign >= 0.0, "{color:?}");
@@ -6459,7 +6551,7 @@ fn white_balance_reaches_from_lamps_to_daylight() {
             // The old one could not do that much.
             assert_eq!(
                 is_gray,
-                !(old_tools && color == lamp),
+                !(version == 1 && color == lamp),
                 "{color:?} {r} {g} {b}"
             );
         }
@@ -6483,7 +6575,7 @@ fn white_balance_reaches_from_lamps_to_daylight() {
 #[ignore]
 fn vibrance_is_gentle_with_skin() {
     let renderer = renderer();
-    let spread = |color: [f32; 3], vibrance: f64, old_tools: bool| {
+    let spread = |color: [f32; 3], vibrance: f64, version: u8| {
         let photo = Photo {
             pixels: vec![color; 600 * 400],
             ..test_photo(Orientation::Normal)
@@ -6491,17 +6583,17 @@ fn vibrance_is_gentle_with_skin() {
         let photo = renderer.upload(&photo).unwrap();
         let [r, g, b] = with_settings(&renderer, &photo, |values| {
             values[7] = vibrance;
-            values.old_tools = old_tools;
+            values.version = version;
         })[0];
         r.max(g).max(b) - r.min(g).min(b)
     };
     let change = |color, vibrance, old| spread(color, vibrance, old) - spread(color, 0.0, old);
     let (skin, sky) = ([0.45, 0.27, 0.19], [0.19, 0.27, 0.45]);
-    let part = change(skin, 80.0, false) / change(skin, 80.0, true);
+    let part = change(skin, 80.0, NEWEST_VERSION) / change(skin, 80.0, 1);
     assert!((0.4..0.65).contains(&part), "{part}");
     // All others, and less vibrance, are as before.
-    assert_eq!(change(sky, 80.0, false), change(sky, 80.0, true));
-    assert_eq!(change(skin, -80.0, false), change(skin, -80.0, true));
+    assert_eq!(change(sky, 80.0, NEWEST_VERSION), change(sky, 80.0, 1));
+    assert_eq!(change(skin, -80.0, NEWEST_VERSION), change(skin, -80.0, 1));
 }
 
 #[test]
@@ -6537,15 +6629,15 @@ fn tools_of_earlier_versions_can_be_updated() {
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     h.state_mut().tools.tab = Tab::Light;
     h.state_mut().values[3] = -50.0;
-    h.state_mut().values.old_tools = true;
+    h.state_mut().values.version = 1;
     h.run();
     h.get_by_label("Update").click();
     h.run();
-    assert!(!h.state().values.old_tools);
+    assert_eq!(h.state().values.version, NEWEST_VERSION);
     assert_eq!(h.state().values[3], -50.0);
     assert!(h.query_by_label("Update").is_none());
     // Without anything to keep, they are updated anyway.
-    h.state_mut().values.old_tools = true;
+    h.state_mut().values.version = 1;
     h.state_mut().values[3] = 0.0;
     h.run();
     assert_eq!(h.state().values, UNEDITED);
@@ -7372,6 +7464,10 @@ fn auto_adjust_has_the_formulas_of_the_shader() {
         ..test_photo(Orientation::Normal)
     };
     let gpu = renderer.upload(&photo).unwrap();
+    let tones = crate::auto::Tones {
+        curve: photo.curve,
+        white: gpu.white(),
+    };
     for [exposure, highlights, shadows, whites, blacks] in [
         [0.0; 5],
         [1.0, 0.0, 0.0, 0.0, 0.0],
@@ -7379,6 +7475,8 @@ fn auto_adjust_has_the_formulas_of_the_shader() {
         [0.0, 0.0, 0.0, 50.0, -50.0],
         [-1.5, -40.0, 25.0, 50.0, -50.0],
         [2.5, -40.0, 25.0, 50.0, -50.0],
+        [0.0, -100.0, 100.0, 0.0, 0.0],
+        [1.0, 60.0, -60.0, 0.0, 0.0],
     ] {
         let adjustment = Adjustment {
             exposure,
@@ -7396,7 +7494,7 @@ fn auto_adjust_has_the_formulas_of_the_shader() {
             .unwrap();
         for x in 0..256 {
             let light = photo.pixels[x][0].max(1e-5);
-            let expected = photo.curve.apply(adjustment.light(light, photo.curve));
+            let expected = photo.curve.apply(adjustment.light(light, tones));
             let shown = picture.pixels[8 * 256 + x][0];
             let shown = if shown <= 0.04045 {
                 shown / 12.92
