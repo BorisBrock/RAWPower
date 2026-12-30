@@ -8,21 +8,26 @@ use std::{
 use rawler::{
     Orientation,
     decoders::RawDecodeParams,
+    formats::tiff::{IFD, Value},
     imgop::{
         Rect,
         develop::{Intermediate, ProcessingStep, RawDevelop},
-        matrix::{multiply, normalize, pseudo_inverse},
-        xyz::{Illuminant, SRGB_TO_XYZ_D65},
+        matrix::{multiply, multiply_row1, pseudo_inverse},
+        sensor::{Demosaic, SensorType, xtrans::markesteijn::XTransMarkesteijnDemosaic},
     },
+    pixarray::{Color2D, PixF32},
     rawimage::{RawImage, RawImageData, RawPhotometricInterpretation},
     rawsource::RawSource,
+    tags::TiffCommonTag,
 };
 use rayon::prelude::*;
 
 use crate::{
-    jpeg,
+    colors::{self, Look, Matrix, NO_LOOK, Reference, Sensor, compress_gamut, gains},
+    highlights, jpeg,
     lens::{self, IDENTITY, Lens},
-    profile::{DEFAULT_CURVE, ToneCurve, tone_curve},
+    preview,
+    profile::{ToneCurve, tone_curve},
 };
 
 /// A decoded photo in linear sRGB, not yet rotated.
@@ -71,6 +76,9 @@ pub fn size(path: &Path) -> Option<(usize, usize)> {
         let decoder = rawler::get_decoder(&source).ok()?;
         let params = RawDecodeParams::default();
         let raw = decoder.raw_image(&source, &params, true).ok()?;
+        if raw.fuji_rotation_width.is_some() {
+            return None;
+        }
         let area = raw.crop_area.or(raw.active_area).map(|area| area.d);
         let size = area.unwrap_or(raw.dim());
         Some((size.w, size.h))
@@ -106,7 +114,8 @@ pub fn denoised(
     can_denoise(&raw)?;
     let mosaic = mosaic(&raw)?;
     raw.apply_scaling().map_err(|e| e.to_string())?;
-    limit_highlights(&mut raw);
+    let gains = gains(&raw);
+    highlights::rebuild(&mut raw, gains);
     let steps = vec![ProcessingStep::Demosaic, ProcessingStep::CropActiveArea];
     let Intermediate::ThreeColor(mut image) = (RawDevelop { steps })
         .develop_intermediate(&raw)
@@ -114,10 +123,16 @@ pub fn denoised(
     else {
         return Err(UNSUPPORTED.to_owned());
     };
+    // The same as with the noise, or the colours would change.
+    let whole = image.rect();
+    let area = raw
+        .crop_area
+        .or(raw.active_area)
+        .map_or(whole, |crop| crop.adapt(&raw.active_area.unwrap_or(crop)));
+    let look = find_look(&raw, (&image, area), reference(path, &source).as_ref());
 
     let clean = denoise(&mosaic)?;
     let overexposed = overexposed(&mosaic);
-    let gains = [0, 1, 2].map(|color| raw.wb_coeffs[color]);
     let (left, top) = mosaic.offset;
     let width = image.width;
     let rows = image.data.par_chunks_exact_mut(width).skip(top);
@@ -129,21 +144,24 @@ pub fn denoised(
                 // the model.
                 let original = overexposed[y / 2 * (mosaic.width / 2) + x / 2];
                 for color in 0..3 {
-                    let clean = limit_highlight(clean[color], color, *clean, gains);
-                    pixel[color] = clean + (pixel[color] - clean) * original;
+                    pixel[color] = clean[color] + (pixel[color] - clean[color]) * original;
                 }
             }
         });
 
-    // From here on, it is like a file that was never a mosaic.
+    without_mosaic(&mut raw, image);
+    match develop(&raw, |_| look)?.0 {
+        Intermediate::ThreeColor(image) => Ok(image.data),
+        _ => Err(UNSUPPORTED.to_owned()),
+    }
+}
+
+/// From here on, it is like a file that was never a mosaic.
+fn without_mosaic(raw: &mut RawImage, image: Color2D<f32, 3>) {
     raw.photometric = RawPhotometricInterpretation::LinearRaw;
     raw.cpp = 3;
     (raw.width, raw.height) = (image.width, image.height);
     raw.data = RawImageData::Float(image.data.into_flattened());
-    match develop(&raw)? {
-        Intermediate::ThreeColor(image) => Ok(image.data),
-        _ => Err(UNSUPPORTED.to_owned()),
-    }
 }
 
 const UNSUPPORTED: &str = "Not supported for this camera";
@@ -151,7 +169,10 @@ const UNSUPPORTED: &str = "Not supported for this camera";
 fn can_denoise(raw: &RawImage) -> Result<(), &'static str> {
     match &raw.photometric {
         RawPhotometricInterpretation::Cfa(config)
-            if raw.cpp == 1 && config.cfa.width == 2 && config.cfa.is_rgb() =>
+            if raw.cpp == 1
+                && config.cfa.width == 2
+                && config.cfa.is_rgb()
+                && raw.fuji_rotation_width.is_none() =>
         {
             Ok(())
         }
@@ -270,8 +291,12 @@ fn spread(
     result
 }
 
-/// Everything but the sRGB curve: the shader needs linear light.
-fn develop(raw: &RawImage) -> Result<Intermediate, String> {
+/// Everything but the sRGB curve: the shader needs linear light. `find_look` gets the colours
+/// of the sensor.
+fn develop(
+    raw: &RawImage,
+    find_look: impl FnOnce(&Color2D<f32, 3>) -> Look,
+) -> Result<(Intermediate, Look), String> {
     let mut develop = RawDevelop::default();
     let done = [ProcessingStep::Rescale, ProcessingStep::SRgb];
     develop.steps.retain(|step| !done.contains(step));
@@ -284,69 +309,83 @@ fn develop(raw: &RawImage) -> Result<Intermediate, String> {
     let mut image = develop
         .develop_intermediate(raw)
         .map_err(|e| e.to_string())?;
+    let mut look = NO_LOOK;
     if let (Some(matrix), Intermediate::ThreeColor(image)) = (matrix, &mut image) {
+        look = find_look(image);
+        let matrix = multiply(&look.matrix, &matrix);
         image.data.par_iter_mut().for_each(|pixel| {
-            let [r, g, b] = *pixel;
-            *pixel = compress_gamut(matrix.map(|row| row[0] * r + row[1] * g + row[2] * b));
+            *pixel = compress_gamut(multiply_row1(&matrix, pixel));
         });
     }
-    Ok(image)
+    Ok((image, look))
 }
 
 /// White balance and colour matrix in one. `None` if the photo does not have three
 /// colours, or the camera is unknown.
-fn camera_to_srgb(raw: &RawImage) -> Option<[[f32; 3]; 3]> {
+fn camera_to_srgb(raw: &RawImage) -> Option<Matrix> {
     let three_colors = match &raw.photometric {
         RawPhotometricInterpretation::Cfa(config) => config.cfa.is_rgb(),
         _ => raw.cpp == 3,
     };
-    let matrices = &raw.color_matrix;
-    let matrix = matrices
-        .get(&Illuminant::D65)
-        .or_else(|| matrices.values().next())?;
-    let &[a, b, c, d, e, f, g, h, i] = matrix.as_slice() else {
-        return None;
-    };
     if !three_colors {
         return None;
     }
-    let to_camera = multiply(&[[a, b, c], [d, e, f], [g, h, i]], &SRGB_TO_XYZ_D65);
-    let gains = if raw.wb_coeffs[0].is_nan() {
-        [1.0; 3]
-    } else {
-        [0, 1, 2].map(|color| raw.wb_coeffs[color])
-    };
-    let matrix = pseudo_inverse(normalize(to_camera));
+    let matrix = pseudo_inverse(colors::srgb_to_camera(raw)?);
+    let gains = gains(raw);
     Some(matrix.map(|row| [0, 1, 2].map(|color| row[color] * gains[color])))
 }
 
-/// Brings colours that sRGB does not have, such as the light of violet LEDs, close
-/// to its edge. They have negative parts; making those 0 would turn different
-/// colours into the same one.
-///
-/// Works on how far each part is below the highest one: 0 for grey, 1 at the edge of
-/// sRGB. The formula is the one of the ACES gamut compression.
-fn compress_gamut(color: [f32; 3]) -> [f32; 3] {
-    /// Less colourful ones stay as they are.
-    const START: f32 = 0.8;
-    /// This one ends up at the edge.
-    const LIMIT: f32 = 1.4;
-    const POWER: f32 = 1.2;
-    let high = color.into_iter().fold(0.0, f32::max);
-    if high <= 0.0 {
-        return [0.0; 3];
+/// The JPEG made by the camera. `None` if another app has made it.
+fn reference(path: &Path, source: &RawSource) -> Option<Reference> {
+    let software = IFD::new_root(&mut source.reader(), 0)
+        .ok()
+        .and_then(
+            |root| match &root.get_entry(TiffCommonTag::Software)?.value {
+                Value::Ascii(text) => Some(text.strings().join(" ")),
+                _ => None,
+            },
+        );
+    if software.is_some_and(|name| name.contains("Adobe") || name.contains("Lightroom")) {
+        return None;
     }
-    let scale =
-        (LIMIT - START) / (((1.0 - START) / (LIMIT - START)).powf(-POWER) - 1.0).powf(1.0 / POWER);
-    color.map(|value| {
-        let distance = (high - value) / high;
-        if distance <= START {
-            return value;
-        }
-        let above = (distance - START) / scale;
-        let distance = START + scale * above / (1.0 + above.powf(POWER)).powf(1.0 / POWER);
-        (high * (1.0 - distance)).max(0.0)
+    // Then, it still looks fine without.
+    catch_unwind(|| preview::reference(path)).ok().flatten()
+}
+
+/// `area` is the part of the image that belongs to the photo.
+fn find_look(
+    raw: &RawImage,
+    (image, area): (&Color2D<f32, 3>, Rect),
+    reference: Option<&Reference>,
+) -> Look {
+    let find = || {
+        let sensor = Sensor {
+            pixels: &image.data,
+            width: image.width,
+            area,
+            to_srgb: camera_to_srgb(raw)?,
+        };
+        Look::find(&sensor, reference?)
+    };
+    find().unwrap_or(Look {
+        curve: tone_curve(&raw.make, &raw.model),
+        ..NO_LOOK
     })
+}
+
+/// rawler itself would only do this in a simple way.
+fn demosaic_x_trans(raw: &mut RawImage) {
+    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return;
+    };
+    if config.sensor != SensorType::Xtrans {
+        return;
+    }
+    let pixels = PixF32::new_with(raw.data.as_f32().into_owned(), raw.width, raw.height);
+    let area = raw.active_area.unwrap_or(pixels.rect());
+    let method = XTransMarkesteijnDemosaic::new_pass_1();
+    let image = method.demosaic(&pixels, &config.cfa, &config.colors, area);
+    without_mosaic(raw, image);
 }
 
 fn decode(path: &Path) -> Result<Photo, String> {
@@ -357,26 +396,24 @@ fn decode(path: &Path) -> Result<Photo, String> {
         .raw_image(&source, &params, false)
         .map_err(|e| e.to_string())?;
 
-    if let RawPhotometricInterpretation::Cfa(config) = &raw.photometric
-        && config.cfa.width != 2
-    {
-        return Err("This sensor type (such as Fuji X-Trans) is not supported yet.".to_owned());
-    }
-
-    // `raw.orientation` is always Normal in rawler 0.7, so read the metadata.
+    // `raw.orientation` is always Normal in rawler 0.8, so read the metadata.
     let metadata = decoder.raw_metadata(&source, &params).ok();
-    let curve = metadata.as_ref().map_or(DEFAULT_CURVE, |metadata| {
-        tone_curve(&metadata.make, &metadata.model)
-    });
     let orientation = metadata
         .as_ref()
         .and_then(|metadata| metadata.exif.orientation)
         .map_or(Orientation::Normal, Orientation::from_u16);
 
+    let is_mosaic = matches!(raw.photometric, RawPhotometricInterpretation::Cfa(_));
+    let can_denoise = can_denoise(&raw);
     raw.apply_scaling().map_err(|e| e.to_string())?;
-    limit_highlights(&mut raw);
+    let gains = gains(&raw);
+    highlights::rebuild(&mut raw, gains);
+    demosaic_x_trans(&mut raw);
 
-    let image = develop(&raw)?;
+    let (image, look) = develop(&raw, |image| {
+        let reference = reference(path, &source);
+        find_look(&raw, (image, image.rect()), reference.as_ref())
+    })?;
 
     let (width, height) = (image.dim().w, image.dim().h);
     let pixels = match image {
@@ -388,8 +425,11 @@ fn decode(path: &Path) -> Result<Photo, String> {
     };
     let lens = match &metadata {
         // Others may have been corrected already.
-        Some(metadata) if matches!(raw.photometric, RawPhotometricInterpretation::Cfa(_)) => {
-            lens::find(&source, metadata, (width, height), srgb_to_camera(&raw))
+        Some(metadata) if is_mosaic => {
+            let to_camera = colors::srgb_to_camera(&raw).map_or(IDENTITY, |to_camera| {
+                multiply(&to_camera, &pseudo_inverse(look.matrix))
+            });
+            lens::find(&source, metadata, (width, height), to_camera)
         }
         _ => Err("There is no lens data in this photo"),
     };
@@ -398,115 +438,98 @@ fn decode(path: &Path) -> Result<Photo, String> {
         height,
         pixels,
         orientation,
-        curve,
+        curve: look.curve,
         has_curve: false,
         lens,
-        can_denoise: can_denoise(&raw),
-    })
-}
-
-/// The inverse of what rawler does after the white balance.
-fn srgb_to_camera(raw: &RawImage) -> [[f32; 3]; 3] {
-    match raw.color_matrix.get(&Illuminant::D65).map(Vec::as_slice) {
-        Some(&[a, b, c, d, e, f, g, h, i]) => normalize(multiply(
-            &[[a, b, c], [d, e, f], [g, h, i]],
-            &SRGB_TO_XYZ_D65,
-        )),
-        _ => IDENTITY,
-    }
-}
-
-/// Makes overexposed areas white.
-///
-/// There, all colours have the same value, so the white balance would turn them
-/// pink. All other areas keep their colours, even if they are bright.
-fn limit_highlights(raw: &mut RawImage) {
-    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
-        return;
-    };
-    let gains = [0, 1, 2].map(|color| raw.wb_coeffs[color]);
-    if !config.cfa.is_rgb() || !gains.iter().all(|gain| *gain > 0.0) {
-        return;
-    }
-    let lowest = gains.into_iter().fold(f32::INFINITY, f32::min);
-    let (width, height) = (raw.width, raw.height);
-    if let RawImageData::Float(pixels) = &mut raw.data {
-        let source = pixels.clone();
-        let rows = pixels.par_chunks_exact_mut(width).enumerate();
-        rows.for_each(|(y, row)| {
-            // The pattern repeats after two pixels.
-            let colors = [0, 1].map(|y| [0, 1].map(|x| config.cfa.color_at(y, x)));
-            let near_rows = y.saturating_sub(1)..(y + 2).min(height);
-            for (x, value) in row.iter_mut().enumerate() {
-                // Most are too dark to be limited, which saves a lot of time.
-                let color = colors[y % 2][x % 2];
-                if *value * gains[color] <= lowest {
-                    continue;
-                }
-                // The other colours were only measured next to it.
-                let mut highest = [0.0_f32; 3];
-                for y in near_rows.clone() {
-                    for x in x.saturating_sub(1)..(x + 2).min(width) {
-                        let color = colors[y % 2][x % 2];
-                        highest[color] = highest[color].max(source[y * width + x]);
-                    }
-                }
-                *value = limit_highlight(*value, color, highest, gains);
-            }
-        });
-    }
-}
-
-/// Limits a value of the sensor to what is white after the white balance, as far as
-/// another colour is overexposed. `near` has all colours at that place.
-fn limit_highlight(value: f32, color: usize, near: [f32; 3], gains: [f32; 3]) -> f32 {
-    (0..3).fold(value, |value, other| {
-        let limit = gains[other] / gains[color];
-        if limit >= 1.0 || value <= limit {
-            return value;
-        }
-        let t = ((near[other] - 0.85) / (0.98 - 0.85)).clamp(0.0, 1.0);
-        value + (limit - value) * t * t * (3.0 - 2.0 * t)
+        can_denoise,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
+    /// Tells how far the colours are from those of the camera, without and with its look, and
+    /// writes both next to the JPEG to target/looks if `PICTURES` is set.
+    /// `RAW_FOLDER=photos cargo test --release looks_of_real_photos -- --ignored --nocapture`
     #[test]
-    fn overexposed_areas_are_white_after_white_balance() {
-        for gains in [[2.5, 1.0, 1.5], [0.9, 1.0, 2.0]] {
-            let white = [0, 1, 2].map(|i| limit_highlight(1.0, i, [1.0; 3], gains) * gains[i]);
-            assert!(white.iter().all(|v| (v - white[0]).abs() < 1e-6));
+    #[ignore]
+    fn looks_of_real_photos() {
+        let Some(folder) = std::env::var_os("RAW_FOLDER") else {
+            println!("RAW_FOLDER not set, skipped");
+            return;
+        };
+        std::fs::create_dir_all("target/looks").unwrap();
+        let files = std::fs::read_dir(folder).unwrap().flatten();
+        let mut files: Vec<_> = files.map(|file| file.path()).collect();
+        files.sort();
+        for path in files {
+            let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+            if !["arw", "cr2", "cr3", "nef", "raf", "dng", "orf", "rw2"]
+                .iter()
+                .any(|known| extension == *known)
+            {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let start = Instant::now();
+            let photo = load(&path).unwrap();
+            let time = start.elapsed();
+            let source = RawSource::new(&path).unwrap();
+            let reference = reference(&path, &source);
+            println!("{name}: {time:.1?} {:?}", photo.curve);
+            let Some(reference) = reference else {
+                println!("  nothing to compare");
+                continue;
+            };
+            let decoder = rawler::get_decoder(&source).unwrap();
+            let mut raw = decoder
+                .raw_image(&source, &RawDecodeParams::default(), false)
+                .unwrap();
+            raw.apply_scaling().unwrap();
+            demosaic_x_trans(&mut raw);
+            let mut daylight = raw.clone();
+            (daylight.color_matrix)
+                .retain(|light, _| *light == rawler::imgop::xyz::Illuminant::D65);
+            for (title, raw) in [("daylight matrix", &daylight), ("both matrices", &raw)] {
+                let mut line = String::new();
+                develop(raw, |image| {
+                    let sensor = Sensor {
+                        pixels: &image.data,
+                        width: image.width,
+                        area: image.rect(),
+                        to_srgb: camera_to_srgb(raw).unwrap(),
+                    };
+                    line = colors::compare(&sensor, &reference);
+                    NO_LOOK
+                })
+                .unwrap();
+                println!("  {title}: {line}");
+            }
+            if std::env::var_os("PICTURES").is_none() {
+                continue;
+            }
+            let step = photo.width.div_ceil(700);
+            let (width, height) = (photo.width / step, photo.height / step);
+            let jpeg = image::imageops::thumbnail(&reference.image, width as u32, height as u32);
+            let mut picture = image::RgbImage::new(3 * width as u32, height as u32);
+            for (x, y, target) in picture.enumerate_pixels_mut() {
+                let (part, x, y) = (x as usize / width, x as usize % width, y as usize);
+                let pixel = photo.pixels[y * step * photo.width + x * step];
+                let shown = |gain: f32| {
+                    pixel.map(|v| {
+                        (photo.curve.apply(v * gain).min(1.0).powf(1.0 / 2.2) * 255.0) as u8
+                    })
+                };
+                target.0 = match part {
+                    0 => jpeg.get_pixel(x as u32, y as u32).0,
+                    1 => shown(1.0),
+                    _ => shown(0.3),
+                };
+            }
+            picture.save(format!("target/looks/{name}.png")).unwrap();
         }
-    }
-
-    #[test]
-    fn bright_colors_are_not_limited() {
-        // A wall in the light of violet LEDs.
-        let (near, gains) = ([0.16, 0.26, 0.62], [1.66, 1.0, 2.35]);
-        for color in 0..3 {
-            assert_eq!(
-                limit_highlight(near[color], color, near, gains),
-                near[color]
-            );
-        }
-        // Even if blue is overexposed, as it is not the first one to be.
-        assert_eq!(limit_highlight(1.0, 2, [0.3, 0.5, 1.0], gains), 1.0);
-    }
-
-    #[test]
-    fn colors_outside_of_srgb_stay_different() {
-        for color in [[0.0; 3], [0.5; 3], [1.0, 0.5, 0.3], [2.0, 1.5, 1.8]] {
-            assert_eq!(compress_gamut(color), color);
-        }
-        let violet = compress_gamut([0.02, -0.23, 1.94]);
-        let blue = compress_gamut([-0.23, 0.02, 1.94]);
-        assert!(violet[0] > violet[1] && violet[1] > 0.0, "{violet:?}");
-        assert!(blue[1] > blue[0] && blue[0] > 0.0, "{blue:?}");
-        // No jump where a colour gets brighter than white.
-        let [below, above] = [0.999, 1.001].map(|v| compress_gamut([0.01 * v, -0.12 * v, v]));
-        assert!(below.iter().zip(above).all(|(a, b)| (a - b).abs() < 0.01));
     }
 }

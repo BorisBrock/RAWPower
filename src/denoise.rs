@@ -35,7 +35,7 @@ const MODEL: Source = Source {
 pub const MODEL_FILE: &str = "okeinla-1.0.onnx";
 
 /// Increase when the result changes.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// Roughly 50 photos.
 const MAX_CACHE_BYTES: u64 = 4 << 30;
 

@@ -9,11 +9,28 @@ Olympus, Pentax, Leica and others. It uses the library
 | Camera | Status |
 |---|---|
 | Sony A7 III | Tested |
+| Fujifilm with an X-Trans sensor | Works, but without noise reduction |
 | Other cameras supported by rawler | Should work, but not tested |
-| Fujifilm with an X-Trans sensor | Not supported yet |
 
 If your camera causes problems, please
 [report it](https://github.com/BorisBrock/RawPower/issues).
+
+### Colors
+
+RAW files contain a small JPEG made by the camera. Raw Power compares the photo with it, and
+starts with nearly the same brightness and colors. This way, picture styles of the camera
+also have an effect. There are some exceptions:
+
+- If the JPEG is black and white, the photo starts in color, as the RAW data has all colors.
+- If the camera has brightened only parts of the JPEG, those can look darker.
+- Without a useful JPEG, or if an Adobe app has written the file, the photo starts with
+  standard colors.
+
+### Very bright areas
+
+In bright skies and lights, the sensor often loses one or two of the three colors. Raw Power
+rebuilds them from the others and from the surroundings. Lower "Highlights" or "Exposure" to
+see them. Where all three are lost, the photo is white.
 
 ## JPEG
 

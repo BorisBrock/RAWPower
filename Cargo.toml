@@ -20,7 +20,7 @@ png = "0.18"
 pollster = "0.4"
 ravif = { version = "0.13", default-features = false, features = ["threading"] } # "asm" needs nasm.
 raw-power-jxl = { path = "jxl" }
-rawler = "=0.7.2" # Its API may change between minor versions.
+rawler = "=0.8.0" # Its API may change between minor versions.
 rayon = "1.10"
 rfd = "0.15"
 roxmltree = "0.21"
@@ -48,6 +48,7 @@ lto = "thin"
 # Decoding and writing photos is far too slow without optimisation, even while developing.
 [profile.dev.package.rawler]
 opt-level = 3
+overflow-checks = false # Its code for X-Trans sensors needs numbers to wrap around.
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.zune-jpeg]

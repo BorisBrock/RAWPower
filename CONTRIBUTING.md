@@ -22,7 +22,8 @@ Push a tag such as `v1.2.0`. See [`packaging`](packaging/README.md).
 
 Tone curves of cameras and the known colour spaces are lists in
 [`src/profile.rs`](src/profile.rs). A curve can be for one model, or for all
-models of a manufacturer; other cameras use a default curve.
+models of a manufacturer; other cameras use a default curve. RAW files only need them if
+they cannot be compared with the JPEG inside, see [`src/colors.rs`](src/colors.rs).
 
 ## Help
 

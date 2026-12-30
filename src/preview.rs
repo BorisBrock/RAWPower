@@ -16,6 +16,7 @@ use image::{
 use rawler::{decoders::RawDecodeParams, rawsource::RawSource};
 
 use crate::{
+    colors::Reference,
     jpeg,
     profile::{ADOBE_RGB, ColorSpace, DEFAULT_CURVE, SRGB, ToneCurve, tone_curve},
     raw,
@@ -27,6 +28,8 @@ pub const THUMBNAIL_SIZE: u32 = 320;
 /// ones only cost time and memory, as the photo itself is loaded soon.
 const LARGE_MIN: u32 = 1600;
 const LARGE_MAX: u32 = 2560;
+/// Smaller ones often have black bars.
+const REFERENCE_MIN: u32 = 500;
 /// Limits the work on broken files.
 const MAX_DIRECTORIES: usize = 32;
 const MAX_JPEG_BYTES: u64 = 64 << 20;
@@ -68,6 +71,15 @@ pub fn large(path: &Path) -> Option<Large> {
     })
     .ok()
     .flatten()
+}
+
+/// The JPEG in a RAW file, to compare its colours. Not yet rotated.
+pub fn reference(path: &Path) -> Option<Reference> {
+    let found = embedded(path, REFERENCE_MIN).or_else(|| from_rawler(path, REFERENCE_MIN))?;
+    Some(Reference {
+        image: found.image.into_rgb8(),
+        space: found.space,
+    })
 }
 
 struct Embedded {
