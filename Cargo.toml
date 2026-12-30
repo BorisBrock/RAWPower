@@ -46,6 +46,9 @@ needless_range_loop = "allow"
 [profile.release]
 lto = "thin"
 
+[profile.release.package.raw-power-demosaic]
+codegen-units = 1 # A fifth faster.
+
 # Decoding and writing photos is far too slow without optimisation, even while developing.
 [profile.dev.package.rawler]
 opt-level = 3

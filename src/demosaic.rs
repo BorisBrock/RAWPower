@@ -152,6 +152,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn details_of_red_do_not_become_green() {
+        let lines = picture(|x, y| {
+            let light = (1.0 + ((x * 0.8 + y * 1.3).sin())) / 2.0;
+            [0.05 + 0.4 * light, 0.1, 0.05]
+        });
+        let cfa = CFA::new("RGGB");
+        let (_, found) = restore(&lines, SIZE[0], &cfa, GAINS);
+        let errors = found.iter().map(|pixel| (pixel[1] - 0.1).abs());
+        let average = errors.sum::<f32>() / found.len() as f32;
+        assert!(average < 0.003, "{average}");
+    }
+
     /// Compares it with the simple method of rawler: how long it takes, and how close it gets
     /// to photos that were made smaller, so that all colours are known. Higher is better.
     /// `RAW_FOLDER=photos cargo test --release compare_demosaic -- --ignored --nocapture`

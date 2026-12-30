@@ -102,6 +102,8 @@ struct Tile {
     differences: [Plane; 2],
     /// How rough these are.
     roughness: [Plane; 2],
+    /// How far the details of neighbouring colours agree, from 0 to 1.
+    agreement: [Plane; 2],
     detail: Plane,
     scratch: [Plane; 3],
 }
@@ -117,21 +119,20 @@ fn rows(edge: usize) -> impl Iterator<Item = (usize, usize)> {
     (edge..ROWS - edge).map(move |y| (y * STRIDE + edge, STRIDE - 2 * edge))
 }
 
-/// Sum of the (2 `radius` + 1)² values around each one.
-fn sum_around(plane: &mut [f32], scratch: &mut [f32], radius: usize, edge: usize) {
-    let reach = radius as isize;
+/// Sum of 3 × 3 values around each one, which are `distance` pixels apart.
+fn sum_around(plane: &mut [f32], scratch: &mut [f32], distance: usize, edge: usize) {
+    let distance = distance as isize;
     let sum = |from: &[f32], to: &mut [f32], start: usize, length: usize, step: isize| {
         let to = &mut to[start..][..length];
         to.copy_from_slice(at(from, start, 0, length));
-        for i in 1..=reach {
-            let before = at(from, start, -i * step, length);
-            let after = at(from, start, i * step, length);
-            for x in 0..length {
-                to[x] += before[x] + after[x];
-            }
+        let before = at(from, start, -distance * step, length);
+        let after = at(from, start, distance * step, length);
+        for x in 0..length {
+            to[x] += before[x] + after[x];
         }
     };
-    for y in edge - radius..ROWS - edge + radius {
+    let reach = distance.unsigned_abs();
+    for y in edge - reach..ROWS - edge + reach {
         sum(plane, scratch, y * STRIDE + edge, STRIDE - 2 * edge, 1);
     }
     for (start, length) in rows(edge) {
@@ -152,6 +153,7 @@ impl Tile {
             others: [plane(), plane()],
             differences: [plane(), plane()],
             roughness: [plane(), plane()],
+            agreement: [plane(), plane()],
             detail: plane(),
             scratch: [plane(), plane(), plane()],
         }
@@ -212,7 +214,7 @@ impl Tile {
     /// Along rows if `step` is 1, and otherwise along columns.
     fn find_differences(&mut self, direction: usize, step: isize) {
         let values = &self.values;
-        let [agreement, strength, scratch] = &mut self.scratch;
+        let [common, strength, scratch] = &mut self.scratch;
         // Neighbours have different colours, but those next to them the same one.
         for y in 0..ROWS {
             let (margin_x, margin_y) = if step == 1 { (2, 0) } else { (0, 2) };
@@ -232,16 +234,18 @@ impl Tile {
             let own = at(&self.detail, start, 0, length);
             let before = at(&self.detail, start, -step, length);
             let after = at(&self.detail, start, step, length);
-            let agreement = &mut agreement[start..][..length];
+            let common = &mut common[start..][..length];
             let strength = &mut strength[start..][..length];
             for x in 0..length {
-                agreement[x] = own[x] * (before[x] + after[x]) * 0.5;
+                common[x] = own[x] * (before[x] + after[x]) * 0.5;
                 strength[x] = own[x] * own[x];
             }
         }
-        sum_around(agreement, scratch, 2, 5);
+        // Only pixels of the same colour, as others can have much stronger details.
+        sum_around(common, scratch, 2, 5);
         sum_around(strength, scratch, 2, 5);
         let differences = &mut self.differences[direction];
+        let agreement = &mut self.agreement[direction];
         for (start, length) in rows(5) {
             /// Without details, assume that the colours agree.
             const FEW: f32 = 1e-5;
@@ -250,11 +254,13 @@ impl Tile {
             let before = at(values, start, -step, length);
             let after = at(values, start, step, length);
             let detail = at(&self.detail, start, 0, length);
-            let agreement = at(agreement, start, 0, length);
+            let common = at(common, start, 0, length);
             let strength = at(strength, start, 0, length);
+            let agreement = &mut agreement[start..][..length];
             let differences = &mut differences[start..][..length];
             for x in 0..length {
-                let agree = ((agreement[x] + FEW) / (strength[x] + FEW)).clamp(0.0, 1.0);
+                let agree = ((common[x] + FEW) / (strength[x] + FEW)).clamp(0.0, 1.0);
+                agreement[x] = agree;
                 let other = (before[x] + after[x] + agree * detail[x]) * 0.5;
                 differences[x] = (own[x] - other) * signs[x];
             }
@@ -288,13 +294,19 @@ impl Tile {
                     [0, 1, 2].map(|i| at(differences, start, i * step, length)),
                 )
             });
+            let [across, down] = [0, 1].map(|i| at(&self.agreement[i], start, 0, length));
             let green = &mut self.green[start..][..length];
             for x in 0..length {
+                // The differences of neighbours contain the details of the other colour, so they
+                // are no help if green does not have those. It would get dots.
+                let agree = (3.0 * across[x].max(down[x])).min(1.0);
+                let [next_weight, far_weight] = [WEIGHTS[1] * agree, WEIGHTS[2] * agree];
+                let near_weight = 1.0 - next_weight - far_weight;
                 let (mut sum, mut weights) = (0.0, 0.0);
                 for (roughness, [near, next, far]) in &sides {
                     let weight = 1.0 / (1e-6 + roughness[x] * roughness[x]);
                     let difference =
-                        near[x] * WEIGHTS[0] + next[x] * WEIGHTS[1] + far[x] * WEIGHTS[2];
+                        near[x] * near_weight + next[x] * next_weight + far[x] * far_weight;
                     sum += weight * difference;
                     weights += weight;
                 }
