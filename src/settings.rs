@@ -78,7 +78,7 @@ struct Entry {
     content: Content,
 }
 
-const ENTRIES: [Entry; 8] = [
+const ENTRIES: [Entry; 9] = [
     Entry {
         name: "Theme",
         keywords: "appearance dark light mode color colour",
@@ -108,6 +108,12 @@ const ENTRIES: [Entry; 8] = [
         keywords: "cache folder clean clear delete disk space noise reduction",
         group: Group::Storage,
         content: Content::Cache(1),
+    },
+    Entry {
+        name: "Merged photos",
+        keywords: "cache folder clean clear delete disk space hdr stack",
+        group: Group::Storage,
+        content: Content::Cache(2),
     },
     Entry {
         name: "Online help",
@@ -226,18 +232,17 @@ pub struct SettingsDialog {
     is_open: bool,
     group: Group,
     search: String,
-    caches: [Cache; 2],
+    caches: [Cache; 3],
     sender: mpsc::Sender<Measured>,
     measured: mpsc::Receiver<Measured>,
 }
 
 impl SettingsDialog {
     /// Uses the settings from `file`, and saves changes there. The others are
-    /// the folders of the caches.
+    /// the folders for thumbnails, denoised and merged photos.
     pub fn new(
         file: Option<PathBuf>,
-        thumbnails: Option<PathBuf>,
-        denoised: Option<PathBuf>,
+        [thumbnails, denoised, merged]: [Option<PathBuf>; 3],
     ) -> Self {
         let json = file.as_ref().and_then(|file| fs::read(file).ok());
         let json = json.and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -267,6 +272,11 @@ impl SettingsDialog {
                     denoised,
                     "bin",
                     "Up to 4 GB. Photos are denoised again when you open them, which takes a while.",
+                ),
+                cache(
+                    merged,
+                    "bin",
+                    "Up to 4 GB. They are merged again when you open them, which takes a while.",
                 ),
             ],
             sender,

@@ -9,6 +9,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Open a folder | ++ctrl+o++ |
 | Import photos | ++ctrl+i++ |
 | Export | ++ctrl+e++ |
+| Merge the selected photos, or change a merged one | ++ctrl+m++ |
 | Open this help | ++f1++ |
 | Open the settings | ++ctrl+comma++ |
 | Search the tools, or the settings while they are open | ++ctrl+f++ |
@@ -17,10 +18,12 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 
 ## Photos
 
-| Action | Keys |
+| Action | Keys or mouse |
 |---|---|
 | Previous or next photo | ++arrow-left++ ++arrow-right++ |
 | One row up or down | ++arrow-up++ ++arrow-down++ |
+| Select several photos | ++ctrl++ and click, or ++shift++ and click for all up to there |
+| Select only the open photo again | ++esc++ |
 | Give 1 to 5 stars | ++1++ to ++5++ |
 | Remove the stars | ++0++ |
 | Reject, or take it back | ++x++ |
@@ -28,7 +31,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Copy edits | ++ctrl+c++ |
 | Paste edits | ++ctrl+v++ |
 | Paste edits to several photos | ++ctrl+shift+v++ |
-| Rate, reject, copy, paste, reset or export | Right-click in the list |
+| Rate, reject, merge, copy, paste, reset or export | Right-click in the list |
 
 ## Import
 

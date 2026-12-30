@@ -42,6 +42,12 @@ them. There are some limits:
 - The color spaces sRGB, Adobe RGB and Display P3 are supported. Others are shown
   as sRGB.
 
+## Merged photos
+
+Several exposures can be [merged to an HDR photo](../guide/merge.md). It works like a RAW photo, but
+without noise reduction. All of its photos must have the same size, and be either RAW photos or
+JPEGs. They must also tell their exposure, as photos from cameras do.
+
 ## RAW and JPEG together
 
 If a RAW photo and a JPEG in the same folder have the same name, only the RAW

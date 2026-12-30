@@ -34,6 +34,7 @@ use crate::{
     library, lines, lock,
     lut::{LutName, Luts},
     mcp::{Tools, text},
+    merged,
     perspective::{ASSUMED_FOCAL, Perspective},
     preview, raw,
     resize::limited,
@@ -56,7 +57,8 @@ const MOST_BYTES: usize = 600_000;
 const PATIENCE: Duration = Duration::from_secs(35);
 
 const INSTRUCTIONS: &str = "\
-Raw Power develops RAW photos and JPEGs. Edits are saved next to each photo; the photos themselves \
+Raw Power develops RAW photos and JPEGs, and HDR photos that the user has merged from them \
+(.rawpower). Edits are saved next to each photo; the photos themselves \
 never change. Name photos as list_photos does.
 
 A good way to develop a folder:
@@ -108,6 +110,7 @@ pub struct Files {
     pub lock: PathBuf,
     pub thumbnails: Option<PathBuf>,
     pub denoised: Option<PathBuf>,
+    pub merged: Option<PathBuf>,
     pub model: PathBuf,
     /// The folder with the LUTs.
     pub luts: PathBuf,
@@ -175,7 +178,9 @@ impl Agent {
 
     fn find_photo(&self, name: &str) -> Result<PathBuf, String> {
         let path = self.find(name)?;
-        if path.is_file() && (library::is_raw(&path) || jpeg::is_jpeg(&path)) {
+        if path.is_file()
+            && (library::is_raw(&path) || jpeg::is_jpeg(&path) || merged::is_merged(&path))
+        {
             Ok(path)
         } else {
             Err(format!("“{name}” is not a photo"))
@@ -589,7 +594,7 @@ impl Agent {
     }
 
     fn check_denoise(&mut self, path: &Path) -> Result<(), String> {
-        if jpeg::is_jpeg(path) {
+        if !library::is_raw(path) {
             return Err("“denoise” only works with RAW photos".to_owned());
         }
         match self.denoiser()?.status(path, false) {
@@ -619,7 +624,7 @@ impl Agent {
         self.each(&photos, stop, |agent, path| {
             let mut edits = agent.own_edits(path, arguments)?;
             edits.values = values;
-            if jpeg::is_jpeg(path) {
+            if !library::is_raw(path) {
                 edits.values[DENOISE] = 0.0;
             }
             agent.save(path, &edits)?;

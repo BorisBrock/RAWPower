@@ -42,6 +42,12 @@ DSC00412.ARW.rawpower.json
 If an [AI agent](../guide/ai-agents.md) has changed a photo, the file also has an entry `agent`.
 It keeps what was there before, so that the agent can take its changes back.
 
+## Merged photos
+
+A [merged photo](../guide/merge.md) is a small file with the ending `.rawpower`, such as
+`DSC00412-HDR.rawpower`. Keep it in the same folder as the photos it was made of, and do not
+rename those. It has its own file with edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
+
 ## Files of the app
 
 === "Linux"
@@ -58,6 +64,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Your [LUTs](../guide/effects.md#luts) | `~/.local/share/raw-power/luts` |
     | Thumbnails | `~/.cache/raw-power/thumbnails` |
     | Denoised photos | `~/.cache/raw-power/denoised` |
+    | Pixels of merged photos | `~/.cache/raw-power/merged` |
 
 === "Windows"
 
@@ -73,6 +80,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Your [LUTs](../guide/effects.md#luts) | `%APPDATA%\raw-power\luts` |
     | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
     | Denoised photos | `%LOCALAPPDATA%\raw-power\denoised` |
+    | Pixels of merged photos | `%LOCALAPPDATA%\raw-power\merged` |
 
 === "macOS"
 
@@ -88,6 +96,7 @@ It keeps what was there before, so that the agent can take its changes back.
     | Your [LUTs](../guide/effects.md#luts) | `~/Library/Application Support/raw-power/luts` |
     | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
     | Denoised photos | `~/Library/Caches/raw-power/denoised` |
+    | Pixels of merged photos | `~/Library/Caches/raw-power/merged` |
 
 You can delete any of these while the app is closed. It then starts with the
 default settings, or makes the files again. The networks have to be downloaded again. The LUTs

@@ -467,6 +467,8 @@ pub const GRAIN_SIZE: usize = 70;
 pub const LUT_STRENGTH: usize = 71;
 pub const TEXTURE: usize = 72;
 pub const GLOW: usize = 73;
+pub const TONE_MAPPING: usize = 74;
+pub const TONE_DETAIL: usize = 75;
 const GRADING_SETTINGS: [usize; 14] = [
     53,
     54,
@@ -494,11 +496,13 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
     }
     settings
 };
+/// The tone mapping of new HDR photos.
+pub const NEW_HDR: f64 = 75.0;
 /// What the button sets it to.
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 74] = [
+pub const SETTINGS: [Setting; 76] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -631,6 +635,8 @@ pub const SETTINGS: [Setting; 74] = [
         "skin smooth soft pores wrinkles fine details",
     ),
     Setting::amount("glow", "Intensity", ""),
+    Setting::amount("tone_mapping", "Strength", "compress range"),
+    Setting::percent("tone_mapping_detail", "Details", "local contrast structure"),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -983,7 +989,7 @@ const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// layout of the panel.
 const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
 
-const TOOLS: [Tool; 22] = [
+const TOOLS: [Tool; 23] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -993,6 +999,14 @@ const TOOLS: [Tool; 22] = [
             EXPOSURE, BRIGHTNESS, CONTRAST, HIGHLIGHTS, SHADOWS, WHITES, BLACKS,
         ]),
     ),
+    Tool::new(
+        "Tone mapping",
+        Tab::Light,
+        false,
+        "hdr dynamic range compress contrast bright dark merge",
+        Content::Settings(&[TONE_MAPPING, TONE_DETAIL]),
+    )
+    .hint("Makes very bright and very dark areas visible at the same time"),
     Tool::new(
         "Tone curve",
         Tab::Light,
@@ -1190,7 +1204,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 22] = [
+const AGENT_NOTES: [(&str, &str); 24] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1232,6 +1246,11 @@ const AGENT_NOTES: [(&str, &str); 22] = [
     ("grain", "Like film. 25 is subtle"),
     ("grain_size", "Positive is coarser. Only with grain"),
     ("lut_strength", "Only with a LUT"),
+    (
+        "tone_mapping",
+        "Brings very bright and very dark areas together. For merged HDR photos, 75 is usual",
+    ),
+    ("tone_mapping_detail", "Only with tone_mapping"),
 ];
 
 /// All settings by tool, for AI agents.

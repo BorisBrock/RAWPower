@@ -63,6 +63,14 @@ Your originals are never changed.
 
     [Remove spots and objects](guide/retouch.md)
 
+-   :lucide-layers-2:{ .lg .middle } __Merge exposures__
+
+    ---
+
+    Make one HDR photo of several, with details in the sky and in the shade.
+
+    [Merge photos to HDR](guide/merge.md)
+
 -   :lucide-crop:{ .lg .middle } __Straighten the horizon__
 
     ---

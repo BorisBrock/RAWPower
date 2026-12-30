@@ -674,18 +674,27 @@ const ROWS_PER_CHUNK: usize = 64;
 
 /// Failing to write the cache only costs time, so errors are ignored.
 fn store(file: &Path, image: &Image) {
-    let chunks: Vec<Vec<u8>> = image
-        .pixels
-        .par_chunks(image.width * ROWS_PER_CHUNK)
-        .map(|pixels| compress(pixels, image.width))
+    write(file, &pack(image.width, &image.pixels));
+}
+
+/// In the form `parse` reads.
+pub fn pack(width: usize, pixels: &[[f32; 3]]) -> Vec<u8> {
+    let chunks: Vec<Vec<u8>> = pixels
+        .par_chunks(width * ROWS_PER_CHUNK)
+        .map(|pixels| compress(pixels, width))
         .collect();
     let mut bytes = MAGIC.to_vec();
-    bytes.extend((image.width as u32).to_le_bytes());
-    bytes.extend((image.pixels.len() as u32).to_le_bytes());
+    bytes.extend((width as u32).to_le_bytes());
+    bytes.extend((pixels.len() as u32).to_le_bytes());
     for chunk in chunks {
         bytes.extend((chunk.len() as u32).to_le_bytes());
         bytes.extend(chunk);
     }
+    bytes
+}
+
+/// Failing to write to a cache only costs speed.
+pub fn write(file: &Path, bytes: &[u8]) {
     // Renamed, so that nobody ever reads a half-written file.
     let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
     if fs::write(&temporary, bytes)
@@ -697,16 +706,19 @@ fn store(file: &Path, image: &Image) {
 }
 
 fn restore(file: &Path) -> Option<Image> {
+    parse(&read(file)?)
+}
+
+pub fn read(file: &Path) -> Option<Vec<u8>> {
     let bytes = fs::read(file).ok()?;
-    let image = parse(&bytes)?;
     // Those used last are the last to be deleted.
     if let Ok(file) = File::options().append(true).open(file) {
         let _ = file.set_modified(SystemTime::now());
     }
-    Some(image)
+    Some(bytes)
 }
 
-fn parse(bytes: &[u8]) -> Option<Image> {
+pub fn parse(bytes: &[u8]) -> Option<Image> {
     let number = |bytes: &mut &[u8]| {
         let (number, rest) = bytes.split_first_chunk::<4>()?;
         *bytes = rest;

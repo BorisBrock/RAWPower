@@ -197,6 +197,16 @@ impl Loader {
         }
     }
 
+    /// Loads a photo again, as its file has changed.
+    pub fn forget(&mut self, path: &Path) {
+        let mut queue = self.shared.lock();
+        self.full.remove(path);
+        self.previews.remove(path);
+        queue.full.remove(path);
+        queue.previews.remove(path);
+        self.shared.wake.notify_all();
+    }
+
     /// Whether loading has finished, so that `get` does not return a preview.
     pub fn is_complete(&self, path: &Path) -> bool {
         self.full.contains_key(path)

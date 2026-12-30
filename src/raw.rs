@@ -27,7 +27,7 @@ use crate::{
     demosaic::demosaic,
     highlights, jpeg,
     lens::{self, IDENTITY, Lens},
-    preview,
+    merged, preview,
     profile::{ToneCurve, tone_curve},
 };
 
@@ -49,6 +49,21 @@ pub struct Photo {
     pub can_denoise: Result<(), &'static str>,
 }
 
+/// One of several photos of the same scene, in linear light.
+pub struct Exposed {
+    pub photo: Photo,
+    /// Which pixels are overexposed.
+    pub lost: Vec<bool>,
+    pub colors: SameColors,
+}
+
+/// Makes the colours of several photos the same.
+#[derive(Clone, Copy)]
+pub struct SameColors {
+    look: Look,
+    white_balance: [f32; 4],
+}
+
 /// What the sensor has measured, starting with a row of red and green pixels,
 /// followed by one of green and blue. 0 is black and 1 is overexposed; noise can
 /// make it negative.
@@ -63,17 +78,45 @@ pub struct Mosaic {
 
 pub fn load(path: &Path) -> Result<Photo, String> {
     // Some unusual files make rawler panic; that must not end the app.
-    let decode = if jpeg::is_jpeg(path) {
+    let decode = if merged::is_merged(path) {
+        merged::load
+    } else if jpeg::is_jpeg(path) {
         jpeg::load
     } else {
-        decode
+        |path: &Path| Ok(decode(path, None, false)?.photo)
     };
     catch_unwind(|| decode(path))
         .unwrap_or_else(|_| Err("This file could not be decoded.".to_owned()))
 }
 
+/// Loads one of several photos that will be merged, with the colours of another one.
+pub fn exposed(path: &Path, colors: Option<SameColors>) -> Result<Exposed, String> {
+    if !jpeg::is_jpeg(path) {
+        return catch_unwind(|| decode(path, colors, true))
+            .unwrap_or_else(|_| Err("This file could not be decoded.".to_owned()));
+    }
+    let mut photo = load(path)?;
+    let curve = photo.curve;
+    let lost = (photo.pixels.par_iter())
+        .map(|pixel| pixel.iter().any(|value| *value > 0.95))
+        .collect();
+    (photo.pixels.par_iter_mut()).for_each(|pixel| *pixel = pixel.map(|value| curve.invert(value)));
+    photo.has_curve = false;
+    Ok(Exposed {
+        photo,
+        lost,
+        colors: SameColors {
+            look: NO_LOOK,
+            white_balance: [1.0; 4],
+        },
+    })
+}
+
 /// Width and height that `load` will return, without decoding the photo.
 pub fn size(path: &Path) -> Option<(usize, usize)> {
+    if merged::is_merged(path) {
+        return merged::size(path);
+    }
     catch_unwind(AssertUnwindSafe(|| {
         let source = RawSource::new(path).ok()?;
         let decoder = rawler::get_decoder(&source).ok()?;
@@ -413,7 +456,9 @@ fn demosaic_x_trans(raw: &mut RawImage) {
     without_mosaic(raw, image);
 }
 
-fn decode(path: &Path) -> Result<Photo, String> {
+/// `colors` are those of another photo, if they have to be the same. `find_lost` is for photos
+/// that will be merged.
+fn decode(path: &Path, colors: Option<SameColors>, find_lost: bool) -> Result<Exposed, String> {
     let source = RawSource::new(path).map_err(|e| e.to_string())?;
     let decoder = rawler::get_decoder(&source).map_err(|e| e.to_string())?;
     let params = RawDecodeParams::default();
@@ -431,11 +476,24 @@ fn decode(path: &Path) -> Result<Photo, String> {
     let is_mosaic = matches!(raw.photometric, RawPhotometricInterpretation::Cfa(_));
     let can_denoise = can_denoise(&raw);
     raw.apply_scaling().map_err(|e| e.to_string())?;
+    if let Some(colors) = colors {
+        raw.wb_coeffs = colors.white_balance;
+    }
+    let lost = match find_lost {
+        true => {
+            let area = raw.crop_area.or(raw.active_area).unwrap_or(whole(&raw));
+            highlights::lost_pixels(&raw, area)
+        }
+        false => Vec::new(),
+    };
     let gains = gains(&raw);
     highlights::rebuild(&mut raw, gains);
     demosaic_x_trans(&mut raw);
 
     let (image, look) = develop(&raw, |image| {
+        if let Some(colors) = colors {
+            return colors.look;
+        }
         let reference = reference(path, &source);
         find_look(
             &raw,
@@ -463,7 +521,10 @@ fn decode(path: &Path) -> Result<Photo, String> {
         }
         _ => Err("There is no lens data in this photo"),
     };
-    Ok(Photo {
+    if find_lost && lost.len() != pixels.len() {
+        return Err("Photos of this camera cannot be merged.".to_owned());
+    }
+    let photo = Photo {
         width,
         height,
         pixels,
@@ -473,6 +534,14 @@ fn decode(path: &Path) -> Result<Photo, String> {
         kelvin: colors::kelvin(&raw),
         lens,
         can_denoise,
+    };
+    Ok(Exposed {
+        photo,
+        lost,
+        colors: SameColors {
+            look,
+            white_balance: raw.wb_coeffs,
+        },
     })
 }
 

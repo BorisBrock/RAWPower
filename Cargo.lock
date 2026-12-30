@@ -3645,6 +3645,7 @@ dependencies = [
  "ravif",
  "raw-power-demosaic",
  "raw-power-jxl",
+ "raw-power-merge",
  "rawler",
  "rayon",
  "rfd",
@@ -3669,6 +3670,13 @@ name = "raw-power-jxl"
 version = "0.1.0"
 dependencies = [
  "jpegxl-src",
+]
+
+[[package]]
+name = "raw-power-merge"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]

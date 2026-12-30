@@ -8,6 +8,7 @@ on:
       - src/**
       - demosaic/**
       - jxl/**
+      - merge/**
       - assets/**
       - build.rs
       - Cargo.toml
@@ -46,4 +47,4 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Runners have no GPU, so the tests that need one are left out.
-      - run: cargo test --locked
+      - run: cargo test --locked -p raw-power -p raw-power-merge

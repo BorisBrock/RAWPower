@@ -23,6 +23,7 @@ photos, edits and ratings are not affected.
 |---|---|---|
 | Thumbnails | 1 GB | Made again when you open a folder |
 | Denoised photos | 4 GB | Denoised again when you open them, which takes a while |
+| Merged photos | 4 GB | Merged again when you open them, which takes a while |
 
 If they grow beyond that, the app removes some of them itself.
 

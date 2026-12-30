@@ -29,6 +29,7 @@ whatever you like afterwards.
 | You do not know where to start | [Auto adjust](#let-the-app-start) |
 | The whole photo is too dark or too bright | Exposure |
 | The sky is too bright | Highlights to the left |
+| The sky is too bright, and the ground too dark | [Tone mapping](#tone-mapping) |
 | Faces are in the shade | Shadows to the right |
 | The photo looks flat | Contrast to the right |
 | The contrast needs finer control, or the photo should look faded | [Tone curve](#tone-curve) |
@@ -85,6 +86,22 @@ earlier versions".
 
 Click "Update" next to it to use the improved tools for the photo and all of its layers. The
 photo will look different, so you may have to adjust the sliders again. ++ctrl+z++ takes it back.
+
+## Tone mapping
+
+Makes very bright and very dark areas visible at the same time. It is meant for
+[photos merged from several exposures](merge.md), but works with every photo. You find it in the
+tab "Light".
+
+Strength
+:   How far bright and dark areas are brought together. The middle tones stay. The contrast of small
+    details stays as well, so the photo does not look flat. New HDR photos start with 75.
+
+Details
+:   Makes structures clearer or softer. Only works together with "Strength".
+
+A single photo has little hidden light in its bright areas. There, the tool mostly brightens the
+shadows.
 
 ## Tone curve
 

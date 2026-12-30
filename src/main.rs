@@ -38,6 +38,8 @@ mod lock;
 mod looks;
 mod lut;
 mod mcp;
+mod merge_dialog;
+mod merged;
 mod navigator;
 mod network;
 mod paste;
@@ -97,6 +99,7 @@ use library::{EditsRequest, Library};
 use lines::LineFinder;
 use loader::Loader;
 use lut::Luts;
+use merge_dialog::{MergeDialog, Merging, Outcome as Merged, Task};
 use network::{Engine, Model};
 use paste::{Order, PasteDialog, Paster};
 use picker::{Area, Picker, Picking};
@@ -107,8 +110,8 @@ use sidecar::{Done, Edits, Saver};
 use smart::{MaskFinder, Outcome, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
-    DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, PanelPhoto, Picture, Request, ToolsPanel,
-    UNEDITED, Values,
+    DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, NEW_HDR, PanelPhoto, Picture, Request,
+    TONE_MAPPING, ToolsPanel, UNEDITED, Values,
 };
 use viewer::{Controls, View};
 
@@ -120,6 +123,8 @@ const SHOW_HELP: Key = Key::F1;
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const IMPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
 const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+/// Makes one photo of the selected ones.
+const MERGE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::M);
 const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 const FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
 const ACTUAL_SIZE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
@@ -257,6 +262,12 @@ struct App {
     paster: Option<Paster>,
     /// What pasting to several photos has done, until the user has read it.
     paste_status: Option<String>,
+    /// Set while asking how to merge photos.
+    merge_dialog: Option<MergeDialog>,
+    /// With the photo that was open at the start.
+    merging: Option<(Merging, Option<PathBuf>)>,
+    /// What merging has done, until the user has read it.
+    merge_status: Option<String>,
     /// Set while cropping. Changes go to `crop` when done.
     crop_tool: Option<CropTool>,
     /// Finds lines for the perspective. `None` without a GPU.
@@ -294,6 +305,10 @@ struct App {
     settled: Edits,
     /// Rejected photos, while asking whether to move them to the trash.
     confirm_trash: Option<Vec<PathBuf>>,
+    /// Finds out which of these are part of merged photos that stay.
+    needed: Option<mpsc::Receiver<Vec<PathBuf>>>,
+    /// What to tell the user about that.
+    needed_text: Option<String>,
     /// Why edits could not be loaded or saved.
     warning: Option<String>,
     /// Set while the file dialog of the system is open. It gets nothing if that was cancelled.
@@ -332,7 +347,7 @@ impl App {
             mask_finder: None,
             confirm_smart: None,
             wanted_smart: None,
-            settings: SettingsDialog::new(None, None, None),
+            settings: SettingsDialog::new(None, Default::default()),
             info: InfoLoader::new(ctx),
             tools: ToolsPanel::default(),
             view: View::default(),
@@ -353,6 +368,9 @@ impl App {
             paste_dialog: None,
             paster: None,
             paste_status: None,
+            merge_dialog: None,
+            merging: None,
+            merge_status: None,
             crop_tool: None,
             line_finder: renderer.clone().map(LineFinder::new),
             retouch_tool: Retouch::default(),
@@ -370,6 +388,8 @@ impl App {
             redo: Vec::new(),
             settled: Edits::default(),
             confirm_trash: None,
+            needed: None,
+            needed_text: None,
             warning: None,
             dialog: None,
             last_folder: None,
@@ -536,6 +556,7 @@ impl App {
                 export_dialog::status(ui, &self.exporter);
                 self.show_dust_status(ui);
                 self.show_paste_status(ui);
+                self.show_merge_status(ui);
                 let shortcuts =
                     [&OPEN, &IMPORT, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
                 let shortcuts = shortcuts.each_ref().map(String::as_str);
@@ -557,7 +578,7 @@ impl App {
             self.warning = Some(error);
         }
         if self.library.take_trash_request() {
-            self.confirm_trash = Some(self.library.rejected_paths());
+            self.ask_for_trash(ctx);
         }
         if let Some(error) = self.luts.take_error() {
             self.warning = Some(error);
@@ -577,6 +598,11 @@ impl App {
         }
         self.show_paste_dialog(ctx);
         self.receive_paste(false);
+        if self.library.take_merge_request() {
+            self.open_merge(ctx);
+        }
+        self.show_merge_dialog(ctx);
+        self.receive_merged(ctx);
         if self.library.take_export_request() {
             self.open_export();
         }
@@ -1616,6 +1642,97 @@ impl App {
         }
     }
 
+    /// Asks how to merge the selected photos, or to change a merged one.
+    fn open_merge(&mut self, ctx: &egui::Context) {
+        let photos = self.library.selected_paths();
+        let task = match photos.as_slice() {
+            // The list shows the progress of the others.
+            _ if self.merging.is_some() => return,
+            [photo] if merged::is_merged(photo) => Task::Change(photo.clone()),
+            [] | [_] => {
+                self.merge_status = Some(
+                    "To merge photos, select them first: hold Ctrl or Shift, and click on them."
+                        .to_owned(),
+                );
+                return;
+            }
+            _ => Task::New(photos),
+        };
+        self.finish_crop(Some(Action::Done));
+        self.retouch_tool.close();
+        self.merge_dialog = Some(MergeDialog::new(ctx, task));
+    }
+
+    fn show_merge_dialog(&mut self, ctx: &egui::Context) {
+        let answer = self.merge_dialog.as_mut().and_then(|d| d.show(ctx));
+        let Some(answer) = answer else {
+            return;
+        };
+        self.merge_dialog = None;
+        if let Some(order) = answer {
+            self.merge_status = None;
+            self.merging = Some((Merging::start(ctx, order), self.current.clone()));
+        }
+    }
+
+    fn receive_merged(&mut self, ctx: &egui::Context) {
+        let Some(outcome) = self.merging.as_ref().and_then(|(m, _)| m.outcome()) else {
+            return;
+        };
+        let open = self.merging.take().and_then(|(_, open)| open);
+        self.merge_status = match outcome {
+            Merged::Created(created) => {
+                let path = created.path.clone();
+                let mut edits = Edits::default();
+                // Otherwise, it would look like its main photo.
+                edits.values[TONE_MAPPING] = NEW_HDR;
+                self.replace_edits(path.clone(), edits);
+                self.library.insert(&path);
+                // Unless the user has gone on with another photo.
+                if self.current == open {
+                    self.library.select_path(&path);
+                    self.update_current(ctx);
+                }
+                Some(merge_dialog::created_text(&created))
+            }
+            Merged::Changed(path) => {
+                if let Some(loader) = &mut self.loader {
+                    loader.forget(&path);
+                }
+                self.library.refresh(&path);
+                Some(format!("{} merged again", file_name(&path)))
+            }
+            Merged::Cancelled => None,
+            Merged::Failed(error) => Some(format!("The photos could not be merged. {error}")),
+        };
+        ctx.request_repaint();
+    }
+
+    fn show_merge_status(&mut self, ui: &mut Ui) {
+        if self.merging.is_none() && self.merge_status.is_none() {
+            return;
+        }
+        let margin = Margin {
+            top: 8,
+            ..Margin::ZERO
+        };
+        let close = TopBottomPanel::bottom("merge status")
+            .frame(Frame::new().inner_margin(margin))
+            .show_separator_line(false)
+            .show_inside(ui, |ui| match (&self.merging, &self.merge_status) {
+                (Some((merging, _)), _) => {
+                    merging.ui(ui);
+                    false
+                }
+                (None, Some(status)) => paste::status(ui, status),
+                (None, None) => false,
+            })
+            .inner;
+        if close {
+            self.merge_status = None;
+        }
+    }
+
     /// The edits of a photo that was open or changed since the start.
     fn known_edits(&self, path: &Path) -> Option<Edits> {
         match self.current.as_deref() == Some(path) {
@@ -1740,7 +1857,29 @@ impl App {
         }
     }
 
+    fn ask_for_trash(&mut self, ctx: &egui::Context) {
+        let rejected = self.library.rejected_paths();
+        let (sender, receiver) = mpsc::channel();
+        let (photos, removed) = (self.library.all_paths(), rejected.iter().cloned().collect());
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            // Fails only if the dialog was closed.
+            let _ = sender.send(merged::still_needed(&photos, &removed));
+            ctx.request_repaint();
+        });
+        self.needed = Some(receiver);
+        self.needed_text = None;
+        self.confirm_trash = Some(rejected);
+    }
+
     fn show_trash_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(needed) = self
+            .needed
+            .as_ref()
+            .and_then(|needed| needed.try_recv().ok())
+        {
+            self.needed_text = merge_dialog::needed_text(&needed);
+        }
         let Some(photos) = &self.confirm_trash else {
             return;
         };
@@ -1756,6 +1895,10 @@ impl App {
             let text = "This includes their edits and ratings. JPEG copies of RAW photos stay. \
                 You can restore the photos from the trash of your system.";
             ui.label(RichText::new(text).color(theme::text_dim()));
+            if let Some(text) = &self.needed_text {
+                ui.add_space(4.0);
+                ui.label(RichText::new(text).color(theme::accent()));
+            }
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 confirmed = ui.button("Move to trash").clicked();
@@ -1821,6 +1964,7 @@ impl App {
             || self.confirm_smart.is_some()
             || self.confirm_dust
             || self.paste_dialog.is_some()
+            || self.merge_dialog.is_some()
             || self.confirm_close
             || self.settings.is_open()
             || self.export_dialog.is_open()
@@ -1839,6 +1983,10 @@ impl App {
         }
         if pressed(&EXPORT) {
             self.open_export();
+            return false;
+        }
+        if pressed(&MERGE) {
+            self.open_merge(ctx);
             return false;
         }
         if pressed(&FIT) {
@@ -1933,6 +2081,9 @@ impl App {
             }
         } else if !typing && !egui::Popup::is_any_open(ctx) {
             self.photo_keys(ctx);
+            if !self.retouch_tool.is_open && key(Key::Escape) {
+                self.library.select_one();
+            }
         }
         if self.crop_tool.is_none() && focused.is_none() {
             // A focused slider uses the arrow keys itself.
@@ -2933,6 +3084,7 @@ fn shared_files() -> agent::Files {
         lock: in_app(dirs::config_dir()).join("app.lock"),
         thumbnails: cache("thumbnails"),
         denoised: cache("denoised"),
+        merged: cache("merged"),
         model: in_app(dirs::data_dir())
             .join("models")
             .join(denoise::MODEL_FILE),
@@ -2944,7 +3096,9 @@ fn shared_files() -> agent::Files {
 fn serve_agent(folder: Option<PathBuf>) -> Result<(), String> {
     let folder = folder.ok_or("Name the folder with the photos: raw-power --mcp [folder]")?;
     let start_gpu = || Renderer::headless(&wgpu_options());
-    let agent = agent::Agent::new(&folder, shared_files(), start_gpu)?;
+    let files = shared_files();
+    merged::set_cache(files.merged.clone());
+    let agent = agent::Agent::new(&folder, files, start_gpu)?;
     mcp::serve(io::stdin().lock(), io::stdout(), agent);
     Ok(())
 }
@@ -2964,7 +3118,9 @@ fn main() -> eframe::Result {
     let _lock = lock::hold(&files.lock);
     let (thumbnails, denoised) = (files.thumbnails, files.denoised);
     let file = dirs::config_dir().map(|dir| dir.join("raw-power/settings.json"));
-    let settings = SettingsDialog::new(file, thumbnails.clone(), denoised.clone());
+    let caches = [thumbnails.clone(), denoised.clone(), files.merged.clone()];
+    let settings = SettingsDialog::new(file, caches);
+    merged::set_cache(files.merged);
     let workspace = settings.settings.workspace;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

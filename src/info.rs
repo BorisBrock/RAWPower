@@ -20,7 +20,10 @@ use rawler::{
     tags::{ExifTag, TiffCommonTag},
 };
 
-use crate::{jpeg, lens};
+use crate::{
+    jpeg, lens,
+    merged::{self, Recipe},
+};
 
 /// A name and its value.
 pub type Row = (&'static str, String);
@@ -101,6 +104,9 @@ impl InfoLoader {
 }
 
 pub fn read(path: &Path) -> Info {
+    if merged::is_merged(path) {
+        return read_merged(path);
+    }
     let mut info = Info::default();
     let name = path.file_name().unwrap_or(path.as_os_str());
     info.file
@@ -153,6 +159,22 @@ pub fn read(path: &Path) -> Info {
     info
 }
 
+/// What it was made of, and the rest from its main photo.
+fn read_merged(path: &Path) -> Info {
+    let mut info = Info::default();
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let mut rows = vec![("Name", name.to_string_lossy().into_owned())];
+    if let Ok(recipe) = Recipe::read(path) {
+        rows.push(("Merged", format!("HDR from {} photos", recipe.photos.len())));
+        info = read(&recipe.main(path));
+        let own = ["Name", "Size", "Bit depth"];
+        info.file.retain(|(name, _)| !own.contains(name));
+    }
+    rows.append(&mut info.file);
+    info.file = rows;
+    info
+}
+
 fn add_jpeg(info: &mut Info, path: &Path) {
     let Some((exif, (width, height))) = jpeg::header(path) else {
         return;
@@ -199,6 +221,8 @@ fn jpeg_metadata(exif: Vec<u8>) -> Option<RawMetadata> {
 /// What the camera has saved, in the form for writing it to another file.
 pub fn metadata(path: &Path) -> Option<RawMetadata> {
     // Some unusual files make rawler panic; that must not end the thread.
+    let main = Recipe::read(path).ok().map(|recipe| recipe.main(path));
+    let path = main.as_deref().unwrap_or(path);
     let read = || {
         if jpeg::is_jpeg(path) {
             return jpeg_metadata(jpeg::header(path)?.0);
@@ -281,7 +305,7 @@ pub fn camera(make: &str, model: &str, lens: Option<String>, exif: &Exif) -> Vec
     .collect()
 }
 
-fn iso(exif: &Exif) -> Option<u32> {
+pub fn iso(exif: &Exif) -> Option<u32> {
     // The oldest field is too small for high values, and then holds its limit.
     let old = exif.iso_speed_ratings.filter(|iso| *iso != u16::MAX);
     old.map(u32::from)
@@ -327,7 +351,7 @@ fn add_location(info: &mut Info, gps: &ExifGPS) {
     info.coordinates = Some(format!("{latitude:.5}, {longitude:.5}"));
 }
 
-fn ratio(value: &Rational) -> Option<f64> {
+pub fn ratio(value: &Rational) -> Option<f64> {
     (value.d != 0).then(|| f64::from(value.n) / f64::from(value.d))
 }
 

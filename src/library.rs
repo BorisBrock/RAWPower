@@ -1,7 +1,7 @@
 //! The panel with the opened folder and its grid of thumbnails.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -9,7 +9,7 @@ use std::{
 };
 
 use eframe::egui::{
-    Align, Align2, Button, Color32, Context, FontId, Frame, Label, Layout, Margin, Popup,
+    Align, Align2, Button, Color32, Context, FontId, Frame, Label, Layout, Margin, Painter, Popup,
     PopupCloseBehavior, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Ui, WidgetInfo, WidgetType, pos2,
     text::{LayoutJob, TextWrapping},
@@ -17,10 +17,10 @@ use eframe::egui::{
 };
 
 use crate::{
-    COPY, EXPORT, PASTE, PASTE_MORE, file_name,
+    COPY, EXPORT, MERGE, PASTE, PASTE_MORE, file_name,
     glide::Glide,
     groups::{Grouping, Groups},
-    jpeg,
+    jpeg, merged,
     sidecar::{self, MAX_STARS, Mark},
     theme,
     thumbnails::{Thumbnail, Thumbnails},
@@ -107,7 +107,16 @@ struct Row {
 /// What the user did with a photo in the grid.
 enum Clicked {
     Select,
-    Mark(Mark),
+    /// Adds the photo to the selected ones, or removes it.
+    Toggle,
+    /// Selects all photos up to this one.
+    Extend,
+    /// Opens the menu.
+    Menu,
+    Rate(u8),
+    Reject(bool),
+    Merge,
+    SelectSimilar,
     Edits(EditsRequest),
     Export,
 }
@@ -136,10 +145,10 @@ pub struct Library {
     pub grouping: Grouping,
     /// `None` until all photos are compared.
     groups: Option<Groups>,
-    /// Photos with their previous ratings, the latest change last.
-    undo: Vec<(usize, Mark)>,
+    /// Photos with their previous ratings, the latest change last. A change can be for several.
+    undo: Vec<Vec<(usize, Mark)>>,
     /// The same for what was taken back.
-    redo: Vec<(usize, Mark)>,
+    redo: Vec<Vec<(usize, Mark)>>,
     /// Ratings changed since the start. Files may not be up to date yet.
     changed: HashMap<PathBuf, Mark>,
     /// Set when the user wants to move the rejected photos to the trash.
@@ -152,6 +161,8 @@ pub struct Library {
     edits_request: Option<EditsRequest>,
     /// Set when the user wants to export the selected photo.
     export_requested: bool,
+    /// Set when the user wants to merge the selected photos.
+    merge_requested: bool,
     /// Whether there are copied edits.
     pub can_paste: bool,
     /// Changed ratings that were not passed on for saving yet.
@@ -162,7 +173,10 @@ pub struct Library {
     scan: Option<mpsc::Receiver<Scan>>,
     error: Option<String>,
     thumbnails: Thumbnails,
+    /// The photo in the main view.
     selected: Option<usize>,
+    /// If several photos are selected, all of them, including that one.
+    chosen: BTreeSet<usize>,
     /// Photo to select once the folder is read.
     select_after_scan: Option<PathBuf>,
     scroll_to_selected: bool,
@@ -194,6 +208,7 @@ impl Library {
             import_requested: false,
             edits_request: None,
             export_requested: false,
+            merge_requested: false,
             can_paste: false,
             unsaved: Vec::new(),
             cells: Vec::new(),
@@ -202,6 +217,7 @@ impl Library {
             error: None,
             thumbnails: Thumbnails::new(ctx, cache),
             selected: None,
+            chosen: BTreeSet::new(),
             select_after_scan: None,
             scroll_to_selected: false,
             first_visible: None,
@@ -265,6 +281,7 @@ impl Library {
         self.cells = self.photos.iter().map(|_| Cell::Empty).collect();
         self.kept.clear();
         self.selected = None;
+        self.chosen.clear();
         self.first_visible = None;
         self.groups = None;
         self.open_thumbnails();
@@ -414,7 +431,65 @@ impl Library {
 
     fn select(&mut self, index: usize) {
         self.selected = Some(index);
+        self.chosen.clear();
         self.scroll_to_selected = true;
+    }
+
+    /// All selected photos.
+    fn all_selected(&self) -> Vec<usize> {
+        match self.chosen.is_empty() {
+            true => self.selected.into_iter().collect(),
+            false => self.chosen.iter().copied().collect(),
+        }
+    }
+
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        let selected = self.all_selected().into_iter();
+        selected.map(|index| self.photos[index].clone()).collect()
+    }
+
+    /// Selects only the photo in the main view again. Returns whether there were others.
+    pub fn select_one(&mut self) -> bool {
+        !std::mem::take(&mut self.chosen).is_empty()
+    }
+
+    fn toggle_chosen(&mut self, index: usize) {
+        self.chosen.extend(self.selected);
+        if !self.chosen.remove(&index) {
+            self.chosen.insert(index);
+        }
+        self.check_chosen();
+    }
+
+    /// Selects everything from the photo in the main view to this one.
+    fn extend_chosen(&mut self, index: usize) {
+        let start = self.selected.unwrap_or(index);
+        let range = start.min(index)..=start.max(index);
+        let shown = self.shown.iter().copied();
+        self.chosen = shown.filter(|index| range.contains(index)).collect();
+        self.check_chosen();
+    }
+
+    /// Makes sure that the photo in the main view is among the selected ones.
+    fn check_chosen(&mut self) {
+        if let Some(selected) = self.selected
+            && !self.chosen.is_empty()
+            && !self.chosen.contains(&selected)
+        {
+            let next = self.chosen.range(selected..).next();
+            self.selected = next.or(self.chosen.last()).copied();
+        }
+        if self.chosen.len() < 2 {
+            self.chosen.clear();
+        }
+    }
+
+    /// The photos in the same box as this one.
+    fn similar(&self, index: usize) -> &[usize] {
+        let position = self.shown.binary_search(&index).unwrap_or(usize::MAX);
+        let mut sections = self.sections().into_iter();
+        let own = sections.find(|section| section.is_boxed && section.range.contains(&position));
+        own.map_or(&[], |section| &self.shown[section.range])
     }
 
     /// The photo this many places after the selected one.
@@ -438,63 +513,72 @@ impl Library {
         self.shown.is_empty() && !self.photos.is_empty()
     }
 
-    /// Rates the selected photo, and moves on to the next one.
+    /// Rates the selected photos. After a single one, it moves on to the next one.
     pub fn rate(&mut self, stars: u8) {
-        if let Some(selected) = self.selected {
-            let mark = Mark {
-                stars,
-                ..self.marks[selected]
-            };
-            self.mark_and_advance(selected, mark);
-        }
+        self.mark_selected(true, |mark| mark.stars = stars);
     }
 
-    /// Rejects the selected photo and moves on, or takes the rejection back.
+    /// Rejects the selected photos and moves on, or takes the rejection back.
     pub fn toggle_rejected(&mut self) {
         if let Some(selected) = self.selected {
-            let mut mark = self.marks[selected];
-            mark.rejected = !mark.rejected;
-            if mark.rejected {
-                self.mark_and_advance(selected, mark);
-            } else {
-                // The user may want to rate it now.
-                self.mark(selected, mark);
-            }
+            let rejected = !self.marks[selected].rejected;
+            // After taking it back, the user may want to rate it.
+            self.mark_selected(rejected, |mark| mark.rejected = rejected);
         }
     }
 
-    fn mark_and_advance(&mut self, index: usize, mark: Mark) {
-        let next = self.neighbour(1).filter(|_| self.advance);
-        self.mark(index, mark);
+    fn mark_selected(&mut self, advance: bool, change: impl Fn(&mut Mark)) {
+        let advance = advance && self.advance && self.chosen.is_empty();
+        let next = self.neighbour(1).filter(|_| advance);
+        let mut old = Vec::new();
+        for index in self.all_selected() {
+            let mut mark = self.marks[index];
+            change(&mut mark);
+            if mark != self.marks[index] {
+                old.push((index, self.marks[index]));
+                self.set_mark(index, mark);
+            }
+        }
+        if !old.is_empty() {
+            self.undo.push(old);
+            self.redo.clear();
+            self.apply_filter();
+        }
         if let Some(next) = next {
             self.select(next);
         }
     }
 
-    fn mark(&mut self, index: usize, mark: Mark) {
-        let old = self.marks[index];
-        if mark != old {
-            self.undo.push((index, old));
-            self.redo.clear();
-            self.set_mark(index, mark);
+    /// Takes back the last rating or rejection, and returns to its photos.
+    pub fn undo(&mut self) {
+        if let Some(step) = self.undo.pop() {
+            let back = self.take_step(step);
+            self.redo.push(back);
         }
     }
 
-    /// Takes back the last rating or rejection, and returns to its photo.
-    pub fn undo(&mut self) {
-        if let Some((index, mark)) = self.undo.pop() {
-            self.redo.push((index, self.marks[index]));
-            self.select(index);
+    /// Returns the ratings before that.
+    fn take_step(&mut self, step: Vec<(usize, Mark)>) -> Vec<(usize, Mark)> {
+        let back = step.iter().map(|(index, _)| (*index, self.marks[*index]));
+        let back = back.collect();
+        if let Some((first, _)) = step.first() {
+            self.select(*first);
+        }
+        if step.len() > 1 {
+            self.chosen = step.iter().map(|(index, _)| *index).collect();
+        }
+        for (index, mark) in step {
             self.set_mark(index, mark);
         }
+        self.apply_filter();
+        back
     }
 
     /// Does again what `undo` took back last.
     pub fn redo(&mut self) {
-        if let Some((index, mark)) = self.redo.pop() {
-            self.undo.push((index, self.marks[index]));
-            self.select(index);
-            self.set_mark(index, mark);
+        if let Some(step) = self.redo.pop() {
+            let back = self.take_step(step);
+            self.undo.push(back);
         }
     }
 
@@ -517,12 +601,12 @@ impl Library {
         true
     }
 
+    /// The caller has to apply the filter afterwards.
     fn set_mark(&mut self, index: usize, mark: Mark) {
         self.marks[index] = mark;
         let path = &self.photos[index];
         self.changed.insert(path.clone(), mark);
         self.unsaved.push((path.clone(), mark));
-        self.apply_filter();
     }
 
     /// Ratings that must be saved.
@@ -553,6 +637,11 @@ impl Library {
     /// Whether the user just chose to export the selected photo.
     pub fn take_export_request(&mut self) -> bool {
         std::mem::take(&mut self.export_requested)
+    }
+
+    /// Whether the user just chose to merge the selected photos.
+    pub fn take_merge_request(&mut self) -> bool {
+        std::mem::take(&mut self.merge_requested)
     }
 
     /// All photos that pass the filter.
@@ -613,6 +702,11 @@ impl Library {
         (self.shown.len(), self.shown.len() == self.photos.len())
     }
 
+    /// All photos, including hidden ones.
+    pub fn all_paths(&self) -> Arc<Vec<PathBuf>> {
+        self.photos.clone()
+    }
+
     /// All rejected photos, including hidden ones.
     pub fn rejected_paths(&self) -> Vec<PathBuf> {
         let photos = self.photos.iter().zip(&self.marks);
@@ -641,11 +735,15 @@ impl Library {
             .collect();
         self.kept = self.kept.iter().copied().filter_map(new_index).collect();
         for steps in [&mut self.undo, &mut self.redo] {
-            *steps = std::mem::take(steps)
-                .into_iter()
-                .filter_map(|(index, mark)| Some((new_index(index)?, mark)))
-                .collect();
+            for step in steps.iter_mut() {
+                let left = step.iter();
+                *step = left
+                    .filter_map(|(index, mark)| Some((new_index(*index)?, *mark)))
+                    .collect();
+            }
+            steps.retain(|step| !step.is_empty());
         }
+        self.chosen = self.chosen.iter().copied().filter_map(new_index).collect();
         // Without the selected photo, this is the one after it.
         self.selected = self
             .selected
@@ -660,11 +758,56 @@ impl Library {
         self.scroll_to_selected = true;
     }
 
+    /// Adds a photo that was just made in this folder.
+    pub fn insert(&mut self, path: &Path) {
+        if self.scan.is_some()
+            || self.folder.as_deref() != path.parent()
+            || self.photos.iter().any(|photo| photo == path)
+        {
+            return;
+        }
+        let mut photos = self.photos.to_vec();
+        let new = photos.partition_point(|photo| sort_key(photo) < sort_key(path));
+        photos.insert(new, path.to_owned());
+        self.photos = Arc::new(photos);
+        self.marks.insert(new, Mark::default());
+        self.cells.insert(new, Cell::Empty);
+        let moved = |index: usize| index + usize::from(index >= new);
+        self.kept
+            .iter_mut()
+            .for_each(|index| *index = moved(*index));
+        for (index, _) in (self.undo.iter_mut().chain(&mut self.redo)).flatten() {
+            *index = moved(*index);
+        }
+        self.selected = self.selected.map(moved);
+        self.chosen = self.chosen.iter().copied().map(moved).collect();
+        self.first_visible = self
+            .first_visible
+            .map(|(index, below)| (moved(index), below));
+        self.keep_place = true;
+        self.folder_id += 1;
+        self.groups = None;
+        self.open_thumbnails();
+        self.apply_filter();
+    }
+
+    /// Makes the thumbnail of a photo again, as its file has changed.
+    pub fn refresh(&mut self, path: &Path) {
+        if let Some(index) = self.photos.iter().position(|photo| photo == path) {
+            self.cells[index] = Cell::Empty;
+            self.folder_id += 1;
+            self.open_thumbnails();
+        }
+    }
+
     /// If this hides the selected photo, the one after it is selected.
     fn apply_filter(&mut self) {
         self.shown = (0..self.photos.len())
             .filter(|index| self.filter.shows(self.marks[*index]))
             .collect();
+        let shown = &self.shown;
+        (self.chosen).retain(|index| shown.binary_search(index).is_ok());
+        self.check_chosen();
         let wanted = self.selected.unwrap_or(0);
         let position = self.shown.partition_point(|index| *index < wanted);
         let nearest = self.shown.get(position).or(self.shown.last()).copied();
@@ -785,6 +928,11 @@ impl Library {
     fn count(&self, ui: &mut Ui) {
         let (shown, all) = (self.shown.len(), self.photos.len());
         let photos = if all == 1 { "photo" } else { "photos" };
+        if !self.chosen.is_empty() {
+            let text = format!("{} selected", self.chosen.len());
+            ui.label(RichText::new(text).size(12.0).color(theme::accent()));
+            return;
+        }
         if shown == all {
             let text = RichText::new(format!("{all} {photos}")).size(12.0);
             ui.label(text.color(theme::text_dim()));
@@ -995,10 +1143,30 @@ impl Library {
                     }
                 }
                 if let Some((index, action)) = clicked {
-                    self.selected = Some(index);
+                    // What the menu does is for all selected photos if it is for one of them.
                     match action {
-                        Clicked::Select => {}
-                        Clicked::Mark(mark) => self.mark(index, mark),
+                        Clicked::Toggle => self.toggle_chosen(index),
+                        Clicked::Extend => self.extend_chosen(index),
+                        _ => {
+                            let keep = !matches!(action, Clicked::Select);
+                            if !keep || !self.chosen.contains(&index) {
+                                self.chosen.clear();
+                            }
+                            self.selected = Some(index);
+                        }
+                    }
+                    match action {
+                        Clicked::Select | Clicked::Toggle | Clicked::Extend | Clicked::Menu => {}
+                        Clicked::Rate(stars) => {
+                            self.mark_selected(false, |mark| mark.stars = stars);
+                        }
+                        Clicked::Reject(rejected) => {
+                            self.mark_selected(false, |mark| mark.rejected = rejected);
+                        }
+                        Clicked::Merge => self.merge_requested = true,
+                        Clicked::SelectSimilar => {
+                            self.chosen = self.similar(index).iter().copied().collect();
+                        }
                         Clicked::Edits(request) => self.edits_request = Some(request),
                         Clicked::Export => self.export_requested = true,
                     }
@@ -1080,7 +1248,8 @@ impl Library {
     fn cell(&self, ui: &Ui, index: usize, rect: Rect, image_height: f32) -> Option<Clicked> {
         let mark = self.marks[index];
         let name = file_name(&self.photos[index]);
-        let selected = self.selected == Some(index);
+        let is_open = self.selected == Some(index);
+        let selected = is_open || self.chosen.contains(&index);
         let response = ui.interact(rect, ui.id().with(index), Sense::click());
         response.widget_info(|| {
             WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name.as_str())
@@ -1134,8 +1303,17 @@ impl Library {
         if mark.rejected {
             badge("Rejected".to_owned(), Align2::LEFT_TOP, theme::ON_PHOTO);
         }
+        if merged::is_merged(&self.photos[index]) {
+            merged_badge(&painter, frame.shrink(5.0));
+        }
         if selected {
-            let stroke = Stroke::new(2.0_f32, theme::accent());
+            // The open photo stands out from others that are selected.
+            let width = if is_open { 2.0_f32 } else { 1.0 };
+            if !self.chosen.is_empty() {
+                let fill = theme::accent().gamma_multiply(0.15);
+                painter.rect_filled(frame, 6.0, fill);
+            }
+            let stroke = Stroke::new(width, theme::accent());
             painter.rect_stroke(frame, 6.0, stroke, StrokeKind::Inside);
         }
 
@@ -1153,8 +1331,18 @@ impl Library {
         );
         painter.galley(position, galley, color);
 
-        let mut action =
-            (response.clicked() || response.secondary_clicked()).then_some(Clicked::Select);
+        let modifiers = ui.input(|i| i.modifiers);
+        let mut action = if response.secondary_clicked() {
+            Some(Clicked::Menu)
+        } else if !response.clicked() {
+            None
+        } else if modifiers.command {
+            Some(Clicked::Toggle)
+        } else if modifiers.shift {
+            Some(Clicked::Extend)
+        } else {
+            Some(Clicked::Select)
+        };
         response.context_menu(|ui| {
             for stars in (0..=MAX_STARS).rev() {
                 let text = match stars {
@@ -1165,15 +1353,16 @@ impl Library {
                     .selected(mark.stars == stars)
                     .shortcut_text(stars.to_string());
                 if ui.add(button).clicked() {
-                    action = Some(Clicked::Mark(Mark { stars, ..mark }));
+                    action = Some(Clicked::Rate(stars));
                 }
             }
             ui.separator();
             let text = if mark.rejected { "Take back" } else { "Reject" };
             if ui.add(Button::new(text).shortcut_text("X")).clicked() {
-                let rejected = !mark.rejected;
-                action = Some(Clicked::Mark(Mark { rejected, ..mark }));
+                action = Some(Clicked::Reject(!mark.rejected));
             }
+            ui.separator();
+            self.merge_menu(ui, index, &mut action);
             ui.separator();
             for (text, shortcut, request, enabled) in [
                 ("Copy edits", COPY, EditsRequest::Copy, true),
@@ -1203,6 +1392,34 @@ impl Library {
             }
         });
         action
+    }
+
+    fn merge_menu(&self, ui: &mut Ui, index: usize, action: &mut Option<Clicked>) {
+        let count = match self.chosen.contains(&index) {
+            true => self.chosen.len(),
+            false => 1,
+        };
+        let is_merged = merged::is_merged(&self.photos[index]);
+        let (text, hint) = match count {
+            1 if is_merged => ("Change merged photo…".to_owned(), ""),
+            1 => (
+                "Merge…".to_owned(),
+                "Select the photos first: hold Ctrl or Shift, and click on them",
+            ),
+            _ => (format!("Merge {count} photos…"), ""),
+        };
+        let button = Button::new(text).shortcut_text(ui.ctx().format_shortcut(&MERGE));
+        let button = ui.add_enabled(count > 1 || is_merged, button);
+        if button.on_disabled_hover_text(hint).clicked() {
+            *action = Some(Clicked::Merge);
+        }
+        let similar = self.similar(index).len();
+        if similar > 1 && count < similar {
+            let text = format!("Select similar photos ({similar})");
+            if ui.button(text).clicked() {
+                *action = Some(Clicked::SelectSimilar);
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1262,6 +1479,25 @@ fn funnel(ui: &Ui, rect: Rect) {
     }
 }
 
+/// Two photos behind each other, and what they became.
+fn merged_badge(painter: &Painter, area: Rect) {
+    let color = theme::ON_PHOTO;
+    let galley = painter.layout_no_wrap("HDR".to_owned(), FontId::proportional(11.0), color);
+    let size = galley.size() + vec2(23.0, 3.0);
+    let space = Align2::RIGHT_TOP.align_size_within_rect(size, area);
+    painter.rect_filled(space, 4.0, Color32::from_black_alpha(190));
+    let sheet = Rect::from_center_size(space.left_center() + vec2(9.0, 0.0), vec2(8.0, 6.0));
+    let stroke = Stroke::new(1.0_f32, color);
+    let behind = sheet.translate(vec2(1.5, -1.5));
+    painter.line(
+        vec![behind.left_top(), behind.right_top(), behind.right_bottom()],
+        stroke,
+    );
+    let front = sheet.translate(vec2(-1.0, 1.0));
+    painter.rect_stroke(front, 1.0, stroke, StrokeKind::Middle);
+    painter.galley(space.min + vec2(19.0, 1.5), galley, color);
+}
+
 fn star_text(stars: u8) -> String {
     "★".repeat(stars.into())
 }
@@ -1270,6 +1506,11 @@ pub fn is_raw(path: &Path) -> bool {
     let supported = rawler::decoders::supported_extensions();
     let extension = path.extension().and_then(|ext| ext.to_str());
     extension.is_some_and(|ext| supported.iter().any(|s| s.eq_ignore_ascii_case(ext)))
+}
+
+/// The names themselves decide between those that differ only in case.
+fn sort_key(path: &Path) -> (String, PathBuf) {
+    (file_name(path).to_lowercase(), path.to_owned())
 }
 
 pub fn scan(folder: &Path) -> Scan {
@@ -1286,12 +1527,13 @@ pub fn scan(folder: &Path) -> Scan {
     let mut photos: Vec<PathBuf> = visible()
         .filter(|path| {
             // Cameras can save a JPEG copy next to each RAW file.
-            is_raw(path) || jpeg::is_jpeg(path) && !raw_stems.contains(&path.with_extension(""))
+            is_raw(path)
+                || merged::is_merged(path)
+                || jpeg::is_jpeg(path) && !raw_stems.contains(&path.with_extension(""))
         })
         .cloned()
         .collect();
-    // The names themselves decide between those that differ only in case.
-    photos.sort_by_cached_key(|path| (file_name(path).to_lowercase(), path.clone()));
+    photos.sort_by_cached_key(|path| sort_key(path));
     let with_mark = |path: PathBuf| {
         let mark = if files.contains(&sidecar::sidecar(&path)) {
             sidecar::load_mark(&path)

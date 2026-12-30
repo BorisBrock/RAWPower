@@ -1,0 +1,800 @@
+//! Photos merged from others, such as an HDR photo from different exposures.
+//!
+//! A merged photo is a small file next to its photos. It tells which ones were used and how
+//! they fit, so its pixels can be made again at any time. They are kept in a cache.
+
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::Write,
+    path::{Path, PathBuf},
+    process,
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
+};
+
+use raw_power_merge::{
+    Exposure, Matrix, Merger, Outline, Summary, align, ghosts, multiply, stops_between,
+};
+use rawler::Orientation;
+use serde_json::{Value, json};
+
+use crate::{
+    denoise::{self, Image},
+    file_name, info, jpeg,
+    lens::{Lens, Source},
+    profile::{DEFAULT_CURVE, ToneCurve},
+    raw::{self, Exposed, Photo, SameColors},
+    thumbnails::prune,
+};
+
+const EXTENSION: &str = "rawpower";
+/// Increase when files change in a way that older versions of the app cannot read.
+const VERSION: u64 = 1;
+/// Increase when the pixels or their format change.
+const CACHE_VERSION: u32 = 1;
+/// Roughly 30 photos.
+const MAX_CACHE_BYTES: u64 = 4 << 30;
+/// Photos less similar than this do not show the same.
+const SIMILAR: f64 = 0.5;
+/// At least this part of a photo has to be comparable with the next one.
+const COMPARED: f64 = 0.01;
+/// How many stops the camera can be wrong about the exposure.
+const PLAUSIBLE: f32 = 1.0;
+
+const CANCELLED: &str = "Cancelled";
+
+/// What to do about things that moved between the photos.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Ghosts {
+    Off,
+    #[default]
+    Low,
+    High,
+}
+
+impl Ghosts {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Low, Self::High];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Low => "Low",
+            Self::High => "High",
+        }
+    }
+
+    fn strength(self) -> Option<usize> {
+        match self {
+            Self::Off => None,
+            Self::Low => Some(0),
+            Self::High => Some(1),
+        }
+    }
+}
+
+/// What the file of a merged photo contains.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recipe {
+    /// Names the pixels in the cache, so the file can be moved.
+    id: String,
+    size: [usize; 2],
+    pub ghosts: Ghosts,
+    /// Position of the photo that decides about the brightness and where things are.
+    main: usize,
+    /// From the longest to the shortest exposure.
+    pub photos: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// In the same folder.
+    pub name: String,
+    exposure: Exposure,
+}
+
+/// The folder for the pixels. Without it, they are made each time.
+static CACHE: OnceLock<PathBuf> = OnceLock::new();
+/// Merging needs much memory, and nobody should do the same work twice.
+static MERGING: Mutex<()> = Mutex::new(());
+
+pub fn set_cache(folder: Option<PathBuf>) {
+    if let Some(folder) = folder
+        && fs::create_dir_all(&folder).is_ok()
+    {
+        // Set only once, when the app starts.
+        let _ = CACHE.set(folder);
+    }
+}
+
+pub fn is_merged(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == EXTENSION)
+}
+
+impl Recipe {
+    pub fn read(path: &Path) -> Result<Self, String> {
+        if !is_merged(path) {
+            return Err("This is not a merged photo.".to_owned());
+        }
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let json: Value = serde_json::from_str(text).map_err(|_| DAMAGED)?;
+        if json["version"].as_u64().is_some_and(|v| v > VERSION) || json["kind"] != "hdr" {
+            return Err("This merged photo needs a newer version of Raw Power.".to_owned());
+        }
+        Self::from_json(&json).ok_or_else(|| DAMAGED.to_owned())
+    }
+
+    fn from_json(json: &Value) -> Option<Self> {
+        let number = |value: &Value| Some(value.as_u64()? as usize);
+        let id = json["id"].as_str()?;
+        // It becomes the name of a file.
+        let is_plain = !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let photos = json["photos"].as_array()?.iter().map(|part| {
+            let name = part["file"].as_str()?;
+            // Never outside of the folder.
+            if Path::new(name).file_name()? != name {
+                return None;
+            }
+            let numbers: Vec<f64> = (part["placement"].as_array()?.iter())
+                .map(Value::as_f64)
+                .collect::<Option<_>>()?;
+            let matrix: &[f64; 9] = numbers.as_slice().try_into().ok()?;
+            let matrix: Matrix = [0, 1, 2].map(|y| [0, 1, 2].map(|x| matrix[3 * y + x]));
+            let stops = part["stops"].as_f64()? as f32;
+            Some(Part {
+                name: name.to_owned(),
+                exposure: Exposure { matrix, stops },
+            })
+        });
+        let recipe = Self {
+            id: id.to_owned(),
+            size: [number(&json["width"])?, number(&json["height"])?],
+            ghosts: *(Ghosts::ALL.iter()).find(|ghosts| json["ghosts"] == ghosts.name())?,
+            main: number(&json["main"])?,
+            photos: photos.collect::<Option<_>>()?,
+        };
+        (is_plain && recipe.main < recipe.photos.len()).then_some(recipe)
+    }
+
+    fn to_json(&self) -> Value {
+        let photos: Vec<Value> = (self.photos.iter())
+            .map(|part| {
+                json!({
+                    "file": part.name,
+                    "stops": part.exposure.stops,
+                    "placement": part.exposure.matrix.as_flattened(),
+                })
+            })
+            .collect();
+        json!({
+            "version": VERSION,
+            "kind": "hdr",
+            "id": self.id,
+            "width": self.size[0],
+            "height": self.size[1],
+            "ghosts": self.ghosts.name(),
+            "main": self.main,
+            "photos": photos,
+        })
+    }
+
+    /// `path` is that of the merged photo.
+    pub fn main(&self, path: &Path) -> PathBuf {
+        path.with_file_name(&self.photos[self.main].name)
+    }
+
+    pub fn paths(&self, path: &Path) -> Vec<PathBuf> {
+        (self.photos.iter())
+            .map(|part| path.with_file_name(&part.name))
+            .collect()
+    }
+
+    fn cached(&self) -> Option<PathBuf> {
+        Some(
+            CACHE
+                .get()?
+                .join(format!("{}-{CACHE_VERSION}.bin", self.id)),
+        )
+    }
+}
+
+const DAMAGED: &str = "The file of this merged photo is damaged.";
+
+/// Width and height, before rotation.
+pub fn size(path: &Path) -> Option<(usize, usize)> {
+    let [width, height] = Recipe::read(path).ok()?.size;
+    Some((width, height))
+}
+
+pub fn load(path: &Path) -> Result<Photo, String> {
+    let recipe = Recipe::read(path)?;
+    let restore = || from_bytes(&denoise::read(&recipe.cached()?)?);
+    if let Some(photo) = restore() {
+        return Ok(photo);
+    }
+    let _lock = MERGING.lock().unwrap_or_else(|e| e.into_inner());
+    // Somebody else may have just made it.
+    if let Some(photo) = restore() {
+        return Ok(photo);
+    }
+    let photo = Series::new(recipe.paths(path)).merge(&recipe, &|_| true)?;
+    keep(&recipe, &photo);
+    Ok(photo)
+}
+
+fn keep(recipe: &Recipe, photo: &Photo) {
+    if let Some(file) = recipe.cached() {
+        denoise::write(&file, &to_bytes(photo));
+        if let Some(cache) = CACHE.get() {
+            prune(cache, "bin", MAX_CACHE_BYTES);
+        }
+    }
+}
+
+/// What the camera says about the exposure, in stops.
+pub fn exposure(path: &Path) -> Option<f32> {
+    let exif = info::metadata(path)?.exif;
+    let number = |value: &Option<_>| info::ratio(value.as_ref()?).filter(|v| *v > 0.0);
+    let time = number(&exif.exposure_time)?;
+    // Lenses without contacts do not tell their aperture.
+    let aperture = number(&exif.fnumber).unwrap_or(1.0);
+    let iso = info::iso(&exif).map_or(100.0, f64::from);
+    Some((time / (aperture * aperture) * iso / 100.0).log2() as f32)
+}
+
+/// Photos of the same scene. Only one is in the memory at a time, as they are large.
+struct Series {
+    paths: Vec<PathBuf>,
+    colors: Option<SameColors>,
+    /// The last one often is needed again.
+    loaded: Option<(usize, Exposed)>,
+}
+
+impl Series {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            colors: None,
+            loaded: None,
+        }
+    }
+
+    /// The first one that is loaded decides about the colours.
+    fn load(&mut self, index: usize) -> Result<&Exposed, String> {
+        if self.loaded.as_ref().is_none_or(|(i, _)| *i != index) {
+            // Before loading the next one, or both would need memory.
+            self.loaded = None;
+            let path = &self.paths[index];
+            let name = file_name(path);
+            if !path.exists() {
+                return Err(format!("“{name}” is missing. It is part of this photo."));
+            }
+            let photo =
+                raw::exposed(path, self.colors).map_err(|error| format!("{name}: {error}"))?;
+            self.colors.get_or_insert(photo.colors);
+            self.loaded = Some((index, photo));
+        }
+        let (_, photo) = self.loaded.as_ref().ok_or(CANCELLED)?;
+        Ok(photo)
+    }
+
+    /// `progress` gets values from 0 to 1, and returns false to stop.
+    fn merge(&mut self, recipe: &Recipe, progress: &dyn Fn(f32) -> bool) -> Result<Photo, String> {
+        let count = recipe.photos.len();
+        let mut summaries = Vec::new();
+        for i in 0..count {
+            // The main one decides about the colours.
+            let i = (recipe.main + i) % count;
+            if !progress(0.5 * summaries.len() as f32 / count as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            let Exposed { photo, lost, .. } = self.load(i)?;
+            if [photo.width, photo.height] != recipe.size {
+                return Err("The photos do not have the same size any more.".to_owned());
+            }
+            summaries.push((i, Summary::new(&photo.pixels, lost, photo.width).0));
+        }
+        summaries.sort_by_key(|(i, _)| *i);
+        let summaries: Vec<Summary> = summaries.into_iter().map(|(_, summary)| summary).collect();
+        self.add_up(recipe, &summaries, &|done| progress(0.5 + 0.5 * done))
+    }
+
+    fn add_up(
+        &mut self,
+        recipe: &Recipe,
+        summaries: &[Summary],
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Photo, String> {
+        let exposures: Vec<Exposure> = recipe.photos.iter().map(|part| part.exposure).collect();
+        let used = recipe.ghosts.strength().map(|strength| {
+            let photos: Vec<_> = summaries.iter().zip(exposures.iter().copied()).collect();
+            ghosts(&photos, recipe.main, strength)
+        });
+        let darkest =
+            (0..exposures.len()).min_by(|a, b| exposures[*a].stops.total_cmp(&exposures[*b].stops));
+        let mut order: Vec<usize> = (0..exposures.len()).collect();
+        // Saves loading that one again.
+        if let Some((loaded, _)) = self.loaded {
+            order.sort_by_key(|i| *i != loaded);
+        }
+        let [width, height] = recipe.size;
+        let mut merger = Merger::new(width, height);
+        let mut main = None;
+        for (done, i) in order.into_iter().enumerate() {
+            if !progress(done as f32 / exposures.len() as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            let photo = &self.load(i)?.photo;
+            let used = used.as_ref().map_or(&[][..], |used| &used[i]);
+            let is_darkest = darkest == Some(i);
+            merger.add(
+                &photo.pixels,
+                &summaries[i],
+                &exposures[i],
+                used,
+                is_darkest,
+            );
+            if i == recipe.main {
+                main = Some(Photo {
+                    pixels: Vec::new(),
+                    lens: photo.lens.clone(),
+                    can_denoise: Err("Merged photos have less noise already"),
+                    ..*photo
+                });
+            }
+        }
+        self.loaded = None;
+        let mut photo = main.ok_or(DAMAGED)?;
+        photo.pixels = merger.finish();
+        Ok(photo)
+    }
+}
+
+type Fit = (Exposure, Summary);
+
+/// How the photos of a series fit. Also returns those that do not.
+fn find_exposures(
+    series: &mut Series,
+    stops: &[f32],
+    main: usize,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<(Vec<Option<Fit>>, [usize; 2]), String> {
+    let mut found: Vec<Option<Fit>> = stops.iter().map(|_| None).collect();
+    let load = |series: &mut Series, i: usize| -> Result<_, String> {
+        let Exposed { photo, lost, .. } = series.load(i)?;
+        let (summary, outline) = Summary::new(&photo.pixels, lost, photo.width);
+        Ok((summary, outline, [photo.width, photo.height]))
+    };
+    let (summary, main_outline, size) = load(series, main)?;
+    found[main] = Some((Exposure::MAIN, summary));
+    // From the main one to longer and to shorter exposures, as neighbours are the most similar.
+    let longer: Vec<usize> = (0..main).rev().collect();
+    let shorter: Vec<usize> = (main + 1..stops.len()).collect();
+    let mut done = 1;
+    for direction in [longer, shorter] {
+        let mut before: Option<(usize, Outline)> = None;
+        for i in direction {
+            if !progress(done as f32 / stops.len() as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            done += 1;
+            let (summary, outline, own_size) = load(series, i)?;
+            if own_size != size {
+                return Err("All photos need to have the same size.".to_owned());
+            }
+            let (last, last_outline) = match &before {
+                Some((last, outline)) => (*last, outline),
+                None => (main, &main_outline),
+            };
+            let Some((last_exposure, last_summary)) = &found[last] else {
+                continue;
+            };
+            let fits = |found: &raw_power_merge::Alignment| {
+                found.similarity >= SIMILAR && found.compared >= COMPARED
+            };
+            let Some(step) = align(last_outline, &outline, None).filter(fits) else {
+                continue;
+            };
+            let expected = stops[i] - stops[last];
+            let measured = stops_between(last_summary, &summary, &step.matrix)
+                .filter(|measured| (measured - expected).abs() < PLAUSIBLE);
+            let mut matrix = multiply(&step.matrix, &last_exposure.matrix);
+            // Small errors would add up.
+            if last != main
+                && let Some(direct) = align(&main_outline, &outline, Some(matrix)).filter(fits)
+                && direct.compared > 0.2
+            {
+                matrix = direct.matrix;
+            }
+            let exposure = Exposure {
+                matrix,
+                stops: last_exposure.stops + measured.unwrap_or(expected),
+            };
+            found[i] = Some((exposure, summary));
+            before = Some((i, outline));
+        }
+    }
+    Ok((found, size))
+}
+
+/// A new merged photo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Created {
+    pub path: PathBuf,
+    /// Names of photos that did not fit.
+    pub left_out: Vec<String>,
+}
+
+/// Merges photos of the same folder. `progress` gets values from 0 to 1, and returns false to
+/// stop.
+pub fn create(
+    photos: &[PathBuf],
+    ghosts: Ghosts,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Created, String> {
+    if photos.iter().any(|photo| is_merged(photo)) {
+        return Err("Merged photos cannot be merged again.".to_owned());
+    }
+    let jpegs = photos.iter().filter(|photo| jpeg::is_jpeg(photo)).count();
+    if jpegs > 0 && jpegs < photos.len() {
+        return Err("RAW photos and JPEGs cannot be merged with each other.".to_owned());
+    }
+    let mut ordered = Vec::new();
+    for photo in photos {
+        let stops = exposure(photo)
+            .ok_or_else(|| format!("{} does not tell its exposure.", file_name(photo)))?;
+        ordered.push((stops, photo.clone()));
+    }
+    ordered.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let (stops, paths): (Vec<f32>, Vec<PathBuf>) = ordered.into_iter().unzip();
+    if paths.len() < 2 {
+        return Err(TOO_FEW.to_owned());
+    }
+    let main = paths.len() / 2;
+
+    let _lock = MERGING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut series = Series::new(paths.clone());
+    let (found, size) = find_exposures(&mut series, &stops, main, &|done| progress(0.5 * done))?;
+    let (mut parts, mut summaries, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut used, mut new_main) = (Vec::new(), 0);
+    for (i, found) in found.into_iter().enumerate() {
+        let name = file_name(&paths[i]);
+        let Some((exposure, summary)) = found else {
+            left_out.push(name);
+            continue;
+        };
+        if i == main {
+            new_main = parts.len();
+        }
+        parts.push(Part { name, exposure });
+        summaries.push(summary);
+        used.push(i);
+    }
+    if parts.len() < 2 {
+        return Err("These photos do not show the same.".to_owned());
+    }
+    series.paths = used.iter().map(|i| paths[*i].clone()).collect();
+    series.loaded = (series.loaded.take())
+        .and_then(|(i, photo)| Some((used.iter().position(|used| *used == i)?, photo)));
+    let recipe = Recipe {
+        id: new_id(&paths),
+        size,
+        ghosts,
+        main: new_main,
+        photos: parts,
+    };
+    let photo = series.add_up(&recipe, &summaries, &|done| progress(0.5 + 0.45 * done))?;
+    if !progress(0.95) {
+        return Err(CANCELLED.to_owned());
+    }
+    keep(&recipe, &photo);
+    let first = series.paths.iter().min().ok_or(TOO_FEW)?;
+    Ok(Created {
+        path: write_new(first, &recipe)?,
+        left_out,
+    })
+}
+
+const TOO_FEW: &str = "Select at least two photos.";
+
+/// Merges the same photos again, with another setting.
+pub fn change(path: &Path, ghosts: Ghosts, progress: &dyn Fn(f32) -> bool) -> Result<(), String> {
+    let old = Recipe::read(path)?;
+    let paths = old.paths(path);
+    let new = Recipe {
+        id: new_id(&paths),
+        ghosts,
+        ..old.clone()
+    };
+    let _lock = MERGING.lock().unwrap_or_else(|e| e.into_inner());
+    let photo = Series::new(paths).merge(&new, &|done| progress(0.95 * done))?;
+    if !progress(0.95) {
+        return Err(CANCELLED.to_owned());
+    }
+    keep(&new, &photo);
+    let temporary = path.with_extension(format!("{}.tmp", process::id()));
+    let written = fs::write(&temporary, text(&new)).and_then(|()| fs::rename(&temporary, path));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Could not write the file: {error}"));
+    }
+    if let Some(file) = old.cached() {
+        let _ = fs::remove_file(file);
+    }
+    Ok(())
+}
+
+fn text(recipe: &Recipe) -> String {
+    format!("{:#}\n", recipe.to_json())
+}
+
+/// Never replaces a file.
+fn write_new(first: &Path, recipe: &Recipe) -> Result<PathBuf, String> {
+    let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+    for number in 1..1000 {
+        let name = match number {
+            1 => format!("{stem}-HDR.{EXTENSION}"),
+            _ => format!("{stem}-HDR-{number}.{EXTENSION}"),
+        };
+        let path = first.with_file_name(name);
+        let result = File::create_new(&path);
+        let written = match result {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            result => result.and_then(|mut file| file.write_all(text(recipe).as_bytes())),
+        };
+        return match written {
+            Ok(()) => Ok(path),
+            Err(error) => Err(format!("Could not write the file: {error}")),
+        };
+    }
+    Err("There are too many merged photos with this name.".to_owned())
+}
+
+fn new_id(paths: &[PathBuf]) -> String {
+    let mut hasher = DefaultHasher::new();
+    (paths, SystemTime::now(), process::id()).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Those of `photos` that merged photos in the same list still need, although only `removed`
+/// will be removed.
+pub fn still_needed(photos: &[PathBuf], removed: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let staying = (photos.iter()).filter(|photo| is_merged(photo) && !removed.contains(*photo));
+    let needed: HashSet<PathBuf> = staying
+        .filter_map(|photo| Some(Recipe::read(photo).ok()?.paths(photo)))
+        .flatten()
+        .collect();
+    (removed.iter())
+        .filter(|photo| needed.contains(*photo))
+        .cloned()
+        .collect()
+}
+
+/// The pixels, and before them everything else about the photo.
+fn to_bytes(photo: &Photo) -> Vec<u8> {
+    let lens = photo.lens.as_ref().ok().map(|lens| {
+        json!({
+            "name": lens.name,
+            "distortion": lens.distortion.map(|values| values.to_vec()),
+            "from_camera": lens.distortion_source == Source::Camera,
+            "fringes": lens.fringes.map(|values| values.as_flattened().to_vec()),
+            "corners": lens.corners.map(|values| values.to_vec()),
+            "has_bright_corners": lens.has_bright_corners,
+            "to_camera": lens.to_camera.as_flattened(),
+        })
+    });
+    let header = json!({
+        "orientation": photo.orientation.to_u16(),
+        "curve": [photo.curve.power, photo.curve.middle],
+        "kelvin": photo.kelvin,
+        "lens": lens,
+    });
+    let header = header.to_string();
+    let mut bytes = (header.len() as u32).to_le_bytes().to_vec();
+    bytes.extend(header.as_bytes());
+    bytes.extend(denoise::pack(photo.width, &photo.pixels));
+    bytes
+}
+
+fn from_bytes(bytes: &[u8]) -> Option<Photo> {
+    let (length, rest) = bytes.split_first_chunk::<4>()?;
+    let (header, rest) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
+    let header: Value = serde_json::from_slice(header).ok()?;
+    let numbers = |value: &Value| -> Option<Vec<f32>> {
+        (value.as_array()?.iter())
+            .map(|value| Some(value.as_f64()? as f32))
+            .collect()
+    };
+    let lens = &header["lens"];
+    let lens = match lens.is_null() {
+        true => Err("There is no lens data in these photos"),
+        false => Ok(Lens {
+            name: lens["name"].as_str().map(str::to_owned),
+            distortion: numbers(&lens["distortion"]).and_then(|v| v.try_into().ok()),
+            distortion_source: match lens["from_camera"] == true {
+                true => Source::Camera,
+                false => Source::Database,
+            },
+            fringes: numbers(&lens["fringes"])
+                .and_then(|values| values.as_chunks().0.try_into().ok()),
+            corners: numbers(&lens["corners"]).and_then(|v| v.try_into().ok()),
+            has_bright_corners: lens["has_bright_corners"] == true,
+            to_camera: (numbers(&lens["to_camera"])?.as_chunks().0.try_into()).ok()?,
+        }),
+    };
+    let curve = numbers(&header["curve"])?;
+    let Image { width, pixels } = denoise::parse(rest)?;
+    Some(Photo {
+        width,
+        height: pixels.len() / width,
+        pixels,
+        orientation: Orientation::from_u16(header["orientation"].as_u64()? as u16),
+        curve: match curve[..] {
+            [power, middle] => ToneCurve { power, middle },
+            _ => DEFAULT_CURVE,
+        },
+        has_curve: false,
+        kelvin: header["kelvin"].as_f64().map(|kelvin| kelvin as f32),
+        lens,
+        can_denoise: Err("Merged photos have less noise already"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recipe() -> Recipe {
+        let part = |name: &str, stops: f32| Part {
+            name: name.to_owned(),
+            exposure: Exposure {
+                matrix: [[1.0, 0.001, 3.5], [0.0, 0.999, -2.25], [1e-7, 0.0, 1.0]],
+                stops,
+            },
+        };
+        Recipe {
+            id: "00ff".to_owned(),
+            size: [6, 4],
+            ghosts: Ghosts::High,
+            main: 1,
+            photos: vec![part("b.ARW", 2.1), part("a.ARW", 0.0)],
+        }
+    }
+
+    #[test]
+    fn recipes_can_be_read_again() {
+        let recipe = recipe();
+        assert_eq!(Recipe::parse(&text(&recipe)), Ok(recipe.clone()));
+        let main = recipe.main("/photos/a-HDR.rawpower".as_ref());
+        assert_eq!(main, Path::new("/photos/a.ARW"));
+    }
+
+    #[test]
+    fn strange_recipes_are_refused() {
+        let with = |key: &str, value: Value| {
+            let mut json = recipe().to_json();
+            json[key] = value;
+            Recipe::parse(&json.to_string())
+        };
+        assert!(with("ghosts", json!("Off")).is_ok());
+        assert!(with("version", json!(2)).unwrap_err().contains("newer"));
+        assert!(
+            with("kind", json!("panorama"))
+                .unwrap_err()
+                .contains("newer")
+        );
+        assert_eq!(with("id", json!("../secret")).unwrap_err(), DAMAGED);
+        assert_eq!(with("main", json!(2)).unwrap_err(), DAMAGED);
+        for name in ["../a.ARW", "/a.ARW", "..", ""] {
+            let mut json = recipe().to_json();
+            json["photos"][0]["file"] = json!(name);
+            assert!(Recipe::parse(&json.to_string()).is_err(), "{name}");
+        }
+        assert!(Recipe::parse("{").is_err());
+    }
+
+    #[test]
+    fn everything_about_a_photo_is_kept() {
+        let lens = Lens {
+            name: Some("50 mm".to_owned()),
+            distortion: Some([1.01; 61]),
+            distortion_source: Source::Camera,
+            fringes: Some([[0.999, 1.001]; 61]),
+            corners: None,
+            has_bright_corners: true,
+            to_camera: [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.25, 1.0]],
+        };
+        let mut photo = Photo {
+            width: 3,
+            height: 2,
+            pixels: vec![[0.5, 0.25, 40.0]; 6],
+            orientation: Orientation::Rotate90,
+            curve: ToneCurve {
+                power: 1.4,
+                middle: 0.2,
+            },
+            has_curve: false,
+            kelvin: Some(5200.0),
+            lens: Ok(lens),
+            can_denoise: Ok(()),
+        };
+        let read = from_bytes(&to_bytes(&photo)).unwrap();
+        assert_eq!((read.width, read.height), (3, 2));
+        assert_eq!(read.pixels, photo.pixels);
+        assert_eq!(read.orientation, photo.orientation);
+        assert_eq!((read.curve, read.kelvin), (photo.curve, photo.kelvin));
+        let lenses = [&read, &photo].map(|photo| format!("{:?}", photo.lens));
+        assert_eq!(lenses[0], lenses[1]);
+        photo.lens = Err("");
+        assert!(from_bytes(&to_bytes(&photo)).unwrap().lens.is_err());
+        assert!(from_bytes(&to_bytes(&photo)[..40]).is_none());
+    }
+
+    /// Merges real photos, and writes the result next to them.
+    /// `MERGE_FOLDER=photos cargo test merge_real_photos -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn merge_real_photos() {
+        let Some(folder) = std::env::var_os("MERGE_FOLDER") else {
+            println!("MERGE_FOLDER not set, skipped");
+            return;
+        };
+        let files = fs::read_dir(folder).unwrap().flatten();
+        let photos: Vec<PathBuf> = files
+            .map(|file| file.path())
+            .filter(|path| crate::library::is_raw(path) && !is_merged(path))
+            .collect();
+        let start = std::time::Instant::now();
+        let created = create(&photos, Ghosts::Low, &|_| true).unwrap();
+        println!("{:.1?}, left out: {:?}", start.elapsed(), created.left_out);
+        for part in Recipe::read(&created.path).unwrap().photos {
+            println!("{part:?}");
+        }
+        // The main photo at the top, and the merged one below, both also darker and brighter.
+        let start = std::time::Instant::now();
+        let merged = load(&created.path).unwrap();
+        println!("again: {:.1?}", start.elapsed());
+        let main = Recipe::read(&created.path).unwrap().main(&created.path);
+        let main = raw::load(&main).unwrap();
+        let step = merged.width / 700;
+        let (width, height) = (merged.width / step, merged.height / step);
+        let picture = image::RgbImage::from_fn(3 * width as u32, 2 * height as u32, |x, y| {
+            let (x, y) = (x as usize, y as usize);
+            let photo = [&main, &merged][y / height];
+            let gain = [0.06, 1.0, 8.0][x / width];
+            let pixel = photo.pixels[y % height * step * photo.width + x % width * step];
+            let light = pixel.map(|v| photo.curve.apply(v * gain).min(1.0).powf(1.0 / 2.2));
+            image::Rgb(light.map(|v| (v * 255.0) as u8))
+        });
+        picture.save(created.path.with_extension("jpg")).unwrap();
+    }
+
+    /// Merges a photo again, and writes a part of it to target.
+    /// `MERGED_FILE=photo.rawpower PART=0.6,0.1 cargo test merged_details -- --ignored`
+    #[test]
+    #[ignore]
+    fn merged_details() {
+        let Some(path) = std::env::var_os("MERGED_FILE").map(PathBuf::from) else {
+            println!("MERGED_FILE not set, skipped");
+            return;
+        };
+        let part = std::env::var("PART").unwrap_or("0.5,0.5".to_owned());
+        let part: Vec<f64> = part.split(',').map(|v| v.parse().unwrap()).collect();
+        // Without a cache.
+        let photo = load(&path).unwrap();
+        let [left, top] = [part[0] * photo.width as f64, part[1] * photo.height as f64];
+        let picture = image::RgbImage::from_fn(1400, 800, |x, y| {
+            let (x, y) = (left as usize + x as usize, top as usize + y as usize);
+            let pixel =
+                photo.pixels[y.min(photo.height - 1) * photo.width + x.min(photo.width - 1)];
+            let shown = pixel.map(|v| DEFAULT_CURVE.apply(0.5 * v).min(1.0).powf(1.0 / 2.2));
+            image::Rgb(shown.map(|v| (v * 255.0) as u8))
+        });
+        picture.save("target/merged-details.png").unwrap();
+    }
+}

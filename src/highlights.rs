@@ -5,6 +5,7 @@
 
 use rawler::{
     CFA,
+    imgop::Rect,
     rawimage::{RawImage, RawImageData, RawPhotometricInterpretation},
 };
 use rayon::prelude::*;
@@ -26,6 +27,27 @@ pub fn rebuild(raw: &mut RawImage, gains: [f32; 3]) {
     if let RawImageData::Float(pixels) = &mut raw.data {
         rebuild_pixels(pixels, raw.width, &config.cfa, gains);
     }
+}
+
+/// Which pixels of a part of the photo are overexposed, before `rebuild` hides it.
+pub fn lost_pixels(raw: &RawImage, area: Rect) -> Vec<bool> {
+    let values = raw.data.as_f32();
+    let cfa = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(config) if config.cfa.is_rgb() && raw.cpp == 1 => {
+            Some(&config.cfa)
+        }
+        _ => None,
+    };
+    let highest = cfa.map_or([1.0; 3], |cfa| highest_values(&values, raw.width, cfa));
+    (0..area.d.w * area.d.h)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = (area.p.x + i % area.d.w, area.p.y + i / area.d.w);
+            let first = (y * raw.width + x) * raw.cpp;
+            let highest = cfa.map_or(1.0, |cfa| highest[cfa.color_at(y, x)]);
+            (values[first..first + raw.cpp].iter()).any(|value| *value > LOST[0] * highest)
+        })
+        .collect()
 }
 
 fn rebuild_pixels(pixels: &mut [f32], width: usize, cfa: &CFA, gains: [f32; 3]) {

@@ -1,6 +1,6 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
-    values: array<vec4f, 19>,
+    values: array<vec4f, 20>,
     // Orientation: transpose, flip x, flip y; and 1 if the camera has
     // already applied its curve.
     flips: vec4f,
@@ -46,7 +46,7 @@ struct Params {
 
 struct Layer {
     // The same as those of the background, which are in `Params`.
-    values: array<vec4f, 19>,
+    values: array<vec4f, 20>,
     // The place in the photo becomes a distance from the middle, which is 1 at the end
     // of the mask: factors for x and y for both parts of it, and what to add. For a
     // painted mask, the first one is its place in `brushes`.
@@ -136,10 +136,14 @@ const TEXTURE = 72u;
 const GLOW = 73u;
 // Which version of the tools the edits were made with, so that they keep their look. White
 // balance and vibrance were improved in version 2, highlights and shadows in 2 and 3.
-const VERSION = 75u;
+const TONE_MAPPING = 74u;
+const TONE_DETAIL = 75u;
+const VERSION = 79u;
 
 // How much more visible structures become for each stop that shadows are brightened.
 const SHADOW_STRUCTURE = 0.5;
+// How much the tone mapping brightens dark areas, for each stop below middle grey.
+const SHADOW_MAPPING = 0.4;
 
 const MIXER_COLORS = 8u;
 // Hues in Oklab, in degrees: red, orange, yellow, green, aqua, blue, purple and
@@ -190,7 +194,7 @@ struct Sums {
     texture: f32,
     dehaze: f32,
     exposure: f32,
-    // Whether highlights or shadows are used.
+    // Whether highlights, shadows or the tone mapping are used.
     ranges: f32,
 }
 var<private> sums: Sums;
@@ -263,7 +267,7 @@ fn add_to_sums() {
     sums.texture += value(TEXTURE);
     sums.dehaze += value(DEHAZE);
     sums.exposure += value(EXPOSURE);
-    sums.ranges += abs(value(HIGHLIGHTS)) + abs(value(SHADOWS));
+    sums.ranges += abs(value(HIGHLIGHTS)) + abs(value(SHADOWS)) + value(TONE_MAPPING);
 }
 
 fn whole_lens(distance: f32) -> vec4f {
@@ -898,6 +902,37 @@ fn change_ranges_as_before(color: vec3f) -> vec3f {
     return color * exp2(1.5 * (value(HIGHLIGHTS) * highlight_mask + value(SHADOWS) * shadow_mask));
 }
 
+// How many stops the tone mapping changes an area that is this many stops brighter than 1.
+fn tone_mapping_change(area: f32) -> f32 {
+    let middle = log2(0.18);
+    let away = area - middle;
+    if away <= 0.0 {
+        return -SHADOW_MAPPING * value(TONE_MAPPING) * away;
+    }
+    // Middle grey stays. The brightest areas get a bit darker than white, for the details in
+    // them. Without anything brighter than white, bright areas stay as well.
+    let above = max(white, 0.0);
+    let brightest = above - middle;
+    let wanted = -middle - min(0.5 * above, 1.2);
+    let even = wanted / brightest;
+    let more_at_the_top = 1.0 / (1.0 + away * (1.0 / wanted - 1.0 / brightest));
+    return value(TONE_MAPPING) * away * (mix(even, more_at_the_top, 0.4) - 1.0);
+}
+
+// Brings very bright and very dark areas together. Only the surroundings decide, so that the
+// contrast of details stays.
+fn map_tones(color: vec3f) -> vec3f {
+    let own = log2(luminance(color));
+    var change = tone_mapping_change(own - detail);
+    if change > 0.0 {
+        // Black stays black, as for the shadows.
+        change *= smoothstep(-13.0, -8.0, own - finest);
+    }
+    white += tone_mapping_change(white);
+    let clearer = value(TONE_DETAIL) * full_value(TONE_MAPPING) * structure;
+    return color * exp2(change + 0.6 * clearer);
+}
+
 // The light tools and the white balance of the current layer.
 fn change_light(original: vec3f, clearer: f32) -> vec3f {
     var color = balance_light(original);
@@ -905,6 +940,9 @@ fn change_light(original: vec3f, clearer: f32) -> vec3f {
     // The light tools scale the whole colour, which keeps its hue.
     color *= exp2(value(EXPOSURE) + clearer);
     white += value(EXPOSURE);
+    if value(TONE_MAPPING) > 0.0 {
+        color = map_tones(color);
+    }
     if value(HIGHLIGHTS) != 0.0 || value(SHADOWS) != 0.0 {
         if full_value(VERSION) < 2.5 {
             color = change_ranges_as_before(color);

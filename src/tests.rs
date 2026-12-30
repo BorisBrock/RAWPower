@@ -35,6 +35,7 @@ use crate::{
     layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
     lut::{self, LutName},
+    merged::{self, Ghosts, Recipe},
     picker::{Area, Picking},
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
@@ -44,7 +45,7 @@ use crate::{
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GLOW, GRADING,
         GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, SETTINGS,
-        SHARPENING, TEXTURE, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
+        SHARPENING, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
     },
     workspace::{LIBRARY, TOOLS},
 };
@@ -240,6 +241,7 @@ fn each_slider_changes_only_its_own_value() {
         h.run();
         let tab = match i {
             TEXTURE => "Detail",
+            TONE_MAPPING.. => "Light",
             11 | 67.. => "Effects",
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
             15 | SHARPENING..=DEHAZE => "Detail",
@@ -249,6 +251,10 @@ fn each_slider_changes_only_its_own_value() {
         h.run();
         if i == LUT_STRENGTH {
             h.state_mut().values.lut = LutName::new("Film");
+            h.run();
+        }
+        if i >= TONE_MAPPING {
+            h.get_by_label("Tone mapping").click();
             h.run();
         }
         if (MIXER..SHARPENING).contains(&i) {
@@ -505,7 +511,7 @@ fn last_folder_is_opened_at_start() {
     // Whether the name of the folder is shown.
     let shows = |path: Option<&PathBuf>, name: &str| {
         let mut h = app(0.0);
-        h.state_mut().settings = SettingsDialog::new(Some(settings.clone()), None, None);
+        h.state_mut().settings = SettingsDialog::new(Some(settings.clone()), Default::default());
         h.state_mut().load_last_folder(file.clone());
         let ctx = h.ctx.clone();
         h.state_mut().open_at_start(&ctx, path.cloned());
@@ -523,7 +529,7 @@ fn last_folder_is_opened_at_start() {
 
     fs::write(&file, last.to_str().unwrap()).unwrap();
     let mut h = app(0.0);
-    h.state_mut().settings = SettingsDialog::new(Some(settings.clone()), None, None);
+    h.state_mut().settings = SettingsDialog::new(Some(settings.clone()), Default::default());
     h.get_by_role_and_label(Role::Button, "Settings").click();
     h.run();
     h.get_by_label("Open the last folder").click();
@@ -584,7 +590,7 @@ fn settings_are_applied_and_kept() {
     let file = folder.0.join("new/settings.json");
     let start = || {
         let mut h = app(0.0);
-        h.state_mut().settings = SettingsDialog::new(Some(file.clone()), None, None);
+        h.state_mut().settings = SettingsDialog::new(Some(file.clone()), Default::default());
         h.run();
         h
     };
@@ -624,7 +630,7 @@ fn settings_are_applied_and_kept() {
 fn sizes_and_brushes_are_kept() {
     let folder = Folder::new("workspace");
     let file = folder.0.join("settings.json");
-    let load = || SettingsDialog::new(Some(file.clone()), None, None);
+    let load = || SettingsDialog::new(Some(file.clone()), Default::default());
     let start = || {
         let load = load();
         let mut h = Harness::builder()
@@ -778,8 +784,10 @@ fn caches_are_cleaned_separately() {
     fs::create_dir(thumbnails.join("folder.jpg")).unwrap();
     fs::write(denoised.join("a.bin"), vec![0; 1_500_000]).unwrap();
     let mut h = app(0.0);
-    h.state_mut().settings =
-        SettingsDialog::new(None, Some(thumbnails.clone()), Some(denoised.clone()));
+    h.state_mut().settings = SettingsDialog::new(
+        None,
+        [Some(thumbnails.clone()), Some(denoised.clone()), None],
+    );
     h.get_by_role_and_label(Role::Button, "Settings").click();
     h.run();
     h.get_by_role_and_label(Role::Button, "Storage").click();
@@ -2076,7 +2084,7 @@ fn filter_and_context_menu() {
     assert_eq!(current(&h), "d.ARW");
     choose(&mut h, "All photos");
     let file = folder.0.join("settings.json");
-    let load = || SettingsDialog::new(Some(file.clone()), None, None);
+    let load = || SettingsDialog::new(Some(file.clone()), Default::default());
     h.state_mut().settings = load();
     choose(&mut h, "Next photo after rating");
     press(&mut h, Key::Escape);
@@ -4498,7 +4506,7 @@ fn cropping_with_the_mouse() {
 fn crop_starts_with_the_last_shape() {
     let folder = Folder::new("crop-shape");
     let file = folder.0.join("settings.json");
-    let load = || SettingsDialog::new(Some(file.clone()), None, None);
+    let load = || SettingsDialog::new(Some(file.clone()), Default::default());
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     h.state_mut().settings = load();
     let ratio = |h: &Harness<'_, App>| frame(h).aspect_ratio();
@@ -5156,7 +5164,8 @@ fn settings_screenshot() {
     let folder = Folder::new("settings-pictures");
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     let cache = |name: &str| Some(folder.0.join(name));
-    h.state_mut().settings = SettingsDialog::new(None, cache("thumbnails"), cache("denoised"));
+    h.state_mut().settings =
+        SettingsDialog::new(None, ["thumbnails", "denoised", "merged"].map(cache));
     h.state_mut().library.rate(3);
     let save = |h: &mut Harness<'_, App>, name: &str| {
         h.run_steps(30);
@@ -5185,7 +5194,8 @@ fn settings_screenshot() {
         h.key_press(Key::Escape);
         h.run_steps(5);
         // Every group starts from the first one.
-        h.state_mut().settings = SettingsDialog::new(None, cache("thumbnails"), cache("denoised"));
+        h.state_mut().settings =
+            SettingsDialog::new(None, ["thumbnails", "denoised", "merged"].map(cache));
     }
 }
 
@@ -8691,4 +8701,308 @@ fn vignettes_have_a_size_and_softness() {
     assert!(larger[1] < halfway - 0.05 && larger[0] == middle);
     let harder = at(&[(68, -100.0)]);
     assert!(harder[1] == middle && harder[2] < corner);
+}
+
+fn click_with(h: &mut Harness<'_, App>, name: &str, modifiers: Modifiers) {
+    let at = h.get_by_label(name).rect().center();
+    h.input_mut().modifiers = modifiers;
+    h.hover_at(at);
+    h.step();
+    button(h, at, true, modifiers);
+    h.step();
+    button(h, at, false, modifiers);
+    h.input_mut().modifiers = Modifiers::NONE;
+    h.run_steps(3);
+}
+
+fn selected_names(h: &Harness<'_, App>) -> Vec<String> {
+    let selected = h.state().library.selected_paths();
+    selected.iter().map(|path| crate::file_name(path)).collect()
+}
+
+#[test]
+fn several_photos_are_selected_and_rated_together() {
+    let folder = rating_folder("several");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+
+    click_with(&mut h, "c.ARW", Modifiers::COMMAND);
+    assert_eq!(selected_names(&h), ["a.ARW", "c.ARW"]);
+    // The photo in the main view stays.
+    assert_eq!(current(&h), "a.ARW");
+    h.get_by_label("2 selected");
+    press(&mut h, Key::Num3);
+    let stars = |h: &Harness<'_, App>| -> Vec<u8> {
+        let marks = h.state().library.marks().iter();
+        marks.map(|mark| mark.stars).collect()
+    };
+    assert_eq!(stars(&h), [3, 0, 3, 0]);
+    // They are still selected, for whatever comes next.
+    assert_eq!(selected_names(&h).len(), 2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(stars(&h), [0; 4]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    h.run_steps(3);
+    assert_eq!(stars(&h), [3, 0, 3, 0]);
+
+    // Without the open one, another becomes that.
+    click_with(&mut h, "b.ARW", Modifiers::COMMAND);
+    click_with(&mut h, "a.ARW", Modifiers::COMMAND);
+    assert_eq!(selected_names(&h), ["b.ARW", "c.ARW"]);
+    assert_eq!(current(&h), "b.ARW");
+    click_with(&mut h, "d.ARW", Modifiers::SHIFT);
+    assert_eq!(selected_names(&h), ["b.ARW", "c.ARW", "d.ARW"]);
+    // Rejected photos are hidden, and not selected any more.
+    press(&mut h, Key::X);
+    assert_eq!(selected_names(&h), ["a.ARW"]);
+
+    click_with(&mut h, "a.ARW", Modifiers::NONE);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(selected_names(&h).len(), 3);
+    press(&mut h, Key::Escape);
+    assert_eq!(selected_names(&h), ["b.ARW"]);
+    click_with(&mut h, "c.ARW", Modifiers::COMMAND);
+    press(&mut h, Key::ArrowRight);
+    assert_eq!(selected_names(&h).len(), 1);
+}
+
+/// JPEGs of the same scene, with a second between them and exposures of these stops.
+fn bracket_folder(name: &str, stops: &[i32]) -> Folder {
+    let folder = Folder::new(name);
+    for (i, stops) in stops.iter().enumerate() {
+        let gain = 2.0_f32.powi(*stops);
+        let pixels = (0..600 * 400).map(|i| {
+            let (x, y) = ((i % 600) as f32, (i / 600) as f32);
+            let waves = (x / 9.0).sin() * (y / 11.0).cos()
+                + ((x + 2.0 * y) / 37.0).sin()
+                + ((2.0 * x - y) / 61.0).cos();
+            // Much brighter on the right.
+            let light = 0.03 * (1.5 * waves + x / 100.0).exp2();
+            let shown = DEFAULT_CURVE.apply((light * gain).min(1.0));
+            [1.055 * shown.max(0.0031308).powf(1.0 / 2.4) - 0.055; 3]
+        });
+        let picture = crate::resize::Picture {
+            width: 600,
+            height: 400,
+            pixels: pixels.collect(),
+        };
+        let ratio = |n, d| Some(rawler::formats::tiff::Rational { n, d });
+        let metadata = rawler::decoders::RawMetadata {
+            exif: rawler::exif::Exif {
+                exposure_time: ratio((1000.0 * gain) as u32, 100_000),
+                fnumber: ratio(8, 1),
+                iso_speed_ratings: Some(100),
+                ..Default::default()
+            },
+            make: "Test".to_owned(),
+            model: "Test".to_owned(),
+            lens: None,
+            unique_image_id: None,
+            rating: None,
+        };
+        let bytes = crate::encode::encode(&picture, Format::Jpeg, 98, false, Some(&metadata));
+        let name = format!("{}.jpg", ["a", "b", "c", "d"][i]);
+        fs::write(folder.0.join(name), bytes.unwrap()).unwrap();
+    }
+    folder
+}
+
+#[test]
+fn exposures_are_merged_to_a_new_photo() {
+    let folder = bracket_folder("merge", &[0, -2, 2]);
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    // Nothing to merge yet.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    h.run_steps(3);
+    assert!(h.state().merge_dialog.is_none() && h.state().merge_status.is_some());
+
+    click_with(&mut h, "c.jpg", Modifiers::SHIFT);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    h.run_steps(3);
+    h.get_by_label("Merge 3 photos to HDR");
+    // Keys are for the dialog.
+    press(&mut h, Key::Num5);
+    assert_eq!(h.state().library.marks()[0].stars, 0);
+    let start = Instant::now();
+    while h.query_by_label("1/25 s · f/8 · ISO 100").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    h.get_by_label("High").click();
+    h.run_steps(3);
+    h.get_by_label("Create HDR photo").click();
+    wait_until(&mut h, |app| app.library.photo_count() == 4);
+    h.run_steps(3);
+    assert_eq!(current(&h), "a-HDR.rawpower");
+    assert_eq!(h.state().values[TONE_MAPPING], crate::tools::NEW_HDR);
+    h.get_by_label("a-HDR.rawpower created");
+
+    let path = folder.0.join("a-HDR.rawpower");
+    let recipe = Recipe::read(&path).unwrap();
+    assert_eq!((recipe.photos.len(), recipe.ghosts), (3, Ghosts::High));
+    assert_eq!(recipe.main(&path), folder.0.join("a.jpg"));
+    let photo = raw::load(&path).unwrap();
+    assert_eq!(raw::size(&path), Some((600, 400)));
+    // All of the light is there, also what the main photo has lost.
+    for (x, y) in [(60, 100), (300, 200), (520, 300), (560, 90)] {
+        let (u, v) = (x as f32, y as f32);
+        let waves = (u / 9.0).sin() * (v / 11.0).cos()
+            + ((u + 2.0 * v) / 37.0).sin()
+            + ((2.0 * u - v) / 61.0).cos();
+        let light = 0.03 * (1.5 * waves + u / 100.0).exp2();
+        let wrong = (photo.pixels[y * 600 + x][1] / light).log2();
+        if light < 3.0 {
+            assert!(wrong.abs() < 0.12, "{x} {y}: {light} is {wrong} stops off");
+        }
+    }
+
+    // Another setting, for the same file.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    h.run_steps(3);
+    let start = Instant::now();
+    while h.query_by_label("1/25 s · f/8 · ISO 100").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    h.get_by_label("Off").click();
+    h.run_steps(3);
+    h.get_by_label("Merge again").click();
+    h.run_steps(3);
+    wait_until(&mut h, |app| app.merging.is_none());
+    assert_eq!(Recipe::read(&path).unwrap().ghosts, Ghosts::Off);
+    assert_eq!(h.state().library.photo_count(), 4);
+
+    // Its photos are still needed.
+    let photos = [folder.0.join("a.jpg"), folder.0.join("other.jpg"), path];
+    let removed = photos[..2].iter().cloned().collect();
+    assert_eq!(merged::still_needed(&photos, &removed), photos[..1]);
+    fs::remove_file(&photos[0]).unwrap();
+    assert!(raw::load(&photos[2]).err().unwrap().contains("a.jpg"));
+}
+
+#[test]
+fn photos_of_other_scenes_are_not_merged() {
+    let folder = bracket_folder("no-merge", &[0]);
+    let photo = |name: &str| folder.0.join(name);
+    let create = |photos: &[PathBuf]| {
+        merged::create(photos, Ghosts::Low, &|_| true)
+            .unwrap_err()
+            .to_lowercase()
+    };
+    assert!(create(&[photo("a.jpg")]).contains("at least two"));
+    fs::write(photo("b.ARW"), fake_raw([40, 40, 200], 1)).unwrap();
+    assert!(create(&[photo("a.jpg"), photo("b.ARW")]).contains("raw photos and jpegs"));
+    let blue = image::RgbImage::from_pixel(600, 400, image::Rgb([40, 40, 200]));
+    blue.save(photo("c.jpg")).unwrap();
+    assert!(create(&[photo("a.jpg"), photo("c.jpg")]).contains("exposure"));
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 3);
+}
+
+#[test]
+#[ignore]
+fn tone_mapping_brings_bright_and_dark_areas_together() {
+    let renderer = renderer();
+    // From very dark on the left to four stops above white on the right, in steps.
+    let light = |x: usize| 0.18 * ((x / 100) as f32 * 2.6 - 6.5).exp2();
+    let photo = grey_photo(|x, _| light(x));
+    let at = |edits: &[(usize, f64)]| {
+        let picture = developed(&renderer, &photo, FULL, edits);
+        [0, 1, 2, 3, 4, 5].map(|step| picture(step * 100 + 50, 200)[0])
+    };
+    let (before, half) = (at(&[]), at(&[(TONE_MAPPING, 50.0)]));
+    let full = at(&[(TONE_MAPPING, 100.0)]);
+    for step in 0..6 {
+        if step < 2 {
+            assert!(
+                before[step] < half[step] && half[step] < full[step],
+                "{before:?} {full:?}"
+            );
+        } else if step > 2 {
+            assert!(full[step] < before[step], "{before:?} {full:?}");
+        }
+        assert!(step == 0 || full[step] > full[step - 1], "{full:?}");
+    }
+    assert!(
+        before[5] > 0.99 && before[5] - before[4] < 0.03,
+        "{before:?}"
+    );
+    assert!(full[5] - full[4] > 0.04, "{full:?}");
+    // Without the strength, the details do nothing.
+    assert_eq!(at(&[(TONE_DETAIL, 100.0)]), before);
+}
+
+/// Writes a merged photo with more and more tone mapping to target.
+/// `MERGED_FILE=photo.rawpower cargo test tone_mapping_of_a_real_photo -- --ignored`
+#[test]
+#[ignore]
+fn tone_mapping_of_a_real_photo() {
+    let Some(path) = std::env::var_os("MERGED_FILE").map(PathBuf::from) else {
+        println!("MERGED_FILE not set, skipped");
+        return;
+    };
+    // Merging takes long without the optimizations of a release.
+    merged::set_cache(Some("target/merged-cache".into()));
+    let renderer = renderer();
+    let photo = renderer.upload(&raw::load(&path).unwrap()).unwrap();
+    let size = photo.size() * (1000.0 / photo.size().max_elem());
+    let size = [size.x as u32, size.y as u32];
+    let corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+    let mut sheet = image::RgbaImage::new(2 * size[0], 2 * size[1]);
+    for (i, (strength, detail)) in [(0.0, 0.0), (50.0, 0.0), (75.0, 0.0), (100.0, 60.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut values = UNEDITED;
+        values[TONE_MAPPING] = strength;
+        values[TONE_DETAIL] = detail;
+        let picture = renderer
+            .picture(&photo, corners, &values.into(), size)
+            .unwrap();
+        let picture = image::RgbaImage::from_raw(size[0], size[1], picture).unwrap();
+        let (x, y) = (i as u32 % 2 * size[0], i as u32 / 2 * size[1]);
+        image::imageops::replace(&mut sheet, &picture, x.into(), y.into());
+    }
+    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+    sheet.save(format!("target/tones-{name}.png")).unwrap();
+    // Two parts in full size, where moving leaves would show.
+    let part = vec2(900.0, 700.0) / photo.size();
+    let mut values = UNEDITED;
+    values[TONE_MAPPING] = crate::tools::NEW_HDR;
+    let mut sheet = image::RgbaImage::new(1800, 700);
+    for (i, [x, y]) in [[0.45, 0.08], [0.55, 0.45]].into_iter().enumerate() {
+        let corners = [[x, y, 1.0], [x + part.x, y, 1.0], [x, y + part.y, 1.0]];
+        let picture = renderer.picture(&photo, corners, &values.into(), [900, 700]);
+        let picture = image::RgbaImage::from_raw(900, 700, picture.unwrap()).unwrap();
+        image::imageops::replace(&mut sheet, &picture, 900 * i as i64, 0);
+    }
+    sheet.save(format!("target/tones-{name}-full.png")).unwrap();
+}
+
+/// Writes pictures of the dialog and of a merged photo to target.
+#[test]
+#[ignore]
+fn merge_screenshot() {
+    let folder = bracket_folder("merge-screenshot", &[0, -2, 2]);
+    let mut h = gpu_harness(None);
+    open_photos(&mut h, &folder);
+    click_with(&mut h, "c.jpg", Modifiers::SHIFT);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    let start = Instant::now();
+    while h.query_by_label("1/25 s · f/8 · ISO 100").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        h.step();
+    }
+    h.run_steps(20);
+    h.render().unwrap().save("target/merge-dialog.png").unwrap();
+    h.get_by_label("Create HDR photo").click();
+    wait_until(&mut h, |app| app.library.photo_count() == 4);
+    wait_until(&mut h, |app| {
+        let loader = app.loader.as_ref().unwrap();
+        app.library.loaded_count() == 4 && loader.is_complete(app.current.as_ref().unwrap())
+    });
+    h.run_steps(20);
+    h.render().unwrap().save("target/merged.png").unwrap();
 }

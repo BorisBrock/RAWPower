@@ -14,6 +14,9 @@ Go through a folder once, and end up with only the photos you want to edit.
 ++0++ removes the stars. ++x++ on a rejected photo takes the rejection back, and
 ++ctrl+z++ undoes the last rating. You can also right-click a photo in the list.
 
+To rate or reject several photos at once, select them first: hold ++ctrl++ and click each of them,
+or hold ++shift++ and click the last one. ++esc++ ends the selection.
+
 !!! tip "Compare the sharpness"
 
     Zoom to 100% with ++ctrl+1++ before you go through similar photos. The zoom
@@ -68,7 +71,8 @@ The filter starts fresh with every folder you open.
 ## Delete rejected photos
 
 Rejected photos are only hidden. To get rid of them, choose "Move rejected to
-trash…" in the filter menu, and confirm.
+trash…" in the filter menu, and confirm. The app warns you if a
+[merged photo](merge.md) still needs one of them.
 
 This moves **all** rejected photos of the folder to the trash of your system,
 with their edits and ratings. You can restore them from there. If the camera
