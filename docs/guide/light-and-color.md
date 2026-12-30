@@ -33,6 +33,7 @@ whatever you like afterwards.
 | The photo looks flat | Contrast to the right |
 | The contrast needs finer control, or the photo should look faded | [Tone curve](#tone-curve) |
 | Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
+| Skin looks rough | [Texture](detail.md#bring-out-or-smooth-texture) to the left, in a layer |
 | Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
 | The eye should go to the middle | [Vignette](effects.md#vignette) to the left |
 | Black looks gray | Blacks to the left |

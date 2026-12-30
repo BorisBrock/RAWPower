@@ -132,6 +132,7 @@ const VIGNETTE_SOFTNESS = 68u;
 const GRAIN = 69u;
 const GRAIN_SIZE = 70u;
 const LUT_STRENGTH = 71u;
+const TEXTURE = 72u;
 // Which version of the tools the edits were made with, so that they keep their look. White
 // balance and vibrance were improved in version 2, highlights and shadows in 2 and 3.
 const VERSION = 75u;
@@ -165,6 +166,8 @@ const FILTERS = array<vec3f, 6>(
 @group(0) @binding(4) var guides: texture_2d<f32>;
 // A row for each layer, with its tone curves and then its color edits.
 @group(0) @binding(5) var tables: texture_2d<f32>;
+// Closer surroundings, for texture.
+@group(0) @binding(6) var fine_guides: texture_2d<f32>;
 // The masks that are painted with a brush. See brush.rs.
 @group(1) @binding(0) var brushes: texture_2d_array<f32>;
 // The LUT of the user, for sRGB colours. See lut.rs.
@@ -181,6 +184,7 @@ struct Sums {
     denoise: f32,
     sharpening: f32,
     clarity: f32,
+    texture: f32,
     dehaze: f32,
     exposure: f32,
     // Whether highlights or shadows are used.
@@ -253,6 +257,7 @@ fn add_to_sums() {
     sums.denoise += value(DENOISE);
     sums.sharpening += value(SHARPENING);
     sums.clarity += value(CLARITY);
+    sums.texture += value(TEXTURE);
     sums.dehaze += value(DEHAZE);
     sums.exposure += value(EXPOSURE);
     sums.ranges += abs(value(HIGHLIGHTS)) + abs(value(SHADOWS));
@@ -333,16 +338,22 @@ fn lightness_around(place: vec2f, correction: vec4f, offset: vec2f) -> f32 {
 // The long edge of the copy of the photo that has no noise and no finest details.
 const SMOOTH_EDGE = 1000.0;
 
-// The luminance of the photo without those.
-fn smooth_light(place: vec2f, correction: vec4f) -> f32 {
+// The luminance of the photo without those. `step` is how many pixels of the photo there are
+// for one of the screen; more details than that would flicker.
+fn smooth_light(place: vec2f, correction: vec4f, step: f32) -> f32 {
     let size = vec2f(textureDimensions(photo));
-    let level = max(log2(max(size.x, size.y) / SMOOTH_EDGE), 0.0);
+    let level = max(log2(max(max(size.x, size.y) / SMOOTH_EDGE, step)), 0.0);
     let offset = 0.5 * exp2(level) / size;
     var sum = 0.0;
     // Between the pixels, or they would be visible as squares.
     for (var i = 0u; i < 4u; i++) {
         let side = vec2f(vec2u(i & 1u, i >> 1u)) * 2.0 - 1.0;
-        let color = textureSampleLevel(photo, photo_sampler, 0.5 + place + side * offset, level).rgb;
+        let at = 0.5 + place + side * offset;
+        var color = textureSampleLevel(photo, photo_sampler, at, level).rgb;
+        if params.layering.y > 0.5 {
+            let clean = textureSampleLevel(denoised, photo_sampler, at, level).rgb;
+            color = mix(color, clean, sums.denoise);
+        }
         let light = max(color, vec3f(0.0)) * correction.w;
         sum += 0.25 * luminance(select(light, inverse_tone_curve(light), params.flips.w > 0.5));
     }
@@ -754,15 +765,39 @@ fn local_detail(light: f32, guide: vec2f) -> f32 {
     return above / (1.0 + above * above / 2.25);
 }
 
-// How many stops clarity makes a colour brighter. `guide` turns its brightness into
-// that of its surroundings.
-fn clarity(color: vec3f, guide: vec2f) -> f32 {
-    let own = log2(luminance(color) / 0.18);
+// Differences from one pixel to the next below about this many stops are mostly noise.
+const NOISE = 0.07;
+
+// The brightness of a place, in stops from middle grey, for tools that make details stronger.
+// Without the noise, which would become visible in the sky.
+fn without_noise(own: f32) -> f32 {
+    let square = finest * finest;
+    return own - finest * NOISE * NOISE / (square + NOISE * NOISE);
+}
+
+// How many stops clarity makes a place brighter, which is this bright. `guide` turns that into
+// the brightness of its surroundings.
+fn clarity(light: f32, guide: vec2f) -> f32 {
+    let own = select(light, without_noise(light), sums.clarity > 0.0);
     let around = guide.x * own + guide.y;
     // Mostly the midtones, as they are on the screen.
     let tone = (around + sums.exposure) / 3.2;
     let part = 0.35 + 0.65 * exp(-tone * tone);
     return 0.85 * sums.clarity * clamp(own - around, -2.5, 2.5) * part;
+}
+
+// The same for texture, which only changes fine details.
+fn texture_change(light: f32, guide: vec2f) -> f32 {
+    if sums.texture > 0.0 {
+        let own = without_noise(light);
+        let above = own - (guide.x * own + guide.y);
+        // Strong edges count less, or they would get a bright seam.
+        return 0.85 * sums.texture * above / (1.0 + above * above / 2.25);
+    }
+    // Clarity to the left also makes fine details weaker. Both together must not turn them
+    // into their opposite.
+    let left = 1.0 + min(sums.clarity, 0.0);
+    return 0.85 * sums.texture * left * (light - (guide.x * light + guide.y));
 }
 
 // Makes `value` use a layer.
@@ -1008,9 +1043,10 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let distortion = lens(distance).x;
     let correction = lens(distance * distortion);
     let place = (uv - 0.5) * distortion;
+    let step = max(length(dpdx(uv * size)), length(dpdy(uv * size)));
 
     if params.extras.z == SPOTS {
-        let shown = vec3f(spots(0.5 + place, max(length(dpdx(uv * size)), length(dpdy(uv * size)))));
+        let shown = vec3f(spots(0.5 + place, step));
         return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
     }
 
@@ -1026,22 +1062,31 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     if LAYERED {
         sums.denoise = clamp(sums.denoise, 0.0, 1.0);
         sums.dehaze = clamp(sums.dehaze, -1.0, 1.0);
+        // Less would turn details into their opposite.
+        sums.clarity = max(sums.clarity, -1.0);
+        sums.texture = max(sums.texture, -1.0);
     }
     var color = corrected(place, correction);
 
     // Before everything else, as the haze was measured without any edits. The
     // corners were as bright as they should be, even if that is turned off.
     var clearer = 0.0;
-    if sums.clarity != 0.0 || sums.dehaze != 0.0 || sums.ranges != 0.0 {
+    let details = abs(sums.clarity) + abs(sums.texture);
+    if details != 0.0 || sums.dehaze != 0.0 || sums.ranges != 0.0 {
         let guide = textureSampleLevel(guides, photo_sampler, 0.5 + place, 0.0);
         let corners = whole_lens(distance * distortion).w / correction.w;
-        clearer = clarity(color * corners, guide.xy);
-        detail = local_detail(luminance(color * corners), guide.xy) + clearer;
-        if sums.ranges != 0.0 {
-            let smooth_color = smooth_light(place, correction);
+        let light = luminance(color * corners);
+        if details != 0.0 || sums.ranges != 0.0 {
+            let smooth_color = smooth_light(place, correction, step);
             finest = log2(luminance(color) / smooth_color);
             structure = local_detail(smooth_color * corners, guide.xy);
         }
+        if details != 0.0 {
+            let own = log2(light / 0.18);
+            let fine_guide = textureSampleLevel(fine_guides, photo_sampler, 0.5 + place, 0.0).xy;
+            clearer = clarity(own, guide.xy) + texture_change(own, fine_guide);
+        }
+        detail = local_detail(light, guide.xy) + clearer;
         if sums.dehaze != 0.0 {
             color = change_haze(color * corners, guide.zw) / corners;
         }

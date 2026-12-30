@@ -465,6 +465,7 @@ const VIGNETTE_SOFTNESS: usize = 68;
 pub const GRAIN: usize = 69;
 pub const GRAIN_SIZE: usize = 70;
 pub const LUT_STRENGTH: usize = 71;
+pub const TEXTURE: usize = 72;
 const GRADING_SETTINGS: [usize; 14] = [
     53,
     54,
@@ -496,7 +497,7 @@ const MIXER_SETTINGS: [usize; MIXER_COLORS.len() * SLIDERS_PER_COLOR] = {
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 72] = [
+pub const SETTINGS: [Setting; 73] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -623,6 +624,11 @@ pub const SETTINGS: [Setting; 72] = [
     Setting::amount("grain", "Amount", ""),
     Setting::percent("grain_size", "Coarseness", "size fine"),
     Setting::amount("lut_strength", "Strength", "opacity intensity"),
+    Setting::percent(
+        "texture",
+        "Texture",
+        "skin smooth soft pores wrinkles fine details",
+    ),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -1046,8 +1052,8 @@ const TOOLS: [Tool; 21] = [
         "Clarity & haze",
         Tab::Detail,
         true,
-        "dehaze fog mist local contrast structure texture",
-        Content::Settings(&[CLARITY, DEHAZE]),
+        "dehaze fog mist local contrast structure",
+        Content::Settings(&[TEXTURE, CLARITY, DEHAZE]),
     ),
     Tool::new(
         "Sharpening",
@@ -1173,7 +1179,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 20] = [
+const AGENT_NOTES: [(&str, &str); 21] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1191,6 +1197,10 @@ const AGENT_NOTES: [(&str, &str); 20] = [
     ("tint", "Positive is more magenta, negative is greener"),
     ("vibrance", "Mostly pale colors, so safer for people"),
     ("vignette", "Negative makes the corners darker"),
+    (
+        "texture",
+        "Only fine details; negative smooths skin, best in a layer",
+    ),
     ("clarity", "Local contrast; negative is softer"),
     ("dehaze", "Positive removes haze"),
     (

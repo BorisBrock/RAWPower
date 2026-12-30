@@ -42,6 +42,8 @@ use crate::{
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// For `Surroundings::fine_guides`.
+const FINE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
@@ -229,6 +231,7 @@ impl Renderer {
                         multisampled: false,
                     },
                 ),
+                entry(6, texture),
             ],
         });
         let mask_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -350,7 +353,7 @@ impl Renderer {
         &self,
         view: &wgpu::TextureView,
         denoised: &wgpu::TextureView,
-        guides: &wgpu::TextureView,
+        [guides, fine_guides]: &[wgpu::TextureView; 2],
         settings: &Settings,
     ) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -382,6 +385,10 @@ impl Renderer {
                     resource: wgpu::BindingResource::TextureView(
                         &settings.tables.create_view(&Default::default()),
                     ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(fine_guides),
                 },
             ],
         })
@@ -820,8 +827,8 @@ impl Renderer {
         });
 
         let denoised = photo.denoised.as_ref().unwrap_or(&photo.plane);
-        let views = [&photo.plane.view, &denoised.view, &photo.guides];
-        let bind_group = self.bind_group(views[0], views[1], views[2], &settings);
+        let views = [&photo.plane.view, &denoised.view];
+        let bind_group = self.bind_group(views[0], views[1], &photo.guides, &settings);
         let view = target.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -965,17 +972,26 @@ impl Renderer {
         }
     }
 
-    fn upload_guides(&self, around: &Surroundings) -> wgpu::TextureView {
-        let texture = self.texture(around.width as u32, around.height as u32, FORMAT);
-        let bytes: Vec<[u8; 2]> = (around.guides.as_flattened().iter())
-            .map(|value| f16::from_f32(*value).to_le_bytes())
-            .collect();
-        self.write_rows(&texture, 0, bytes.as_flattened());
-        // The smaller copies stay empty.
-        texture.create_view(&wgpu::TextureViewDescriptor {
-            mip_level_count: Some(1),
-            ..Default::default()
-        })
+    fn upload_guides(&self, around: &Surroundings) -> [wgpu::TextureView; 2] {
+        let upload = |values: &[f32], [width, height]: [usize; 2], format| {
+            let texture = self.texture(width as u32, height as u32, format);
+            let bytes: Vec<[u8; 2]> = (values.iter())
+                .map(|value| f16::from_f32(*value).to_le_bytes())
+                .collect();
+            self.write_rows(&texture, 0, bytes.as_flattened());
+            // The smaller copies stay empty.
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let size = [around.width, around.height];
+        let width = around.fine_width;
+        let fine_size = [width, around.fine_guides.len() / width];
+        [
+            upload(around.guides.as_flattened(), size, FORMAT),
+            upload(around.fine_guides.as_flattened(), fine_size, FINE_FORMAT),
+        ]
     }
 
     /// Smaller copies of the photo, so it stays smooth when scaled down.
@@ -995,7 +1011,8 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for level in 1..texture.mip_level_count() {
             let source = level_view(level - 1);
-            let source = self.bind_group(&source, &source, &source, settings);
+            let guides = [source.clone(), source.clone()];
+            let source = self.bind_group(&source, &source, &guides, settings);
             let target = level_view(level);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1449,7 +1466,7 @@ pub struct GpuPhoto {
     small: Target,
     plane: Arc<Plane>,
     /// See `Surroundings`.
-    guides: wgpu::TextureView,
+    guides: [wgpu::TextureView; 2],
     haze: Haze,
     white: f32,
     denoised: Option<Arc<Plane>>,

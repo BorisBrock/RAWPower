@@ -44,7 +44,7 @@ use crate::{
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GRADING,
         GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, SETTINGS,
-        SHARPENING, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
+        SHARPENING, TEXTURE, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
     },
     workspace::{LIBRARY, TOOLS},
 };
@@ -239,6 +239,7 @@ fn each_slider_changes_only_its_own_value() {
         h.set_size(vec2(SIZE.x, 1700.0));
         h.run();
         let tab = match i {
+            TEXTURE => "Detail",
             11 | 67.. => "Effects",
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
             15 | SHARPENING..=DEHAZE => "Detail",
@@ -3488,6 +3489,78 @@ fn clarity_changes_local_contrast_but_not_flat_areas_or_edges() {
     }
 }
 
+#[test]
+#[ignore]
+fn texture_changes_only_fine_details() {
+    let renderer = renderer();
+    // Fine waves at the top and wide ones below, and an edge of four stops on the right.
+    let photo = grey_photo(|x, y| {
+        let length = if y < 200 { 6.0 } else { 80.0 };
+        let wave = (x as f32 * std::f32::consts::TAU / length).sin();
+        match x {
+            0..400 => 0.18 * (0.3 * wave).exp2(),
+            400..500 => 0.03,
+            _ => 0.48,
+        }
+    });
+    let contrast = |edits: &[(usize, f64)], y: usize| {
+        let pixel = developed(&renderer, &photo, FULL, edits);
+        let row = (100..300).map(|x| pixel(x, y)[0]);
+        row.clone().fold(0.0, f32::max) - row.fold(1.0, f32::min)
+    };
+    let [fine, wide] = [100, 300].map(|y| contrast(&[], y));
+    for (value, least, most) in [(100.0, 1.3, 2.0), (50.0, 1.15, 1.5), (-100.0, 0.0, 0.6)] {
+        let change = contrast(&[(TEXTURE, value)], 100) / fine;
+        assert!((least..most).contains(&change), "{value}: {change}");
+        let change = contrast(&[(TEXTURE, value)], 300) / wide;
+        assert!((change - 1.0).abs() < 0.1, "{value}, wide: {change}");
+    }
+
+    let before = developed(&renderer, &photo, FULL, &[]);
+    for value in [-100.0, 100.0] {
+        let after = developed(&renderer, &photo, FULL, &[(TEXTURE, value)]);
+        for x in 410..590 {
+            let change = (after(x, 100)[0] - before(x, 100)[0]).abs();
+            let limit = if (490..510).contains(&x) { 0.06 } else { 0.01 };
+            assert!(change < limit, "{value} at {x}: {change}");
+        }
+    }
+
+    // Together with clarity, bright waves must not become dark ones.
+    let after = developed(
+        &renderer,
+        &photo,
+        FULL,
+        &[(TEXTURE, -100.0), (CLARITY, -100.0)],
+    );
+    for x in (103..300).step_by(6) {
+        assert!(after(x - 1, 100)[0] > after(x + 2, 100)[0] - 0.002, "{x}");
+    }
+}
+
+#[test]
+#[ignore]
+fn clarity_and_texture_do_not_add_noise() {
+    let renderer = renderer();
+    let photo = grey_photo(|x, y| {
+        let noise = ((x as f32 * 12.9898 + y as f32 * 78.233).sin() * 43758.547).fract();
+        0.18 * (0.03 * noise).exp2()
+    });
+    let noise = |edits: &[(usize, f64)]| {
+        let pixel = developed(&renderer, &photo, FULL, edits);
+        let area = (200..400).flat_map(|x| (100..300).map(move |y| (x, y)));
+        let light: Vec<f32> = area.map(|(x, y)| pixel(x, y)[0]).collect();
+        let mean = light.iter().sum::<f32>() / light.len() as f32;
+        (light.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / light.len() as f32).sqrt()
+    };
+    let before = noise(&[]);
+    for setting in [CLARITY, TEXTURE] {
+        let stronger = noise(&[(setting, 100.0)]) / before;
+        assert!(stronger < 1.35, "{setting}: {stronger}");
+        assert!(noise(&[(setting, -100.0)]) < 0.7 * before);
+    }
+}
+
 /// Dark and bright squares in colored haze, which gets denser to the right.
 fn hazy_photo() -> Photo {
     Photo {
@@ -3587,7 +3660,7 @@ fn haze_tool_spares_clear_photos() {
 fn clarity_and_haze_look_the_same_at_all_sizes_and_for_jpegs() {
     let renderer = renderer();
     let photo = hazy_photo();
-    let edits = [(CLARITY, 60.0), (DEHAZE, 60.0)];
+    let edits = [(TEXTURE, 60.0), (CLARITY, 60.0), (DEHAZE, 60.0)];
     let average = |pixel: &dyn Fn(usize, usize) -> [f32; 3], [w, h]: [u32; 2]| {
         let (w, h) = (w as usize, h as usize);
         let area = (w / 2..w * 3 / 4).flat_map(|x| (h / 2..h * 3 / 4).map(move |y| (x, y)));
@@ -3645,7 +3718,7 @@ fn corrected_corners_have_no_haze_or_detail() {
             &renderer,
             &photo,
             FULL,
-            &[off, (CLARITY, 100.0), (DEHAZE, 100.0)],
+            &[off, (TEXTURE, 100.0), (CLARITY, 100.0), (DEHAZE, 100.0)],
         );
         for (x, y) in [(0, 0), (30, 380), (300, 200), (450, 100)] {
             let (a, b) = (before(x, y)[0], after(x, y)[0]);
@@ -3681,19 +3754,21 @@ fn clarity_and_haze_of_a_real_photo() {
     let loaded = renderer.upload(&photo).unwrap();
     let height = (1200 * photo.height / photo.width) as u32;
     let settings = [
-        ("original", 0.0, 0.0),
-        ("clarity", 60.0, 0.0),
-        ("clarity-full", 100.0, 0.0),
-        ("clarity-less", -100.0, 0.0),
-        ("dehaze", 0.0, 50.0),
-        ("dehaze-full", 0.0, 100.0),
-        ("dehaze-less", 0.0, -100.0),
+        ("original", CLARITY, 0.0),
+        ("texture", TEXTURE, 60.0),
+        ("texture-full", TEXTURE, 100.0),
+        ("texture-less", TEXTURE, -60.0),
+        ("clarity", CLARITY, 60.0),
+        ("clarity-full", CLARITY, 100.0),
+        ("clarity-less", CLARITY, -100.0),
+        ("dehaze", DEHAZE, 50.0),
+        ("dehaze-full", DEHAZE, 100.0),
+        ("dehaze-less", DEHAZE, -100.0),
     ];
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-    for (setting, clarity, dehaze) in settings {
+    for (name_of_edit, setting, value) in settings {
         let mut values = UNEDITED;
-        values[CLARITY] = clarity;
-        values[DEHAZE] = dehaze;
+        values[setting] = value;
         let size = [1200, height];
         // All of it, and the middle at 100%.
         let part = vec2(1200.0, height as f32) / vec2(photo.width as f32, photo.height as f32);
@@ -3709,7 +3784,7 @@ fn clarity_and_haze_of_a_real_photo() {
                 let pixel = picture.pixels[(y * 1200 + x) as usize];
                 image::Rgb(pixel.map(|v| (v * 255.0).round() as u8))
             });
-            let file = format!("target/local-{name}-{setting}{view}.png");
+            let file = format!("target/local-{name}-{name_of_edit}{view}.png");
             image.save(file).unwrap();
         }
     }
@@ -6126,7 +6201,7 @@ fn layers_have_all_tools_of_the_background() {
         .iter()
         .enumerate()
         // Those of the lens and the effects are for the whole photo.
-        .filter(|(i, _)| ![11, 12, 13, 14, FILTER].contains(i) && *i < 67)
+        .filter(|(i, _)| ![11, 12, 13, 14, FILTER].contains(i) && (*i < 67 || *i == TEXTURE))
         .map(|(i, setting)| {
             let mut values = UNEDITED;
             values[i] = setting.clamp(40.0);
@@ -7606,8 +7681,12 @@ fn open_section(h: &mut Harness<'_, App>, name: &str) {
 fn the_open_section_decides_what_a_click_does() {
     let mut h = gpu_app(&sky_with_dust(&[[400.0, 300.0]], 7.0));
     h.state_mut().tools.tab = Tab::Detail;
+    // High enough to reach the button without scrolling.
+    h.set_size(vec2(SIZE.x, 1200.0));
     h.run_steps(3);
     h.get_by_label("Retouch…").click();
+    h.run_steps(3);
+    h.set_size(SIZE);
     h.run_steps(3);
     assert!(h.state().retouch_tool.is_open);
     wait_for_spots(&mut h);

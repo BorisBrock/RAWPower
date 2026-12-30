@@ -1,9 +1,9 @@
-//! Measures a photo for clarity and the removal of haze, which depend on what is
-//! around a pixel. The result is small and does not depend on the sliders, so it
+//! Measures a photo for clarity, texture and the removal of haze, which depend on
+//! what is around a pixel. The result is small and does not depend on the sliders, so it
 //! is only made once; the shader combines it with the pixels.
 //!
 //! Based on LightCraft and craft-libs, see licenses/LightCraft-MIT.txt. The haze
-//! is found with the dark channel prior (He, Sun and Tang, 2009), and both
+//! is found with the dark channel prior (He, Sun and Tang, 2009), and all
 //! effects follow edges with guided filters (by the same authors, 2010).
 
 use rayon::prelude::*;
@@ -13,12 +13,17 @@ use crate::lens::KNOTS;
 /// Longest edge of the small copy that is measured. More would take longer, but look
 /// the same, as the filters below are much wider than its pixels.
 const LONG_EDGE: usize = 512;
+/// The same for texture, which is about smaller details.
+const FINE_EDGE: usize = 1024;
 
 /// How far clarity looks around, as a part of the long edge, and how strong edges
 /// have to be to be kept, in stops squared. The same for haze follows below, but
 /// for square roots of the light.
 const CLARITY_REACH: f32 = 0.012;
 const CLARITY_EDGES: f32 = 0.8;
+/// Lower than for clarity, so that wrinkles and edges stay when skin becomes smooth.
+const TEXTURE_REACH: f32 = 0.002;
+const TEXTURE_EDGES: f32 = 0.2;
 const HAZE_REACH: f32 = 0.029;
 const HAZE_EDGES: f32 = 1e-3;
 /// Something within this distance is expected to be dark, unless there is haze.
@@ -48,6 +53,9 @@ pub struct Surroundings {
     /// surroundings are, for the brightness of a pixel, both in stops from middle
     /// grey. The other one does so for the haze and the darkest color.
     pub guides: Vec<[f32; 4]>,
+    /// The first one again, but for closer surroundings, and with more pixels.
+    pub fine_width: usize,
+    pub fine_guides: Vec<[f32; 2]>,
     pub haze: Haze,
     /// How bright the brightest areas are, in stops from the brightest light that the sensor
     /// can measure. More if that has been rebuilt.
@@ -71,36 +79,44 @@ pub fn measure(
     average: impl Fn([usize; 2], [usize; 2]) -> [f32; 3] + Sync,
     corners: Option<&[f32; KNOTS]>,
 ) -> Surroundings {
-    let scale = (width.max(height) as f32 / LONG_EDGE as f32).max(1.0);
-    let small = |length: usize| ((length as f32 / scale).round() as usize).clamp(1, length);
-    let (w, h) = (small(width), small(height));
-    let pixels: Vec<[f32; 3]> = (0..w * h)
-        .into_par_iter()
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            let light = average(
-                [x * width / w, y * height / h],
-                [(x + 1) * width / w, (y + 1) * height / h],
-            );
-            // Dark corners would look like less haze.
-            let (from_x, from_y) = (
-                (x as f32 + 0.5) / w as f32 - 0.5,
-                (y as f32 + 0.5) / h as f32 - 0.5,
-            );
-            let (across, down) = (from_x * width as f32, from_y * height as f32);
-            let distance = across.hypot(down) * 2.0 / (width as f32).hypot(height as f32);
-            let brighter = corners.map_or(1.0, |corners| at_distance(corners, distance));
-            to_rec2020(light).map(|v| if v > 0.0 { v * brighter } else { 0.0 })
-        })
-        .collect();
-
-    let (clarity, (haze_guides, haze)) = rayon::join(
-        || {
-            let light: Vec<f32> = pixels.par_iter().map(|pixel| stops(*pixel)).collect();
-            let reach = CLARITY_REACH * w.max(h) as f32;
-            guided(&light, &light, w, reach, CLARITY_EDGES)
+    let ([fine_w, fine_h], fine) = shrink([width, height], FINE_EDGE, |from, to| {
+        let light = average(from, to);
+        // Dark corners would look like less haze.
+        let middle = |from: usize, to: usize, length: usize| (from + to) as f32 - length as f32;
+        let (across, down) = (
+            middle(from[0], to[0], width),
+            middle(from[1], to[1], height),
+        );
+        let distance = across.hypot(down) / (width as f32).hypot(height as f32);
+        let brighter = corners.map_or(1.0, |corners| at_distance(corners, distance));
+        to_rec2020(light).map(|v| if v > 0.0 { v * brighter } else { 0.0 })
+    });
+    // From the first copy, as it takes long to go through all pixels of the photo.
+    let ([w, h], pixels) = shrink(
+        [fine_w, fine_h],
+        LONG_EDGE,
+        |[left, top], [right, bottom]| {
+            let mut sum = [0.0; 3];
+            for pixel in (top..bottom).flat_map(|y| &fine[y * fine_w..][left..right]) {
+                sum = [0, 1, 2].map(|i| sum[i] + pixel[i]);
+            }
+            sum.map(|sum| sum / ((right - left) * (bottom - top)) as f32)
         },
-        || find_haze(&pixels, w),
+    );
+
+    let around = |pixels: &[[f32; 3]], width: usize, reach: f32, edges: f32| {
+        let light: Vec<f32> = pixels.par_iter().map(|pixel| stops(*pixel)).collect();
+        let long_edge = width.max(pixels.len() / width) as f32;
+        guided(&light, &light, width, reach * long_edge, edges)
+    };
+    let (fine_guides, (clarity, (haze_guides, haze))) = rayon::join(
+        || around(&fine, fine_w, TEXTURE_REACH, TEXTURE_EDGES),
+        || {
+            rayon::join(
+                || around(&pixels, w, CLARITY_REACH, CLARITY_EDGES),
+                || find_haze(&pixels, w),
+            )
+        },
     );
     Surroundings {
         width: w,
@@ -110,9 +126,34 @@ pub fn measure(
             .zip(&haze_guides)
             .map(|(clarity, haze)| [clarity[0], clarity[1], haze[0], haze[1]])
             .collect(),
+        fine_width: fine_w,
+        fine_guides,
         haze,
         white: white(pixels.iter().map(|pixel| luminance(*pixel)).collect()),
     }
+}
+
+/// A copy whose longest edge has up to `long_edge` pixels, and its size. `average` is like that
+/// of `measure`.
+fn shrink(
+    [width, height]: [usize; 2],
+    long_edge: usize,
+    average: impl Fn([usize; 2], [usize; 2]) -> [f32; 3] + Sync,
+) -> ([usize; 2], Vec<[f32; 3]>) {
+    let scale = (width.max(height) as f32 / long_edge as f32).max(1.0);
+    let small = |length: usize| ((length as f32 / scale).round() as usize).clamp(1, length);
+    let (w, h) = (small(width), small(height));
+    let pixels = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            average(
+                [x * width / w, y * height / h],
+                [(x + 1) * width / w, (y + 1) * height / h],
+            )
+        })
+        .collect();
+    ([w, h], pixels)
 }
 
 /// Without the very brightest pixels, which are often lamps or reflections.
@@ -466,7 +507,9 @@ mod tests {
             0.18 / at_distance(&corners, 2.0 * from)
         };
         let measured = measure(SIZE, |[x, y], _| [light(x, y); 3], Some(&corners));
-        for [slope, offset, ..] in measured.guides {
+        let fine = measured.fine_guides.into_iter();
+        let guides = measured.guides.into_iter().map(|[a, b, ..]| [a, b]);
+        for [slope, offset] in guides.chain(fine) {
             assert!(slope.abs() < 0.01 && offset.abs() < 0.01);
         }
     }
@@ -497,6 +540,7 @@ mod tests {
                 let measured = measure(size, |_, _| [light; 3], None);
                 assert_eq!(measured.guides.len(), measured.width * measured.height);
                 let numbers = measured.guides.as_flattened().iter();
+                let numbers = numbers.chain(measured.fine_guides.as_flattened());
                 let mut numbers = numbers.chain(&measured.haze.color);
                 assert!(numbers.all(|v| v.is_finite()), "{size:?} {light}");
             }

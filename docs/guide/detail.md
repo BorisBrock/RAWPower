@@ -1,4 +1,4 @@
-# Clarity, haze and noise
+# Texture, clarity, haze and noise
 
 You find all of them in the tab "Detail".
 
@@ -48,16 +48,30 @@ RAW photos are a little soft, as the camera does not sharpen them like its JPEGs
 - When you make a photo smaller, the
   [sharpening of the export](export.md#size-and-sharpening) is added to this one.
 
+## Bring out or smooth texture
+
+"Texture" changes only fine details, such as pores, hair, fabric or bark. Larger shapes
+stay as they are. You find it in the tool "Clarity & haze".
+
+- **To the right:** fine details stand out more. Often, 20 to 50 is enough.
+- **To the left:** they become smoother, for example skin in portraits. Start with -30.
+
+To smooth only the skin, use a [layer](layers.md) and paint over it. Leave out the eyes, the
+mouth and the hair, so that they stay sharp.
+
+Zoom to 100% to judge it, as fine details are hardly visible when the whole photo is shown.
+
 ## Add clarity
 
 "Clarity" makes textures such as stone, bark or clouds stand out, without making
-the whole photo darker or brighter. You find it in the tool "Clarity & haze".
+the whole photo darker or brighter. It also changes larger shapes than "Texture".
 
 - **To the right:** more contrast between neighboring areas, up to the size of a leaf
   or a brick. Often, 20 to 40 is enough.
-- **To the left:** a soft look, for example for portraits.
+- **To the left:** a soft, dreamy look.
 
-It also makes noise more visible, so remove strong noise first.
+Clarity and texture leave weak noise alone, such as in a clear sky. Remove strong noise first, or
+they make it more visible.
 
 ## Remove haze
 
