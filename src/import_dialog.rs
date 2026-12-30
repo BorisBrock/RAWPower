@@ -21,7 +21,9 @@ use serde_json::json;
 
 use crate::{
     file_name,
+    glide::Glide,
     import::{self, Device, Found, Importer, Job, Picture, Search, Status, Target},
+    library::SCROLL_SPEED,
     theme,
     thumbnails::Thumbnails,
 };
@@ -95,6 +97,7 @@ struct Source {
     cells: HashMap<usize, Option<TextureHandle>>,
     /// The photos whose thumbnails are needed.
     kept: Range<usize>,
+    glide: Glide,
     /// The photo clicked last.
     last: usize,
 }
@@ -324,6 +327,7 @@ impl Choice {
             thumbnails: Thumbnails::new(ctx, None),
             cells: HashMap::new(),
             kept: 0..0,
+            glide: Glide::default(),
             last: 0,
         });
     }
@@ -687,8 +691,10 @@ impl Source {
         let image_height = (cell_width * 0.7).round();
         let height = image_height + PHOTO_NAME;
         let count = self.pictures.len();
-        let area = ScrollArea::vertical().auto_shrink([false, false]);
-        area.show_rows(ui, height, count.div_ceil(columns), |ui, rows| {
+        let area = ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .wheel_scroll_multiplier(vec2(1.0, SCROLL_SPEED));
+        let output = area.show_rows(ui, height, count.div_ceil(columns), |ui, rows| {
             let visible = rows.start * columns..(rows.end * columns).min(count);
             self.request(visible);
             for row in rows {
@@ -701,6 +707,7 @@ impl Source {
                 });
             }
         });
+        self.glide.scroll(ui, output, SCROLL_SPEED);
     }
 
     /// Requests thumbnails of the visible photos and those around, and drops the others.

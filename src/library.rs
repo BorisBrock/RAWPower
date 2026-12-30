@@ -42,7 +42,7 @@ const GROUP_SPACE: f32 = 16.0;
 const BOX_MARGIN: f32 = 6.0;
 /// How much faster than the fingers on a touchpad the photos move. A notch of the mouse
 /// wheel is then about one row.
-const SCROLL_SPEED: f32 = 3.0;
+pub const SCROLL_SPEED: f32 = 3.0;
 /// Uploading more at once could make scrolling stutter.
 const UPLOADS_PER_FRAME: usize = 48;
 /// How many screens around the visible one are loaded, and kept.

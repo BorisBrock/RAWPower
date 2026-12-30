@@ -5647,6 +5647,40 @@ fn open_import(h: &mut Harness<'_, App>, folder: &Folder) {
 }
 
 #[test]
+fn swiping_scrolls_the_photos_to_import() {
+    let folder = Folder::new("import scroll");
+    let mut h = app(0.0);
+    open_import(&mut h, &folder);
+    let card = folder.0.join("large card");
+    fs::create_dir(&card).unwrap();
+    for i in 0..100 {
+        fs::write(card.join(format!("photo{i:03}.ARW")), "").unwrap();
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut().import_dialog.set_source(&ctx, card);
+    wait_until(&mut h, |app| {
+        app.import_dialog.is_ready() && app.import_dialog.selected().len() == 100
+    });
+    h.run_steps(30);
+
+    let top = |h: &Harness<'_, App>| h.get_by_label("photo012.ARW").rect().top();
+    let pointer = h.get_by_label("photo007.ARW").rect().center();
+    h.hover_at(pointer);
+    h.step();
+    let before = top(&h);
+    swipe(&mut h, -2.0);
+    let lifted = before - top(&h);
+    assert!(lifted >= 17.0, "{lifted}");
+    h.run_steps(120);
+    let moved = before - top(&h);
+    if cfg!(target_os = "linux") {
+        assert!(moved > lifted + 50.0, "{moved}");
+    }
+    h.run_steps(20);
+    assert_eq!(before - top(&h), moved);
+}
+
+#[test]
 fn chosen_photos_are_imported_and_opened() {
     let folder = Folder::new("import");
     let mut h = app(0.0);
