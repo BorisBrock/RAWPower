@@ -24,6 +24,7 @@ use crate::{
     crop::{Crop, CropTool},
     curve::{self, Curve, Curves},
     denoise::Status,
+    glide::Glide,
     gpu::GpuPhoto,
     grading,
     heal::Spots,
@@ -49,6 +50,9 @@ pub const MARGIN: f32 = 12.0;
 /// Of the tabs at the edge of the window.
 pub const RAIL_WIDTH: f32 = 56.0;
 const TAB_HEIGHT: f32 = 52.0;
+/// How much faster than the fingers on a touchpad the tools move. Less than for the photos, as
+/// it would be easy to miss a slider.
+const SCROLL_SPEED: f32 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -1388,6 +1392,7 @@ pub struct ToolsPanel {
     pub pointed_lut: Option<Option<LutName>>,
     /// Name of the tool to scroll to.
     reveal: Option<&'static str>,
+    glide: Glide,
     layers: List,
     /// Whether the list of layers and the settings of the mask are shown.
     pub layers_open: bool,
@@ -1463,6 +1468,7 @@ impl Default for ToolsPanel {
             show_selection: false,
             pointed_lut: None,
             reveal: None,
+            glide: Glide::default(),
             layers: List::default(),
             layers_open: false,
             layout: PanelLayout::default(),
@@ -1569,7 +1575,13 @@ impl ToolsPanel {
 
         // Only while there is a button to turn it off.
         let show_selection = std::mem::take(&mut self.show_selection);
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        if self.reveal.is_some() {
+            self.glide.stop();
+        }
+        let area = ScrollArea::vertical()
+            .auto_shrink(false)
+            .wheel_scroll_multiplier(vec2(1.0, SCROLL_SPEED));
+        let output = area.show(ui, |ui| {
             let mut found = false;
             for tool in &TOOLS {
                 let shown = if searching {
@@ -1614,7 +1626,14 @@ impl ToolsPanel {
                     ui.label(RichText::new(hint).size(11.0).color(theme::text_dim()));
                 });
             }
+            // A list inside, such as the one of LUTs, has used up the movement if it scrolled.
+            ui.input(|i| i.raw_scroll_delta.y != 0.0 && i.smooth_scroll_delta.y == 0.0)
         });
+        if output.inner {
+            self.glide.stop();
+        } else {
+            self.glide.scroll(ui, output, SCROLL_SPEED);
+        }
         request
     }
 

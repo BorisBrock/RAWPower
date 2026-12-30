@@ -2,7 +2,7 @@
 //!
 //! macOS and Windows do this themselves. On Linux every application has to.
 
-use eframe::egui::{Event, MouseWheelUnit, Rect, Ui};
+use eframe::egui::{Event, MouseWheelUnit, Rect, Ui, scroll_area::ScrollAreaOutput};
 
 /// Only movement this recent counts for the speed, in seconds.
 const RECENT: f64 = 0.1;
@@ -28,9 +28,26 @@ impl Glide {
         *self = Self::default();
     }
 
+    /// Lets a vertical scroll area glide on, which was just shown and moves `factor` times as
+    /// fast as the fingers.
+    pub fn scroll<R>(&mut self, ui: &Ui, mut output: ScrollAreaOutput<R>, factor: f32) {
+        let distance = self.update(ui, output.inner_rect) * factor;
+        if distance != 0.0 {
+            let end = (output.content_size.y - output.inner_rect.height()).max(0.0);
+            let wanted = output.state.offset.y - distance;
+            output.state.offset.y = wanted.clamp(0.0, end);
+            if output.state.offset.y != wanted {
+                self.stop();
+            }
+            // Shown in the next frame.
+            output.state.store(ui.ctx(), output.id);
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Follows the fingers over `area`. Returns how far the content moves down in this
     /// frame, in addition to following the fingers.
-    pub fn update(&mut self, ui: &Ui, area: Rect) -> f32 {
+    fn update(&mut self, ui: &Ui, area: Rect) -> f32 {
         if !cfg!(target_os = "linux") {
             return 0.0;
         }

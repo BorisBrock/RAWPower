@@ -1645,6 +1645,18 @@ fn folder_is_listed_and_only_nearby_thumbnails_are_loaded() {
     assert!(h.state().library.loaded_count() < 200);
 }
 
+/// Moves two fingers on a touchpad by three times `delta`, and lifts them.
+fn swipe(h: &mut Harness<'_, App>, delta: f32) {
+    for delta in [delta, delta, delta, 0.0] {
+        h.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+}
+
 #[test]
 fn swiping_scrolls_the_photos_quickly() {
     let folder = Folder::new("scroll");
@@ -1676,16 +1688,6 @@ fn swiping_scrolls_the_photos_quickly() {
     assert!((moved - 150.0).abs() < 2.0, "{moved}");
 
     // Swipes back up and lifts the fingers: the photos glide on to the start and stop.
-    let swipe = |h: &mut Harness<'_, App>, delta: f32| {
-        for delta in [delta, delta, delta, 0.0] {
-            h.event(Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: vec2(0.0, delta),
-                modifiers: Modifiers::NONE,
-            });
-            h.step();
-        }
-    };
     swipe(&mut h, 7.0);
     let lifted = top(&h);
     h.run_steps(120);
@@ -1703,6 +1705,41 @@ fn swiping_scrolls_the_photos_quickly() {
     h.run_steps(20);
     assert_eq!(top(&h), stopped);
     h.drop_at(pointer);
+}
+
+#[test]
+fn swiping_scrolls_the_tools_and_glides_on() {
+    let mut h = app(0.0);
+    h.set_size(vec2(SIZE.x, 620.0));
+    h.state_mut().tools.tab = Tab::Effects;
+    h.run_steps(5);
+    let top = |h: &Harness<'_, App>, name| h.get_by_label(name).rect().top();
+
+    // The list of LUTs scrolls by itself, and the tools stay.
+    let list = h.get_by_label("None").rect().center();
+    h.hover_at(list);
+    h.step();
+    let (tool, row) = (top(&h, "LUT"), top(&h, "None"));
+    // It has only a few points to go.
+    swipe(&mut h, -2.0);
+    h.run_steps(60);
+    assert_eq!(top(&h, "LUT"), tool);
+    let moved = row - top(&h, "None");
+    assert!((moved - 6.0).abs() < 1.0, "{moved}");
+
+    let header = h.get_by_label("LUT").rect().center();
+    h.hover_at(header);
+    h.step();
+    swipe(&mut h, -5.0);
+    let lifted = tool - top(&h, "LUT");
+    assert!(lifted >= 29.0, "{lifted}");
+    h.run_steps(120);
+    let moved = tool - top(&h, "LUT");
+    if cfg!(target_os = "linux") {
+        assert!(moved > lifted + 50.0, "{moved}");
+    }
+    h.run_steps(20);
+    assert_eq!(tool - top(&h, "LUT"), moved);
 }
 
 #[test]

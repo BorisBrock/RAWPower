@@ -926,7 +926,7 @@ impl Library {
             let offset = if row == 0 { 0.0 } else { rows[row].top - below };
             area = area.vertical_scroll_offset(offset.max(0.0));
         }
-        let mut output = area
+        let output = area
             .auto_shrink(false)
             .wheel_scroll_multiplier(vec2(1.0, SCROLL_SPEED))
             .show_viewport(ui, |ui, viewport| {
@@ -1011,18 +1011,7 @@ impl Library {
                 }
             });
 
-        let distance = self.glide.update(ui, output.inner_rect) * SCROLL_SPEED;
-        if distance != 0.0 {
-            let end = (output.content_size.y - output.inner_rect.height()).max(0.0);
-            let wanted = output.state.offset.y - distance;
-            output.state.offset.y = wanted.clamp(0.0, end);
-            if output.state.offset.y != wanted {
-                self.glide.stop();
-            }
-            // Shown in the next frame.
-            output.state.store(ui.ctx(), output.id);
-            ui.ctx().request_repaint();
-        }
+        self.glide.scroll(ui, output, SCROLL_SPEED);
     }
 
     /// Draws what the photos of a group have in common, and how many there are.
