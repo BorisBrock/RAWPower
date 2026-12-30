@@ -467,13 +467,14 @@ impl Tool<'_> {
         ui.add(slider.default(SMOOTHNESS));
 
         ui.separator();
-        let own = Self::track_color(edit, 0.0);
         let hues: [_; 13] = std::array::from_fn(|i| {
             Self::track_color(edit, MAX_HUE_SHIFT * (i as f64 / 6.0 - 1.0))
         });
         let limits = -MAX_HUE_SHIFT..=MAX_HUE_SHIFT;
         let slider = SettingSlider::new(&mut edit.hue_shift, limits, "Hue");
         ui.add(slider.colors(hues));
+        // The others start from the new hue.
+        let own = Self::track_color(edit, edit.hue_shift);
         let gray = Color32::from_gray(128);
         let slider = SettingSlider::new(&mut edit.saturation_shift, -100.0..=100.0, "Saturation");
         ui.add(slider.colors([gray, gray.lerp_to_gamma(own, 0.5), own]));

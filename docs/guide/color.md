@@ -37,6 +37,8 @@ sun, but white things should look white.
 - remove a green or magenta tinge, for example from neon light
 - make sunsets a little warmer
 
+The tracks of the sliders show which color each direction adds.
+
 Temperature
 :   Makes the photo warmer (right) or colder (left). For RAW photos, you also see the
     temperature of the light in Kelvin (K): about 2,900 K for a light bulb, and 5,500 K for the
@@ -69,6 +71,8 @@ Makes all colors of the photo stronger or paler.
 - make landscapes and flowers stand out
 - get calm, muted colors, by going to the left
 
+The tracks go from gray to strong colors.
+
 Vibrance
 :   Mostly affects pale colors. Strong ones hardly change, so this is
     the safer choice, also for people. To the right, skin gets only half of the effect.
@@ -90,7 +94,8 @@ aqua, blue, purple or magenta. It is the quick tool, as there is nothing to sele
 - make autumn leaves glow
 
 1.  Expand "Color mixer" and click a color, such as blue for the sky.
-2.  Drag its sliders. Their tracks show what each direction does.
+2.  Drag its sliders. Their tracks show what each direction does. If you change the
+    hue, the other two show the new color.
 
 A small dot marks the colors you have changed. Neighboring colors blend into each
 other, so that there are no visible edges.
@@ -125,7 +130,8 @@ of a whole color, the [color mixer](#color-mixer) is enough.
 1.  Set the white balance first, as it changes all colors.
 2.  Click "Pick color" or press ++p++, and click a color in the photo. Hold ++shift++ to
     pick several ones.
-3.  Drag the sliders for hue, saturation and lightness.
+3.  Drag the sliders for hue, saturation and lightness. If you change the hue, the tracks of
+    the other two show the new color.
 4.  If too much or too little changes, adjust the range on the wheel.
 
 ### Choose the range

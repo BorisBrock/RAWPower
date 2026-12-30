@@ -345,12 +345,17 @@ impl<'a> SettingSlider<'a> {
             |a: f32, b: f32| Rect::from_min_max(pos2(a.min(b), y - 1.5), pos2(a.max(b), y + 1.5));
         let painter = ui.painter();
         if let Some(colors) = &self.colors {
+            const HALF: f32 = 2.0;
             let mut mesh = Mesh::default();
             let last = colors.len() - 1;
+            // Round ends, like those of the other tracks.
+            let (start, end) = (x_of(0.0) + HALF, x_of(1.0) - HALF);
+            painter.circle_filled(pos2(start, y), HALF, colors[0]);
+            painter.circle_filled(pos2(end, y), HALF, colors[last]);
             for (i, color) in colors.iter().enumerate() {
-                let x = x_of(i as f32 / last as f32);
-                mesh.colored_vertex(pos2(x, y - 2.0), *color);
-                mesh.colored_vertex(pos2(x, y + 2.0), *color);
+                let x = x_of(i as f32 / last as f32).clamp(start, end);
+                mesh.colored_vertex(pos2(x, y - HALF), *color);
+                mesh.colored_vertex(pos2(x, y + HALF), *color);
             }
             for i in (0..last as u32).map(|i| 2 * i) {
                 mesh.add_triangle(i, i + 1, i + 2);

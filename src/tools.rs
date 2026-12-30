@@ -122,7 +122,14 @@ pub struct Setting {
     scale: f64,
     pub kind: Kind,
     /// Colors along the slider, which show what it does.
-    track: Option<[Color32; 3]>,
+    track: Option<Track>,
+}
+
+enum Track {
+    /// For its left end, middle and right end.
+    Three([Color32; 3]),
+    /// Any number, evenly spaced.
+    Many(&'static [Color32]),
 }
 
 impl Setting {
@@ -143,6 +150,13 @@ impl Setting {
         }
     }
 
+    const fn track(self, colors: &'static [Color32]) -> Self {
+        Self {
+            track: Some(Track::Many(colors)),
+            ..self
+        }
+    }
+
     /// The color mixer's sliders for one of the `MIXER_COLORS`.
     const fn hue(
         key: &'static str,
@@ -156,7 +170,7 @@ impl Setting {
         let own = MIXER_COLORS[color].1;
         Self {
             // The ends are halfway to the neighbors.
-            track: Some([blend(own, previous), own, blend(own, next)]),
+            track: Some(Track::Three([blend(own, previous), own, blend(own, next)])),
             ..Self::percent(key, name, keywords)
         }
     }
@@ -167,10 +181,8 @@ impl Setting {
         keywords: &'static str,
         color: usize,
     ) -> Self {
-        let own = MIXER_COLORS[color].1;
-        let gray = Color32::from_gray(128);
         Self {
-            track: Some([gray, blend(gray, own), own]),
+            track: Some(Track::Three(paler_to_stronger(MIXER_COLORS[color].1))),
             ..Self::percent(key, name, keywords)
         }
     }
@@ -181,9 +193,8 @@ impl Setting {
         keywords: &'static str,
         color: usize,
     ) -> Self {
-        let own = MIXER_COLORS[color].1;
         Self {
-            track: Some([blend(own, Color32::BLACK), own, blend(own, Color32::WHITE)]),
+            track: Some(Track::Three(darker_to_brighter(MIXER_COLORS[color].1))),
             ..Self::percent(key, name, keywords)
         }
     }
@@ -228,7 +239,7 @@ impl Setting {
     const fn brightness(key: &'static str, keywords: &'static str, color: usize) -> Self {
         let (name, own) = MIXER_COLORS[color];
         Self {
-            track: Some([Color32::BLACK, own, Color32::WHITE]),
+            track: Some(Track::Three([Color32::BLACK, own, Color32::WHITE])),
             ..Self::percent(key, name, keywords)
         }
     }
@@ -302,6 +313,16 @@ impl Setting {
 
     /// `unit` is what to show next to the name.
     fn show_with(&self, ui: &mut Ui, value: &mut f64, unit: &str) {
+        let colors = match &self.track {
+            Some(Track::Three(colors)) => Some(&colors[..]),
+            Some(Track::Many(colors)) => Some(*colors),
+            None => None,
+        };
+        self.show_colored(ui, value, unit, colors);
+    }
+
+    /// `colors` are those of the track.
+    fn show_colored(&self, ui: &mut Ui, value: &mut f64, unit: &str, colors: Option<&[Color32]>) {
         if matches!(self.kind, Kind::Correction | Kind::Effect) {
             let on_at_zero = self.kind == Kind::Correction;
             let mut on = (*value == 0.0) == on_at_zero;
@@ -316,7 +337,7 @@ impl Setting {
                 .unit(unit)
                 .step(self.step)
                 .decimals(self.decimals);
-            if let Some(colors) = self.track {
+            if let Some(colors) = colors {
                 slider = slider.colors(colors);
             }
             ui.add(slider);
@@ -335,6 +356,20 @@ const fn blend(a: Color32, b: Color32) -> Color32 {
     )
 }
 
+/// Tracks for the saturation and the lightness of a color.
+const fn paler_to_stronger(color: Color32) -> [Color32; 3] {
+    let gray = Color32::from_gray(128);
+    [gray, blend(gray, color), color]
+}
+
+const fn darker_to_brighter(color: Color32) -> [Color32; 3] {
+    [
+        blend(color, Color32::BLACK),
+        color,
+        blend(color, Color32::WHITE),
+    ]
+}
+
 /// The colors of the mixer. Their hues are also in `develop.wgsl`.
 const MIXER_COLORS: [(&str, Color32); 8] = [
     ("Red", Color32::from_rgb(224, 72, 72)),
@@ -345,6 +380,27 @@ const MIXER_COLORS: [(&str, Color32); 8] = [
     ("Blue", Color32::from_rgb(76, 122, 224)),
     ("Purple", Color32::from_rgb(146, 92, 214)),
     ("Magenta", Color32::from_rgb(214, 84, 176)),
+];
+/// What the white balance does to gray, but stronger, as it would be hard to see.
+const COLDER_TO_WARMER: [Color32; 3] = [
+    Color32::from_rgb(51, 119, 210),
+    Color32::from_gray(128),
+    Color32::from_rgb(222, 146, 48),
+];
+const GREEN_TO_MAGENTA: [Color32; 3] = [
+    Color32::from_rgb(72, 170, 84),
+    Color32::from_gray(128),
+    Color32::from_rgb(200, 76, 168),
+];
+/// All colors, as the slider changes all of them, and stronger to the right.
+const GRAY_TO_COLORFUL: [Color32; 7] = [
+    Color32::from_gray(128),
+    Color32::from_rgb(142, 122, 122),
+    Color32::from_rgb(158, 150, 104),
+    Color32::from_rgb(100, 164, 104),
+    Color32::from_rgb(78, 168, 180),
+    Color32::from_rgb(92, 106, 222),
+    Color32::from_rgb(224, 60, 130),
 ];
 /// Colored glass in front of black and white film. How much each one lets through
 /// is in `develop.wgsl`.
@@ -444,10 +500,11 @@ pub const SETTINGS: [Setting; 67] = [
     Setting::percent("contrast", "Contrast", "flat dull"),
     Setting::percent("highlights", "Highlights", "bright recovery sky"),
     Setting::percent("shadows", "Shadows", "too dark fill"),
-    Setting::percent("temperature", "Temperature", "warm cold yellow orange blue"),
-    Setting::percent("tint", "Tint", "green magenta pink"),
-    Setting::percent("vibrance", "Vibrance", "saturation dull pale"),
-    Setting::percent("saturation", "Saturation", "vibrance"),
+    Setting::percent("temperature", "Temperature", "warm cold yellow orange blue")
+        .track(&COLDER_TO_WARMER),
+    Setting::percent("tint", "Tint", "green magenta pink").track(&GREEN_TO_MAGENTA),
+    Setting::percent("vibrance", "Vibrance", "saturation dull pale").track(&GRAY_TO_COLORFUL),
+    Setting::percent("saturation", "Saturation", "vibrance").track(&GRAY_TO_COLORFUL),
     Setting::percent("whites", "Whites", "white point bright"),
     Setting::percent("blacks", "Blacks", "black point dark"),
     Setting::percent("vignette", "Corners", ""),
@@ -2156,6 +2213,10 @@ fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
         .any(|values| values[BLACK_WHITE] != 0.0);
     let unused = |i: usize| gray && matches!(i, VIBRANCE | SATURATION);
     for &i in settings {
+        if MIXER_SETTINGS.contains(&i) {
+            show_mixer_slider(ui, photo.values, i);
+            continue;
+        }
         ui.add_enabled_ui(!unused(i), |ui| {
             let value = &mut photo.values[i];
             match light {
@@ -2275,6 +2336,53 @@ fn mixer_content(ui: &mut Ui, values: &mut Values, selected: &mut usize) {
         std::array::from_fn(|i| values[settings(i)].iter().any(|value| *value != 0.0));
     color_dots(ui, &MIXER_COLORS, &edited, selected);
     for i in settings(*selected) {
-        SETTINGS[i].show(ui, &mut values[i]);
+        show_mixer_slider(ui, values, i);
+    }
+}
+
+/// `i` is one of the `MIXER_SETTINGS`.
+fn show_mixer_slider(ui: &mut Ui, values: &mut Values, i: usize) {
+    let setting = &SETTINGS[i];
+    match mixer_track(values, i) {
+        Some(colors) => setting.show_colored(ui, &mut values[i], setting.unit, Some(&colors)),
+        None => setting.show(ui, &mut values[i]),
+    }
+}
+
+/// The saturation and the lightness show the color that the hue slider has made. `None`
+/// for the hue itself.
+fn mixer_track(values: &Values, i: usize) -> Option<[Color32; 3]> {
+    let part = (i - MIXER) % SLIDERS_PER_COLOR;
+    let hue = i - part;
+    let Some(Track::Three([left, own, right])) = SETTINGS[hue].track else {
+        return None;
+    };
+    let shift = (values[hue] / SETTINGS[hue].limit) as f32;
+    let color = own.lerp_to_gamma(if shift < 0.0 { left } else { right }, shift.abs());
+    match part {
+        0 => None,
+        1 => Some(paler_to_stronger(color)),
+        _ => Some(darker_to_brighter(color)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixer_tracks_follow_the_hue() {
+        for hue in MIXER_SETTINGS.into_iter().step_by(SLIDERS_PER_COLOR) {
+            let Some(Track::Three(hues)) = SETTINGS[hue].track else {
+                panic!("no colors");
+            };
+            for (value, color) in [-100.0, 0.0, 100.0].into_iter().zip(hues) {
+                let mut values = UNEDITED;
+                values[hue] = value;
+                assert_eq!(mixer_track(&values, hue), None);
+                assert_eq!(mixer_track(&values, hue + 1).unwrap()[2], color);
+                assert_eq!(mixer_track(&values, hue + 2).unwrap()[1], color);
+            }
+        }
     }
 }
