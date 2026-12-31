@@ -1,93 +1,69 @@
-<div align="center">
-
-<img src="docs/images/icon.png" alt="" width="128">
-
 # Raw Power
 
-**Powerful RAW development, lightning fast**
+A free RAW photo editor for Linux and Windows. It is written in Rust, and your graphics card
+applies the edits, so you see each change at once.
 
-[![CI](https://github.com/BorisBrock/RawPower/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BorisBrock/RawPower/actions/workflows/ci.yml)
-[![Help](https://github.com/BorisBrock/RawPower/actions/workflows/docs.yml/badge.svg?branch=main)](https://borisbrock.github.io/RawPower/)
-[![Rust 1.92 or newer](https://img.shields.io/badge/rust-1.92%2B-orange?logo=rust)](https://rustup.rs)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+**[Website](https://borisbrock.de/rawpower/)** ·
+**[Download](https://github.com/BorisBrock/RawPower/releases/latest)** ·
+**[Help](https://borisbrock.github.io/RawPower/)**
 
-</div>
+[![A bay in Thailand in Raw Power, with the color grading wheels at the right](docs/images/readme/window.webp)](https://borisbrock.de/rawpower/)
 
-A GPU-accelerated RAW photo editor, written in Rust with
-[egui](https://github.com/emilk/egui) and [wgpu](https://wgpu.rs).
+On the [website](https://borisbrock.de/rawpower/), you can try some of the sliders in your browser.
 
-![Raw Power with a folder of photos, the main view and the editing tools](docs/screenshot.jpg)
+## What it does
 
-## Features
+### Masks that find the subject
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<a href="https://borisbrock.github.io/RawPower/guide/light-and-color/"><img src="docs/images/features/editing.jpg" alt="The Grand Canyon with its histogram and tone curve"></a>
-<h3>🎞️ State-of-the-art editing tools</h3>
-Light, tone curve, clarity, haze, layers, crop, perspective and lens correction. Your originals are never changed.
-</td>
-<td width="50%" valign="top">
-<a href="https://borisbrock.github.io/RawPower/guide/detail/#remove-noise"><img src="docs/images/features/denoise.jpg" alt="The head of an egret at ISO 8000: noisy at the left, clean at the right"></a>
-<h3>✨ Cutting-edge noise reduction</h3>
-One button removes the noise and keeps the details. Here at ISO 8000, before and after.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<a href="https://borisbrock.github.io/RawPower/guide/color/"><img src="docs/images/features/color.jpg" alt="A forest in warm light next to the wheels for color grading"></a>
-<h3>🎨 Powerful color editing and grading</h3>
-Wheels for shadows, midtones and highlights, a color mixer, and edits for any color you pick.
-</td>
-<td width="50%" valign="top">
-<a href="https://borisbrock.github.io/RawPower/guide/retouch/"><img src="docs/images/features/spots.jpg" alt="Three circles in a blue sky mark dust that was found and removed"></a>
-<h3>🩹 Spots and objects gone with a click</h3>
-Heal dust, pimples and scratches with a click or a brush. The app also finds dust on its own, and a neural network removes whole objects.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<a href="https://borisbrock.github.io/RawPower/guide/layers/#let-the-app-find-the-mask"><img src="docs/images/features/selection.jpg" alt="A squirrel, which the app has selected in red, down to the fur"></a>
-<h3>🎭 AI-powered selection</h3>
-Finds the subject, the background or any object you click. It all happens on your own computer.
-</td>
-<td width="50%" valign="top">
-<a href="https://borisbrock.github.io/RawPower/start/window/"><img src="docs/images/features/interface.jpg" alt="The whole window in the light theme"></a>
-<h3>👌 Modern, clean and intuitive</h3>
-A tidy interface, dark or light, with a search that also understands problems, such as "too dark".
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<h3>⚡ Super fast and efficient</h3>
-A lean native app, written in Rust. Your graphics card applies the edits, and the interface never waits.
-</td>
-<td width="50%" valign="top">
-<h3>🤖 Full AI support</h3>
-With the integrated MCP server, Claude, Codex and others can <a href="https://borisbrock.github.io/RawPower/guide/ai-agents/">develop a whole folder</a> and check the result.
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-<h3>🐧 Cross-platform</h3>
-Runs on Windows and Linux.
-</td>
-<td width="50%" valign="top">
-<h3>🆓 Free and open source</h3>
-No subscription and no account, under the <a href="LICENSE">MIT license</a>.
-</td>
-</tr>
-</table>
+![A monkey, selected in red by the app, and the same monkey with a warmer forest behind it](docs/images/readme/monkey.webp)
 
-You can export one photo or all of them as JPEG, JPEG XL, AVIF, TIFF and PNG, in the background.
+Raw Power found this monkey by itself, and a second click made the mask for the forest. You can also
+click any object, draw a gradient or paint. A photo can have up to 15
+[layers](https://borisbrock.github.io/RawPower/guide/layers/), each with its own light, color and detail tools.
 
-## Get started
+### Any color, changed to another
 
-Download it for Windows or Linux from the
-[releases](https://github.com/BorisBrock/RawPower/releases), or install `rawpower-bin` from the
-AUR.
+![An old pink car, and the same car in turquoise](docs/images/readme/car.webp)
 
-To build it yourself, with [Rust](https://rustup.rs) 1.92 or newer:
+The car is pink in real life. Besides this color editor, there are grading wheels, a color
+mixer, black and white with color filters, and LUTs. See [Color tools](https://borisbrock.github.io/RawPower/guide/color/).
+
+### Things that should not be there
+
+![A beach with a person walking at the water, and the same beach without that person](docs/images/readme/beach.webp)
+
+Drag a rectangle around a person or an object, and a neural network fills in what is behind it. Dust
+and pimples vanish with a click. See [Remove spots and objects](https://borisbrock.github.io/RawPower/guide/retouch/).
+
+### And the rest
+
+- [Light](https://borisbrock.github.io/RawPower/guide/light-and-color/): exposure, highlights, shadows, tone curves and tone mapping
+- [Detail](https://borisbrock.github.io/RawPower/guide/detail/): noise reduction for RAW photos, texture, clarity and haze removal
+- [Shape](https://borisbrock.github.io/RawPower/guide/crop/): crop, straighten and perspective, and [lens correction](https://borisbrock.github.io/RawPower/guide/lens/)
+- [Merging](https://borisbrock.github.io/RawPower/guide/merge/): HDR, focus stacks, stars and panoramas
+- [Sorting](https://borisbrock.github.io/RawPower/guide/rate/): stars, filters and groups of similar photos
+- [Variants](https://borisbrock.github.io/RawPower/guide/variants/): several edits of one photo, without copying the file
+- [Export](https://borisbrock.github.io/RawPower/guide/export/): JPEG, JPEG XL, AVIF, TIFF and PNG, one photo or all of them
+- [AI agents](https://borisbrock.github.io/RawPower/guide/ai-agents/): an MCP server, with which Claude, Codex and others can edit a folder
+
+Your originals are never changed: the edits are in a small file next to each photo. The neural
+networks are downloaded when you first need them, and run on your own computer. Raw Power never
+uploads your photos. Only if you connect an AI agent, it sends small pictures to its provider.
+
+## Install
+
+- **Windows:** the `.msi` installer or the portable `.zip` from the
+  [latest release](https://github.com/BorisBrock/RawPower/releases/latest)
+- **Linux:** the `.AppImage` or the `.tar.gz` from the same page, for distributions from 2024 or newer
+- **Arch Linux:** [`rawpower-bin`](https://aur.archlinux.org/packages/rawpower-bin) from the AUR
+
+It may also work on macOS, but nobody has tested that yet.
+
+### Build it yourself
+
+You need [Rust](https://rustup.rs) 1.92 or newer, CMake, a C++ compiler, and on Linux the
+development files of OpenSSL. The help lists
+[the packages for each system](https://borisbrock.github.io/RawPower/start/install/#build-it-yourself).
 
 ```sh
 git clone https://github.com/BorisBrock/RawPower.git
@@ -95,21 +71,11 @@ cd RawPower
 ./linux_run.sh    # On Windows: windows_run.cmd
 ```
 
-You also need CMake and a C++ compiler, and on Linux the development files of
-OpenSSL. The help explains
-[how to install everything](https://borisbrock.github.io/RawPower/start/install/).
+The interface uses [egui](https://github.com/emilk/egui), and the graphics card is used through
+[wgpu](https://wgpu.rs). To work on the app or the help, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Help
-
-The **[help](https://borisbrock.github.io/RawPower/)** explains everything else, such as:
-
-- [First steps](https://borisbrock.github.io/RawPower/start/first-steps/)
-- [Keyboard and mouse](https://borisbrock.github.io/RawPower/reference/shortcuts/)
-- [Supported cameras and photos](https://borisbrock.github.io/RawPower/reference/photos/)
-- [Files and folders](https://borisbrock.github.io/RawPower/reference/files/)
-- [Troubleshooting](https://borisbrock.github.io/RawPower/reference/troubleshooting/)
-
-To work on the app or the help, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Something does not work? See [Troubleshooting](https://borisbrock.github.io/RawPower/reference/troubleshooting/),
+or [report it](https://github.com/BorisBrock/RawPower/issues).
 
 ## License
 
@@ -122,5 +88,4 @@ are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise re
 Meta's DINOv3 License for finding the subject, Apache 2.0 for selecting objects, and the CreativeML
 Open RAIL++-M for removing them.
 
-The photos in the pictures are not under the MIT license. See the
-[photo credits](https://borisbrock.github.io/RawPower/reference/credits/).
+The photos on this page are by Boris Brock, and are not under the MIT license.

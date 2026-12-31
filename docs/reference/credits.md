@@ -1,6 +1,6 @@
 # Photo credits
 
-Thank you to the photographers whose photos are in the pictures of this help and the README.
+Thank you to the photographers whose photos are in the pictures of this help.
 
 ## CC BY-SA 4.0
 
