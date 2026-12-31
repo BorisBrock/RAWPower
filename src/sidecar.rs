@@ -1166,6 +1166,13 @@ impl Saver {
         });
     }
 
+    /// The photos in this folder are gone. Others with the same paths may follow.
+    pub fn forget(&self, folder: &Path) {
+        let mut known = lock(&self.known);
+        known.texts.retain(|photo, _| !photo.starts_with(folder));
+        known.moved.retain(|photo, _| !photo.starts_with(folder));
+    }
+
     /// The app shows the edits of somebody else from now on.
     pub fn use_theirs(&self, photo: PathBuf, text: Value) {
         lock(&self.known).texts.insert(photo, text);

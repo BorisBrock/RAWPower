@@ -74,7 +74,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings for the export | `~/.config/raw-power/export.json` |
     | Connection to Immich | `~/.config/raw-power/immich.json` |
     | Folder for imports | `~/.config/raw-power/import.json` |
-    | Folders of the library | `~/.config/raw-power/places.json` |
+    | Folders of the library, and the archive | `~/.config/raw-power/places.json` |
     | Last folder | `~/.config/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/.config/raw-power/app.lock` |
     | Networks for noise reduction, masks and removing objects | `~/.local/share/raw-power/models` |
@@ -82,6 +82,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Thumbnails | `~/.cache/raw-power/thumbnails` |
     | Denoised photos | `~/.cache/raw-power/denoised` |
     | Pixels of merged photos | `~/.cache/raw-power/merged` |
+    | Copies of photos from the network | `~/.cache/raw-power/originals` |
 
 === "Windows"
 
@@ -92,7 +93,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings for the export | `%APPDATA%\raw-power\export.json` |
     | Connection to Immich | `%APPDATA%\raw-power\immich.json` |
     | Folder for imports | `%APPDATA%\raw-power\import.json` |
-    | Folders of the library | `%APPDATA%\raw-power\places.json` |
+    | Folders of the library, and the archive | `%APPDATA%\raw-power\places.json` |
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
     | Tells AI agents that the app is open | `%APPDATA%\raw-power\app.lock` |
     | Networks for noise reduction, masks and removing objects | `%APPDATA%\raw-power\models` |
@@ -100,6 +101,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Thumbnails | `%LOCALAPPDATA%\raw-power\thumbnails` |
     | Denoised photos | `%LOCALAPPDATA%\raw-power\denoised` |
     | Pixels of merged photos | `%LOCALAPPDATA%\raw-power\merged` |
+    | Copies of photos from the network | `%LOCALAPPDATA%\raw-power\originals` |
 
 === "macOS"
 
@@ -110,7 +112,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings for the export | `~/Library/Application Support/raw-power/export.json` |
     | Connection to Immich | `~/Library/Application Support/raw-power/immich.json` |
     | Folder for imports | `~/Library/Application Support/raw-power/import.json` |
-    | Folders of the library | `~/Library/Application Support/raw-power/places.json` |
+    | Folders of the library, and the archive | `~/Library/Application Support/raw-power/places.json` |
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/Library/Application Support/raw-power/app.lock` |
     | Networks for noise reduction, masks and removing objects | `~/Library/Application Support/raw-power/models` |
@@ -118,6 +120,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Thumbnails | `~/Library/Caches/raw-power/thumbnails` |
     | Denoised photos | `~/Library/Caches/raw-power/denoised` |
     | Pixels of merged photos | `~/Library/Caches/raw-power/merged` |
+    | Copies of photos from the network | `~/Library/Caches/raw-power/originals` |
 
 You can delete any of these while the app is closed. It then starts with the
 default settings, or makes the files again. The networks have to be downloaded again. The LUTs

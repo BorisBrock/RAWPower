@@ -3650,6 +3650,7 @@ dependencies = [
  "rayon",
  "rfd",
  "roxmltree",
+ "rustix 1.1.7",
  "serde_json",
  "sha1",
  "sha2",

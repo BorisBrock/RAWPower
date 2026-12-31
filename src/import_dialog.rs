@@ -905,17 +905,17 @@ fn result(ui: &mut Ui, status: &Status) -> Option<bool> {
     done
 }
 
-fn frame(ctx: &Context) -> Frame {
+pub fn frame(ctx: &Context) -> Frame {
     Frame::popup(&ctx.style())
         .fill(theme::background())
         .inner_margin(Margin::same(16))
 }
 
-fn dim(text: impl Into<String>) -> RichText {
+pub fn dim(text: impl Into<String>) -> RichText {
     RichText::new(text).color(theme::text_dim())
 }
 
-fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+pub fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         let layout = Layout::left_to_right(Align::Center);
         ui.allocate_ui_with_layout(vec2(NAME_WIDTH, 26.0), layout, |ui| {
@@ -926,21 +926,21 @@ fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn photos(count: usize) -> String {
+pub fn photos(count: usize) -> String {
     match count {
         1 => "1 photo".to_owned(),
         count => format!("{count} photos"),
     }
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     match bytes as f64 / 1e6 {
         mb if mb >= 1000.0 => format!("{:.1} GB", mb / 1000.0),
         mb => format!("{mb:.0} MB"),
     }
 }
 
-fn time(left: Duration) -> String {
+pub fn time(left: Duration) -> String {
     match left.as_secs() {
         seconds @ 0..60 => format!("{} seconds left", seconds + 1),
         seconds => match seconds.div_ceil(60) {

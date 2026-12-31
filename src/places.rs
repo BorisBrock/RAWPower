@@ -13,20 +13,26 @@ use std::{
 };
 
 use eframe::egui::{
-    Align2, Context, FontId, Id, Key, Label, RichText, ScrollArea, Sense, Ui, WidgetInfo,
-    WidgetType, pos2, vec2,
+    Align2, Color32, Context, FontId, Id, Key, Label, Painter, Pos2, Rect, RichText, ScrollArea,
+    Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use serde_json::{Value, json};
 
 use crate::{
+    archive::Job,
+    archive_dialog::valid_pattern,
     file_name, jpeg,
     library::is_raw,
-    merged, share, theme,
+    merged, share,
+    symbols::Symbol,
+    theme,
     tools::{matches, search_field},
 };
 
 const ROW: f32 = 24.0;
 const INDENT: f32 = 16.0;
+/// The box that marks the archive.
+const SYMBOL: f32 = 14.0;
 /// How many folders outside of the library are remembered.
 const RECENT: usize = 5;
 /// The search does not look deeper, and not at more folders in one place.
@@ -63,6 +69,8 @@ pub enum Choice {
     Open(PathBuf),
     /// With the dialog of the system.
     Other,
+    /// To the archive, or back from there.
+    Move(PathBuf),
 }
 
 pub struct Places {
@@ -84,6 +92,14 @@ pub struct Places {
     finder: Option<Finder>,
     /// Typed in the settings.
     pub address: String,
+    /// The same for the archive.
+    pub archive_address: String,
+    /// Where finished folders go. It is part of the library.
+    pub archive: Option<PathBuf>,
+    /// The names of folders in it, see `archive::place`.
+    pub pattern: String,
+    /// The folder that is being moved. Kept in case the app is closed.
+    pub moving: Option<Job>,
 }
 
 impl Places {
@@ -96,8 +112,23 @@ impl Places {
             let texts = list.into_iter().flatten().filter_map(Value::as_str);
             texts.filter_map(share::parse).collect()
         };
+        let folder = |json: &Value, key: &str| share::parse(json.get(key)?.as_str()?);
+        let job = |json: &Value| {
+            Some(Job {
+                from: folder(json, "from")?,
+                to: folder(json, "to")?,
+                root: folder(json, "root")?,
+                is_removing: json.get("is_removing")?.as_bool()?,
+            })
+        };
+        let json = json.as_ref();
+        let pattern = json.and_then(|json| json.get("pattern")?.as_str());
         let (sender, results) = mpsc::channel();
         Self {
+            archive: json.and_then(|json| folder(json, "archive")),
+            pattern: valid_pattern(pattern.unwrap_or_default()),
+            moving: json.and_then(|json| job(json.get("moving")?)),
+            archive_address: String::new(),
             new_photos: None,
             folders: list("folders"),
             recent: list("recent"),
@@ -113,7 +144,7 @@ impl Places {
         }
     }
 
-    fn save(&self) -> Result<(), String> {
+    pub fn save(&self) -> Result<(), String> {
         let Some(file) = &self.file else {
             return Ok(());
         };
@@ -123,7 +154,22 @@ impl Places {
             let valid = paths.iter().filter(|path| path.to_str().is_some());
             valid.map(|path| share::display(path)).collect()
         };
-        let json = json!({"folders": list(&self.folders), "recent": list(&self.recent)});
+        let text = |path: &Path| path.to_str().map(|_| share::display(path));
+        let moving = self.moving.as_ref().map(|job| {
+            json!({
+                "from": text(&job.from),
+                "to": text(&job.to),
+                "root": text(&job.root),
+                "is_removing": job.is_removing,
+            })
+        });
+        let json = json!({
+            "folders": list(&self.folders),
+            "recent": list(&self.recent),
+            "archive": self.archive.as_deref().and_then(text),
+            "pattern": self.pattern,
+            "moving": moving,
+        });
         let write = || -> io::Result<()> {
             if let Some(folder) = file.parent() {
                 fs::create_dir_all(folder)?;
@@ -139,7 +185,7 @@ impl Places {
     /// The folders of the library.
     fn tops(&self) -> Vec<PathBuf> {
         let mut tops: Vec<PathBuf> = self.new_photos.iter().cloned().collect();
-        for folder in &self.folders {
+        for folder in self.archive.iter().chain(&self.folders) {
             if !tops.contains(folder) {
                 tops.push(folder.clone());
             }
@@ -150,6 +196,47 @@ impl Places {
     /// Those the user has added.
     pub fn folders(&self) -> &[PathBuf] {
         &self.folders
+    }
+
+    /// Whether this folder is in the archive, but not the archive itself.
+    pub fn is_archived(&self, folder: &Path) -> bool {
+        (self.archive.as_ref()).is_some_and(|top| folder != top && folder.starts_with(top))
+    }
+
+    /// Changes where the archive is. Nothing is moved, and the old one stays in the library.
+    pub fn set_archive(&mut self, archive: Option<PathBuf>) -> Result<(), String> {
+        if let (Some(archive), Some(new)) = (&archive, &self.new_photos)
+            && new.starts_with(archive)
+        {
+            return Err("The folder for new photos cannot be in the archive".to_owned());
+        }
+        let old = std::mem::replace(&mut self.archive, archive);
+        if let Some(old) = old
+            && !self.tops().contains(&old)
+        {
+            self.folders.insert(0, old);
+        }
+        if let Some(archive) = self.archive.clone() {
+            self.folders.retain(|folder| *folder != archive);
+            self.recent.retain(|recent| !recent.starts_with(&archive));
+            self.unfolded.insert(archive);
+        }
+        self.finder = None;
+        self.save()
+    }
+
+    /// A folder has a new place.
+    pub fn moved(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        self.recent.retain(|recent| !recent.starts_with(from));
+        for folder in &mut self.folders {
+            if let Ok(inside) = folder.strip_prefix(from) {
+                *folder = to.join(inside);
+            }
+        }
+        self.unfolded.retain(|folder| !folder.starts_with(from));
+        self.listings.clear();
+        self.finder = None;
+        self.save()
     }
 
     /// Adds a folder to the library.
@@ -338,7 +425,7 @@ impl Places {
                 name: &share::name(&folder),
                 hover: &path,
                 is_current: current == Some(&*folder),
-                button: Some("Add to library"),
+                button: Some(RowButton::Add),
                 ..Default::default()
             };
             let done = row.show(ui);
@@ -375,6 +462,8 @@ impl Places {
             Some(Err(error)) => format!("\n{error}"),
             _ => String::new(),
         };
+        // Those inside need no mark, as they are below it.
+        let is_archive = self.archive.as_deref() == Some(folder);
         let row = Row {
             name: &match depth {
                 0 => share::name(folder),
@@ -385,17 +474,26 @@ impl Places {
                 true if share::is_connected_on_demand(folder) => "not connected",
                 true => "not found",
                 false if is_loading && content.is_none() => "…",
+                false if is_archive => "Archive",
                 false => "",
             },
             depth,
             arrow: may_unfold.then_some(is_unfolded),
             is_current: current == Some(folder),
             is_dim: has_failed,
-            ..Default::default()
+            is_archive,
+            button: match self.is_archived(folder) {
+                // One folder at a time, and never a whole place of the library.
+                _ if self.moving.is_some() || self.tops().iter().any(|top| top == folder) => None,
+                true => Some(RowButton::MoveBack),
+                false => Some(RowButton::Archive),
+            },
         };
         let done = row.show(ui);
         let mut choice = None;
-        if done.arrow {
+        if done.button {
+            choice = Some(Choice::Move(folder.to_owned()));
+        } else if done.arrow {
             if is_unfolded {
                 self.unfolded.remove(folder);
             } else {
@@ -444,10 +542,15 @@ impl Places {
         let mut choice = None;
         for (i, (path, text)) in found.iter().enumerate() {
             let parent = Path::new(text).parent().map(|p| p.display().to_string());
+            let is_archived = self.is_archived(path);
             let row = Row {
                 name: &share::name(path),
                 note: parent.as_deref().unwrap_or_default(),
-                hover: &share::display(path),
+                hover: &match is_archived {
+                    true => share::display(path) + "\nIn the archive",
+                    false => share::display(path),
+                },
+                is_archive: is_archived || self.archive.as_ref() == Some(path),
                 is_current: current == Some(path),
                 ..Default::default()
             };
@@ -601,8 +704,48 @@ struct Row<'a> {
     arrow: Option<bool>,
     is_current: bool,
     is_dim: bool,
-    /// The name of a button with a plus at the right.
-    button: Option<&'static str>,
+    /// Marks it with a box.
+    is_archive: bool,
+    /// At the right.
+    button: Option<RowButton>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowButton {
+    Add,
+    Archive,
+    MoveBack,
+}
+
+impl RowButton {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Add => "Add to library",
+            Self::Archive => "Move to archive…",
+            Self::MoveBack => "Move back to this computer…",
+        }
+    }
+}
+
+/// Marks the archive and folders in it. Returns the width it needs before a name.
+pub fn archive_symbol(painter: &Painter, left: Pos2, color: Color32) -> f32 {
+    let center = left + vec2(SYMBOL / 2.0, 0.0);
+    let rect = Rect::from_center_size(center, Vec2::splat(SYMBOL));
+    Symbol::Archive.paint(painter, rect, color);
+    SYMBOL + 6.0
+}
+
+/// A box with an arrow into it, or out of it if `direction` is -1.
+fn box_symbol(painter: &Painter, center: Pos2, color: Color32, direction: f32) {
+    let stroke = Stroke::new(1.3_f32, color);
+    let points = [(-5.5, 0.5), (-5.5, 5.5), (5.5, 5.5), (5.5, 0.5)];
+    let points = points.map(|(x, y)| center + vec2(x, y)).to_vec();
+    painter.add(Shape::line(points, stroke));
+    let middle = center - vec2(0.0, 2.0);
+    let tip = middle + vec2(0.0, 4.0 * direction);
+    painter.line_segment([middle - vec2(0.0, 4.0 * direction), tip], stroke);
+    let wings = [-3.0, 0.0, 3.0].map(|x: f32| tip + vec2(x, -x.abs() * direction));
+    painter.add(Shape::line(wings.to_vec(), stroke));
 }
 
 /// What was clicked.
@@ -655,7 +798,13 @@ impl Row<'_> {
             (ui.painter()).text(center, Align2::CENTER_CENTER, symbol, font, color);
             done.arrow = arrow.clicked();
         }
-        if let Some(name) = self.button {
+        // Moving is rare, so it does not fill the list with buttons.
+        let is_shown = self.button == Some(RowButton::Add)
+            || self.is_current
+            || response.has_focus()
+            || ui.rect_contains_pointer(rect);
+        if let Some(kind) = self.button {
+            let name = kind.name();
             let area = rect.with_min_x(rect.right() - ROW);
             let button = ui.interact(area, response.id.with("button"), Sense::click());
             button.widget_info(|| {
@@ -669,10 +818,19 @@ impl Row<'_> {
                 true => theme::text(),
                 false => dim,
             };
-            let font = FontId::proportional(16.0);
-            (ui.painter()).text(area.center(), Align2::CENTER_CENTER, "+", font, color);
+            if is_shown || button.has_focus() {
+                match kind {
+                    RowButton::Add => {
+                        let font = FontId::proportional(16.0);
+                        let center = area.center();
+                        (ui.painter()).text(center, Align2::CENTER_CENTER, "+", font, color);
+                    }
+                    RowButton::Archive => box_symbol(ui.painter(), area.center(), color, 1.0),
+                    RowButton::MoveBack => box_symbol(ui.painter(), area.center(), color, -1.0),
+                }
+                right = area.left();
+            }
             done.button = button.on_hover_text(name).clicked();
-            right = area.left();
         }
         // The name is more important, but should not push the note out completely.
         let text = |text: &str, size, color, width: f32| {
@@ -684,11 +842,14 @@ impl Row<'_> {
             job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(width.max(0.0));
             ui.painter().layout_job(job)
         };
-        let start = left + 18.0;
+        let mut start = left + 18.0;
         let color = match self.is_dim || !enabled {
             true => dim,
             false => theme::text(),
         };
+        if self.is_archive {
+            start += archive_symbol(ui.painter(), pos2(start, rect.center().y), dim);
+        }
         let full = text(self.name, 14.0, color, f32::INFINITY).size().x;
         let room = right - start;
         if !self.note.is_empty() {

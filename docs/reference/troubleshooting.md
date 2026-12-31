@@ -20,6 +20,21 @@ If the build fails on Linux with a message about OpenSSL, install its
 - **A JPEG is missing:** if there is a RAW photo with the same name, only that one
   is shown.
 
+## A folder cannot be moved to the archive
+
+"… is a link, which cannot be moved"
+:   The folder contains a link to another place. Remove it first.
+
+"There is already a folder with this name"
+:   Choose another name. The app never mixes two folders.
+
+"Files have changed in the old folder"
+:   All photos are in the new folder. But somebody changed files in the old one meanwhile, so it was not
+    removed. Compare both, and delete the old one yourself.
+
+"The copy of … is damaged"
+:   The old folder is unchanged. Check the disk or the connection, and try again.
+
 ## A network folder does not open
 
 "Could not connect to smb://…"

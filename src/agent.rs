@@ -114,6 +114,8 @@ pub struct Files {
     pub thumbnails: Option<PathBuf>,
     pub denoised: Option<PathBuf>,
     pub merged: Option<PathBuf>,
+    /// Copies of photos from the network.
+    pub originals: Option<PathBuf>,
     pub model: PathBuf,
     /// The folder with the LUTs.
     pub luts: PathBuf,

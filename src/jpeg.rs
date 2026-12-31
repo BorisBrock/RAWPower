@@ -7,6 +7,7 @@ use rawler::Orientation;
 use rayon::prelude::*;
 
 use crate::{
+    copies,
     preview::find_previews,
     profile::{ColorSpace, SRGB, ToneCurve, tone_curve},
     raw::Photo,
@@ -28,7 +29,7 @@ pub struct Jpeg {
 }
 
 pub fn read(path: &Path) -> Result<Jpeg, String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = fs::read(&*copies::fetch(path)).map_err(|e| e.to_string())?;
     let mut decoder = JpegDecoder::new(Cursor::new(&bytes)).map_err(|e| e.to_string())?;
     let exif = decoder.exif_metadata().ok().flatten().unwrap_or_default();
     // EXIF data has the same structure as RAW files.
@@ -52,7 +53,7 @@ pub fn color_space(decoder: &mut impl ImageDecoder) -> Option<&'static ColorSpac
 
 /// EXIF data and size, without decoding the photo.
 pub fn header(path: &Path) -> Option<(Vec<u8>, (u32, u32))> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = fs::read(&*copies::fetch(path)).ok()?;
     let mut decoder = JpegDecoder::new(Cursor::new(&bytes)).ok()?;
     let exif = decoder.exif_metadata().ok().flatten().unwrap_or_default();
     Some((exif, decoder.dimensions()))

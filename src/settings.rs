@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Pick,
+    archive_dialog::{Folder, example, folder_field, pattern},
     crop::ASPECTS,
     groups::Grouping,
     icon,
@@ -26,6 +27,7 @@ use crate::{
     places::Places,
     share,
     theme::{self, Accent, Look, Theme},
+    thumbnails::{ANY, is_cached},
     tools::{card, matches, search_field},
     workspace::Workspace,
 };
@@ -82,6 +84,7 @@ enum Content {
     Accent,
     ReopenFolder,
     NewPhotos,
+    Archive,
     Library,
     Immich,
     /// Position in `SettingsDialog::caches`.
@@ -99,7 +102,7 @@ struct Entry {
     content: Content,
 }
 
-const ENTRIES: [Entry; 12] = [
+const ENTRIES: [Entry; 14] = [
     Entry {
         name: "Theme",
         keywords: "appearance dark light mode color colour",
@@ -125,8 +128,15 @@ const ENTRIES: [Entry; 12] = [
         content: Content::NewPhotos,
     },
     Entry {
+        name: "Archive",
+        keywords: "folder directory path nas network share smb server usb disk drive move backup \
+                   name pattern year date",
+        group: Group::Folders,
+        content: Content::Archive,
+    },
+    Entry {
         name: "Library",
-        keywords: "folders directory path archive nas network share smb server usb disk drive \
+        keywords: "folders directory path nas network share smb server usb disk drive \
                    catalog album existing add remove",
         group: Group::Folders,
         content: Content::Library,
@@ -154,6 +164,12 @@ const ENTRIES: [Entry; 12] = [
         keywords: "cache folder clean clear delete disk space hdr focus stack stars",
         group: Group::Storage,
         content: Content::Cache(2),
+    },
+    Entry {
+        name: "Photos from the network",
+        keywords: "cache folder clean clear delete disk space nas share smb copies originals cloud",
+        group: Group::Storage,
+        content: Content::Cache(3),
     },
     Entry {
         name: "Online help",
@@ -287,19 +303,21 @@ pub struct SettingsDialog {
     pick: Option<Pick>,
     /// Why a folder could not be added.
     places_error: Option<String>,
+    /// The same for the archive.
+    archive_error: Option<String>,
     group: Group,
     search: String,
-    caches: [Cache; 3],
+    caches: [Cache; 4],
     sender: mpsc::Sender<Measured>,
     measured: mpsc::Receiver<Measured>,
 }
 
 impl SettingsDialog {
     /// Uses the settings from `file`, and saves changes there. The others are
-    /// the folders for thumbnails, denoised and merged photos.
+    /// the folders for thumbnails, denoised and merged photos, and copies from the network.
     pub fn new(
         file: Option<PathBuf>,
-        [thumbnails, denoised, merged]: [Option<PathBuf>; 3],
+        [thumbnails, denoised, merged, originals]: [Option<PathBuf>; 4],
     ) -> Self {
         let json = file.as_ref().and_then(|file| fs::read(file).ok());
         let json = json.and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -323,6 +341,7 @@ impl SettingsDialog {
             is_open: false,
             pick: None,
             places_error: None,
+            archive_error: None,
             group: Group::General,
             search: String::new(),
             caches: [
@@ -340,6 +359,12 @@ impl SettingsDialog {
                     merged,
                     "bin",
                     "Up to 4 GB. They are merged again when you open them, which takes a while.",
+                ),
+                cache(
+                    originals,
+                    ANY,
+                    "Up to 20 GB. Copies, so that they open quickly. The photos themselves stay in \
+                     the network.",
                 ),
             ],
             sender,
@@ -624,6 +649,7 @@ impl SettingsDialog {
                 ui.checkbox(&mut self.settings.reopen_folder, "Open the last folder");
             }
             Content::NewPhotos => self.new_photos(ui, places),
+            Content::Archive => self.archive(ui, places),
             Content::Library => self.library(ui, places),
             Content::Immich => self.immich(ui),
             Content::Cache(index) => {
@@ -671,6 +697,42 @@ impl SettingsDialog {
         ui.label(dim(text).size(11.0));
     }
 
+    fn archive(&mut self, ui: &mut Ui, places: &mut Places) {
+        ui.label(dim(
+            "Where finished folders go, on this computer, a USB disk or a NAS. To move one, open \
+             the list of folders and click the box next to it.",
+        ));
+        if let Some(folder) = &places.archive {
+            let path = share::display(folder);
+            if folder_row(ui, &path, "Remove", "Remove the archive") {
+                self.archive_error = places.set_archive(None).err();
+            }
+        }
+        let mut text = std::mem::take(&mut places.archive_address);
+        let id = Id::new("address of the archive");
+        let choose = match places.archive {
+            Some(_) => "Change…",
+            None => "Choose folder…",
+        };
+        match folder_field(ui, id, &mut text, &mut self.archive_error, choose, "Use") {
+            Some(Folder::Choose) => self.pick = Some(Pick::Archive),
+            Some(Folder::Typed(folder)) => {
+                text.clear();
+                self.archive_error = places.set_archive(Some(folder)).err();
+            }
+            None => {}
+        }
+        places.archive_address = text;
+        ui.horizontal(|ui| {
+            ui.label("Place");
+            pattern(ui, places, &mut self.archive_error);
+            match example(places) {
+                Ok(example) => ui.label(dim(&example)),
+                Err(problem) => ui.label(RichText::new(problem).color(theme::accent())),
+            };
+        });
+    }
+
     fn library(&mut self, ui: &mut Ui, places: &mut Places) {
         ui.label(dim(
             "More folders for the list of places, such as those with your older photos. They can \
@@ -686,41 +748,24 @@ impl SettingsDialog {
         if let Some(folder) = gone {
             self.places_error = places.remove(&folder).err();
         }
-        ui.horizontal(|ui| {
-            if ui.button("Add folder…").clicked() {
-                self.pick = Some(Pick::Library);
+        let mut text = std::mem::take(&mut places.address);
+        let id = Id::new("address of a folder");
+        match folder_field(
+            ui,
+            id,
+            &mut text,
+            &mut self.places_error,
+            "Add folder…",
+            "Add",
+        ) {
+            Some(Folder::Choose) => self.pick = Some(Pick::Library),
+            Some(Folder::Typed(folder)) => {
+                text.clear();
+                self.places_error = places.add(folder).err();
             }
-            ui.label(dim("or"));
-            let hint = RichText::new("smb://server/photos").color(theme::text_dim());
-            let field = TextEdit::singleline(&mut places.address)
-                .id(Id::new("address of a folder"))
-                .hint_text(hint)
-                .background_color(theme::field())
-                .desired_width(230.0);
-            let field = ui.add(field);
-            if field.changed() {
-                self.places_error = None;
-            }
-            let has_text = !places.address.trim().is_empty();
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let add = ui.add_enabled(has_text, Button::new("Add"));
-            if add.clicked() || enter && has_text {
-                self.places_error = match share::parse(&places.address) {
-                    Some(folder) => {
-                        places.address.clear();
-                        places.add(folder).err()
-                    }
-                    None => Some(
-                        "This is no folder. Write the whole path, or smb:// with the server and \
-                         the name of the share."
-                            .to_owned(),
-                    ),
-                };
-            }
-        });
-        if let Some(error) = &self.places_error {
-            ui.label(RichText::new(error).color(theme::accent()));
+            None => {}
         }
+        places.address = text;
     }
 
     fn immich(&mut self, ui: &mut Ui) {
@@ -906,9 +951,7 @@ fn files(folder: &Path, extension: &str) -> io::Result<Vec<fs::DirEntry>> {
     let is_ours = |entry: &fs::DirEntry| {
         let path = entry.path();
         entry.file_type().is_ok_and(|file| file.is_file())
-            && path
-                .extension()
-                .is_some_and(|ext| ext == extension || ext == "tmp")
+            && (is_cached(&path, extension) || path.extension().is_some_and(|ext| ext == "tmp"))
     };
     Ok(entries.flatten().filter(is_ours).collect())
 }

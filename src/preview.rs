@@ -17,7 +17,7 @@ use rawler::{decoders::RawDecodeParams, rawsource::RawSource};
 
 use crate::{
     colors::Reference,
-    jpeg,
+    copies, jpeg,
     profile::{ADOBE_RGB, ColorSpace, DEFAULT_CURVE, SRGB, ToneCurve, tone_curve},
     raw,
     variants::original,
@@ -98,7 +98,7 @@ pub fn medium(path: &Path, long_edge: u32) -> Option<RgbImage> {
 /// The curve that the camera has applied to the previews. Reads only the start of the file, so
 /// it is the default for formats where that does not tell the camera, such as JPEG.
 pub fn curve(path: &Path) -> ToneCurve {
-    let found = File::open(original(path)).and_then(|mut file| find_previews(&mut file));
+    let found = File::open(&*copies::open(path)).and_then(|mut file| find_previews(&mut file));
     found.map_or(DEFAULT_CURVE, |found| tone_curve(&found.make, &found.model))
 }
 
@@ -143,7 +143,7 @@ fn embedded(path: &Path, min_size: u32) -> Option<Embedded> {
             curve: jpeg.curve,
         });
     }
-    let mut file = File::open(path).ok()?;
+    let mut file = File::open(&*copies::open(path)).ok()?;
     let mut found = find_previews(&mut file).ok()?;
     found.jpegs.retain(|&(_, length)| length <= MAX_JPEG_BYTES);
     found.jpegs.sort_by_key(|&(_, length)| length);
@@ -330,7 +330,7 @@ pub fn find_previews(file: &mut (impl Read + Seek)) -> io::Result<Previews> {
 
 /// Slower, but knows more formats, such as Canon CR3.
 fn from_rawler(path: &Path, min_size: u32) -> Option<Embedded> {
-    let source = RawSource::new(&original(path)).ok()?;
+    let source = RawSource::new(&copies::open(path)).ok()?;
     let decoder = rawler::get_decoder(&source).ok()?;
     let params = RawDecodeParams::default();
     let image = [

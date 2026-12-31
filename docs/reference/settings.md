@@ -19,9 +19,13 @@ Start
 New photos
 :   The folder where [imported photos](../guide/import.md) go. It is always part of the library.
 
+Archive
+:   The folder where [finished folders](../workflows/archive.md) go,
+    and how they are named there. Changing it moves nothing.
+
 Library
-:   More folders for the [list of folders](../guide/folders.md), also on a USB disk or a NAS. Adding
-    one copies nothing, and removing one deletes nothing.
+:   More folders for the [list of folders](../guide/folders.md), also on a
+    [USB disk or a NAS](../workflows/disks.md). Adding one copies nothing, and removing one deletes nothing.
 
 ## Connections
 
@@ -40,6 +44,7 @@ photos, edits and ratings are not affected.
 | Thumbnails | 1 GB | Made again when you open a folder |
 | Denoised photos | 4 GB | Denoised again when you open them, which takes a while |
 | Merged photos | 4 GB | Merged again when you open them, which takes a while |
+| Photos from the network | 20 GB | Copied again when you open their folder |
 
 If they grow beyond that, the app removes some of them itself.
 

@@ -37,6 +37,10 @@ pub enum Symbol {
     Paste,
     Reset,
     Folder,
+    /// A closed box with a lid.
+    Archive,
+    /// The photo is not on this computer yet.
+    Cloud,
     MemoryCard,
     Star,
     /// The sun.
@@ -136,6 +140,23 @@ impl Symbol {
                     pen.line(&[(x, inwards(y, 6.0)), (x, y), (inwards(x, 6.0), y)]);
                 }
             }
+            Self::Cloud => {
+                // Three arcs above a flat base.
+                let mut points = Vec::new();
+                for (x, y, radius, from, to) in [
+                    (7.0, 14.5, 4.5, 90.0, 255.0),
+                    (12.5, 10.5, 5.8, 195.0, 345.0),
+                    (18.0, 15.0, 4.0, 285.0, 450.0),
+                ] {
+                    points.extend((0..=8).map(|i| {
+                        let angle: f32 = from + (to - from) * i as f32 / 8.0;
+                        let (sin, cos) = angle.to_radians().sin_cos();
+                        (x + radius * cos, y + radius * sin)
+                    }));
+                }
+                points.push(points[0]);
+                pen.line(&points);
+            }
             Self::Export => {
                 pen.line(&[(12.0, 15.5), (12.0, 3.0)]);
                 pen.line(&[(7.0, 8.0), (12.0, 3.0), (17.0, 8.0)]);
@@ -188,6 +209,11 @@ impl Symbol {
                 outline.extend(right);
                 pen.closed(outline);
                 pen.line(&[(2.0, 10.5), (22.0, 10.5)]);
+            }
+            Self::Archive => {
+                pen.closed(rounded((2.0, 3.5), (22.0, 9.0), 1.0));
+                pen.line(&[(4.0, 9.0), (4.0, 20.5), (20.0, 20.5), (20.0, 9.0)]);
+                pen.line(&[(9.5, 13.5), (14.5, 13.5)]);
             }
             Self::MemoryCard => {
                 // An SD card: one corner is cut off, and it has contacts.

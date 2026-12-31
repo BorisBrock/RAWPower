@@ -21,7 +21,7 @@ use rawler::{
 };
 
 use crate::{
-    jpeg, lens,
+    copies, jpeg, lens,
     merged::{self, Kind, Recipe},
     variants,
 };
@@ -139,7 +139,7 @@ pub fn read(path: &Path) -> Info {
         return info;
     }
     let decoded = catch_unwind(AssertUnwindSafe(|| {
-        let source = RawSource::new(path).ok()?;
+        let source = RawSource::new(&copies::open(path)).ok()?;
         let decoder = rawler::get_decoder(&source).ok()?;
         let params = RawDecodeParams::default();
         let metadata = decoder.raw_metadata(&source, &params).ok();
@@ -250,7 +250,7 @@ pub fn metadata(path: &Path) -> Option<RawMetadata> {
         if jpeg::is_jpeg(path) {
             return jpeg_metadata(jpeg::header(path)?.0);
         }
-        let source = RawSource::new(path).ok()?;
+        let source = RawSource::new(&copies::open(path)).ok()?;
         let decoder = rawler::get_decoder(&source).ok()?;
         let params = RawDecodeParams::default();
         let mut metadata = decoder.raw_metadata(&source, &params).ok()?;

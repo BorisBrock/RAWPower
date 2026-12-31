@@ -17,14 +17,17 @@ use eframe::egui::{
 };
 
 use crate::{
-    COPY, EXPORT, MERGE, PASTE, PASTE_MORE, file_name,
+    COPY, EXPORT, MERGE, PASTE, PASTE_MORE,
+    copies::{self, Fetcher},
+    file_name,
     glide::Glide,
     gpu::Renderer,
     groups::{Grouping, Groups},
     jpeg, merged,
-    places::{Choice, Places},
+    places::{self, Choice, Places},
     share,
     sidecar::{self, MAX_STARS, Mark},
+    symbols::Symbol,
     theme,
     thumbnails::{Thumbnail, Thumbnails},
     variants,
@@ -194,6 +197,8 @@ pub struct Library {
     scan: Option<mpsc::Receiver<(PathBuf, Scan)>>,
     error: Option<String>,
     thumbnails: Thumbnails,
+    /// Copies the photos to this computer if they are in the network.
+    fetcher: Option<Fetcher>,
     /// The photo in the main view.
     selected: Option<usize>,
     /// If several photos are selected, all of them, including that one.
@@ -241,6 +246,7 @@ impl Library {
             scan: None,
             error: None,
             thumbnails: Thumbnails::new(ctx, cache, renderer),
+            fetcher: None,
             selected: None,
             chosen: BTreeSet::new(),
             select_after_scan: None,
@@ -305,6 +311,22 @@ impl Library {
         });
     }
 
+    /// Shows no folder any more.
+    pub fn close(&mut self) {
+        self.set_photos(Vec::new());
+        (self.folder, self.scan, self.opened) = (None, None, None);
+        (self.error, self.select_after_scan) = (None, None);
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// The photos in this folder are gone. Others with the same paths may follow.
+    pub fn forget(&mut self, folder: &Path) {
+        self.changed.retain(|photo, _| !photo.starts_with(folder));
+    }
+
     fn set_photos(&mut self, photos: Vec<(PathBuf, Mark)>) {
         self.folder_id += 1;
         let (photos, marks): (Vec<_>, Vec<_>) = photos
@@ -326,6 +348,7 @@ impl Library {
         self.chosen.clear();
         self.first_visible = None;
         self.groups = None;
+        self.fetcher = None;
         self.open_thumbnails();
     }
 
@@ -363,6 +386,7 @@ impl Library {
             match result {
                 Ok(photos) => {
                     self.set_photos(photos);
+                    self.fetcher = Fetcher::start(ctx, self.photos.clone());
                     let wanted = self.select_after_scan.take();
                     let find =
                         |wanted: &dyn Fn(&PathBuf) -> bool| self.photos.iter().position(wanted);
@@ -386,6 +410,10 @@ impl Library {
                 self.groups = Some(groups);
                 self.keep_place = true;
             }
+        }
+
+        if let (Some(fetcher), Some(selected)) = (&self.fetcher, self.selected) {
+            fetcher.select(selected);
         }
 
         let mut uploads = 0;
@@ -1016,7 +1044,13 @@ impl Library {
         let is_open = Popup::is_id_open(ui.ctx(), PLACES.into());
         let button = ui.add(button.selected(is_open));
         button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
-        let area = button.rect.shrink2(vec2(10.0, 0.0));
+        let mut area = button.rect.shrink2(vec2(10.0, 0.0));
+        let folder = self.folder.as_deref();
+        let is_archived = folder.is_some_and(|folder| self.places.is_archived(folder));
+        if is_archived {
+            let left = area.left_center();
+            area.min.x += places::archive_symbol(ui.painter(), left, theme::text_dim());
+        }
         let color = ui.style().interact(&button).text_color();
         let mut job = LayoutJob::simple_singleline(name, FontId::proportional(15.0), color);
         job.wrap = TextWrapping::truncate_at_width(area.width() - 18.0);
@@ -1030,8 +1064,10 @@ impl Library {
             FontId::proportional(12.0),
             theme::text_dim(),
         );
-        let path = self.folder.as_deref().map(share::display);
-        let hint = path.map_or(String::new(), |path| path + "\n");
+        let mut hint = folder.map_or(String::new(), |path| share::display(path) + "\n");
+        if is_archived {
+            hint += "In the archive\n";
+        }
         button.on_hover_text(format!("{hint}Switch to another folder (L)"))
     }
 
@@ -1486,6 +1522,14 @@ impl Library {
                 Align2::RIGHT_TOP,
                 theme::ON_PHOTO,
             );
+        }
+        if copies::is_away(photo) {
+            let place = Align2::RIGHT_BOTTOM.align_size_within_rect(vec2(22.0, 18.0), corner);
+            painter.rect_filled(place, 4.0, Color32::from_black_alpha(190));
+            let symbol = Rect::from_center_size(place.center(), vec2(15.0, 15.0));
+            Symbol::Cloud.paint(&painter, symbol, theme::ON_PHOTO);
+            ui.interact(place, response.id.with("cloud"), Sense::hover())
+                .on_hover_text("Not on this computer yet, so opening it takes a moment");
         }
         if selected {
             // The open photo stands out from others that are selected.

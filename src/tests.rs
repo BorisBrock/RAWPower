@@ -11,7 +11,10 @@ use eframe::egui::{
     Event, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2, ViewportId,
     accesskit::Role, containers::panel::PanelState, pos2, vec2,
 };
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use rawler::Orientation;
 use rayon::prelude::*;
 
@@ -792,7 +795,7 @@ fn caches_are_cleaned_separately() {
     let mut h = app(0.0);
     h.state_mut().settings = SettingsDialog::new(
         None,
-        [Some(thumbnails.clone()), Some(denoised.clone()), None],
+        [Some(thumbnails.clone()), Some(denoised.clone()), None, None],
     );
     h.get_by_role_and_label(Role::Button, "Settings").click();
     h.run();
@@ -5367,8 +5370,10 @@ fn settings_screenshot() {
     let folder = Folder::new("settings-pictures");
     let mut h = gpu_app(&test_photo(Orientation::Normal));
     let cache = |name: &str| Some(folder.0.join(name));
-    h.state_mut().settings =
-        SettingsDialog::new(None, ["thumbnails", "denoised", "merged"].map(cache));
+    h.state_mut().settings = SettingsDialog::new(
+        None,
+        ["thumbnails", "denoised", "merged", "originals"].map(cache),
+    );
     h.state_mut().library.rate(3);
     let save = |h: &mut Harness<'_, App>, name: &str| {
         h.run_steps(30);
@@ -5397,8 +5402,10 @@ fn settings_screenshot() {
         h.key_press(Key::Escape);
         h.run_steps(5);
         // Every group starts from the first one.
-        h.state_mut().settings =
-            SettingsDialog::new(None, ["thumbnails", "denoised", "merged"].map(cache));
+        h.state_mut().settings = SettingsDialog::new(
+            None,
+            ["thumbnails", "denoised", "merged", "originals"].map(cache),
+        );
     }
 }
 
@@ -6490,6 +6497,198 @@ fn own_edits_become_a_variant_if_another_computer_changed_the_photo() {
     assert_eq!(h.state().library.photo_count(), count + 1);
 }
 
+/// Chooses to move a folder that the list of places shows.
+fn ask_to_move(h: &mut Harness<'_, App>, button: &str) {
+    h.key_press(Key::L);
+    wait_for_places(h);
+    h.get_by_label(button).click();
+    h.run_steps(3);
+    assert!(h.state().archive.is_open());
+    assert!(h.query_by_label("Folders").is_none(), "the list is closed");
+}
+
+/// Presses "Move" once the dialog knows everything, and waits until it is done.
+fn move_folder(h: &mut Harness<'_, App>) {
+    let is_ready = |h: &Harness<'_, App>| {
+        let button = h.query_by_role_and_label(Role::Button, "Move");
+        button.is_some_and(|button| !button.accesskit_node().is_disabled())
+    };
+    for _ in 0..500 {
+        if is_ready(h) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    assert!(is_ready(h));
+    h.get_by_role_and_label(Role::Button, "Move").click();
+    h.run_steps(2);
+    wait_until(h, |app| {
+        !app.archive.is_moving() && app.library.places.moving.is_none()
+    });
+    h.run_steps(3);
+}
+
+#[test]
+fn folders_move_to_the_archive_and_back_with_their_edits() {
+    let folder = Folder::new("archive");
+    let root = library_folders(&folder);
+    let nas = folder.0.join("NAS");
+    fs::create_dir(&nas).unwrap();
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    let file = folder.0.join("places.json");
+    h.state_mut().library.places = Places::new(Some(file.clone()));
+    h.state_mut().import_dialog.set_target(&ctx, root.clone());
+    let old = root.join("2025/Mosel");
+    h.state_mut().open(&ctx, old.join("a.ARW"));
+    wait_for_folder(&mut h, &old);
+    // Not saved yet when the folder moves.
+    h.state_mut().values[0] = 0.5;
+    h.state_mut().library.rate(4);
+    h.run_steps(2);
+
+    ask_to_move(&mut h, "Move to archive…: Mosel");
+    assert!(h.query_by_role_and_label(Role::Button, "Move").is_some());
+    // Asks for the archive only once.
+    h.state_mut().library.places.archive_address = nas.display().to_string();
+    h.ctx
+        .memory_mut(|m| m.request_focus(Id::new("address of the archive")));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().library.places.archive, Some(nas.clone()));
+    move_folder(&mut h);
+    let names = |folder: &std::path::Path| -> Vec<String> {
+        let entries = fs::read_dir(folder).unwrap().flatten();
+        entries
+            .map(|entry| crate::file_name(&entry.path()))
+            .collect()
+    };
+    // The year depends on when the test photos were made, which is now.
+    let [name] = names(&nas).try_into().unwrap();
+    assert!(
+        name.ends_with(" - Mosel") && name.starts_with("20"),
+        "{name}"
+    );
+    let new = nas.join(&name);
+    assert!(!old.exists());
+    wait_for_folder(&mut h, &new);
+    assert_eq!(sidecar::load(&new.join("a.ARW")).unwrap().values[0], 0.5);
+    assert_eq!(sidecar::load_mark(&new.join("a.ARW")).stars, 4);
+    let kept = Places::new(Some(file));
+    assert_eq!((kept.archive, kept.moving), (Some(nas.clone()), None));
+    assert!(!h.state().edits.keys().any(|path| path.starts_with(&old)));
+
+    // Another computer changes it, so what the app knew of the old path must not return.
+    change_elsewhere(&new.join("a.ARW"), 1.5);
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run_steps(3);
+    // The button and the search tell that it is archived.
+    const TOOLTIP: usize = 45; // Longer than the delay of half a second.
+    h.get_by_role_and_label(Role::Button, &name).hover();
+    h.run_steps(TOOLTIP);
+    h.get_by_label_contains("In the archive");
+    h.key_press(Key::L);
+    wait_for_places(&mut h);
+    h.get_by_label("Folders").hover();
+    h.run_steps(TOOLTIP);
+    assert!(h.query_by_label_contains("In the archive").is_none());
+    h.event(Event::Text("mosel".to_owned()));
+    wait_for_places(&mut h);
+    let rows = h.get_all_by_role_and_label(Role::Button, &name);
+    // The button above has the same name.
+    let row = rows.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    row.unwrap().hover();
+    h.run_steps(TOOLTIP);
+    h.get_by_label_contains("In the archive");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    ask_to_move(&mut h, &format!("Move back to this computer…: {name}"));
+    move_folder(&mut h);
+    let back = root.join(&name);
+    wait_for_folder(&mut h, &back);
+    assert!(back.join("b.ARW").exists() && !new.exists());
+    h.state_mut().open(&ctx, back.join("a.ARW"));
+    // It may be the current one already, until the folder is read again.
+    h.step();
+    wait_until(&mut h, |app| {
+        !app.library.is_scanning() && app.current == Some(back.join("a.ARW"))
+    });
+    assert_eq!(h.state().values[0], 1.5);
+}
+
+#[test]
+fn a_move_goes_on_after_a_restart() {
+    let folder = Folder::new("archive-restart");
+    let root = library_folders(&folder);
+    let nas = folder.0.join("NAS");
+    fs::create_dir(&nas).unwrap();
+    let job = crate::archive::Job {
+        from: root.join("2026 - Coast"),
+        to: nas.join("2026 - Coast"),
+        root: nas.clone(),
+        is_removing: false,
+    };
+    let file = folder.0.join("places.json");
+    let mut places = Places::new(Some(file.clone()));
+    places.moving = Some(job.clone());
+    places.save().unwrap();
+    for button in ["Do not move", "Continue"] {
+        let mut h = app(0.0);
+        h.state_mut().library.places = Places::new(Some(file.clone()));
+        h.run_steps(3);
+        assert_eq!(h.state().library.places.moving, Some(job.clone()));
+        h.get_by_label("Moving \"2026 - Coast\" is not finished");
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.run_steps(3);
+        wait_until(&mut h, |app| {
+            !app.archive.is_moving() && app.library.places.moving.is_none()
+        });
+        assert_eq!(job.to.join("a.ARW").exists(), button == "Continue");
+        assert_eq!(job.from.exists(), button != "Continue");
+        places.save().unwrap();
+    }
+}
+
+#[test]
+fn photos_from_the_network_are_copied_when_their_folder_is_open() {
+    let cache = crate::copies::tests::use_cache();
+    let folder = Folder::new("copies");
+    let nas = folder.0.join("fake-nas");
+    fs::create_dir(&nas).unwrap();
+    let photos = ["a", "b", "c"].map(|name| nas.join(format!("{name}.ARW")));
+    for photo in &photos {
+        fs::write(photo, fake_raw([90, 120, 60], 1)).unwrap();
+    }
+    let edits = sidecar::sidecar(&photos[1]);
+    fs::write(&edits, r#"{"version": 1, "edits": {"exposure": 1}}"#).unwrap();
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&ctx, photos[1].clone());
+    let copies = || {
+        photos
+            .each_ref()
+            .map(|photo| crate::copies::open(photo).to_owned())
+    };
+    wait_until(&mut h, |_| {
+        copies().iter().all(|copy| copy.starts_with(cache))
+    });
+    assert!(!photos.iter().any(|photo| crate::copies::is_away(photo)));
+    // Edits stay in the network, where other computers see them.
+    wait_until(&mut h, |app| app.current.as_ref() == Some(&photos[1]));
+    assert_eq!(h.state().values[0], 1.0);
+    h.state_mut().values[0] = 2.0;
+    wait_until(&mut h, |_| {
+        sidecar::load(&photos[1]).unwrap().values[0] == 2.0
+    });
+    for copy in copies() {
+        assert!(!sidecar::sidecar(&copy).exists());
+        fs::remove_file(copy).unwrap();
+    }
+    let _ = fs::remove_dir(cache);
+}
+
 /// Writes pictures of the list of places and its settings to target.
 #[test]
 #[ignore]
@@ -6507,7 +6706,7 @@ fn places_screenshot() {
     };
     h.state_mut().import_dialog.set_target(&ctx, root.clone());
     let places = &mut h.state_mut().library.places;
-    places.add(archive).unwrap();
+    places.set_archive(Some(archive)).unwrap();
     places.add("/run/media/me/USB disk".into()).unwrap();
     places.opened(&folder.0.join("Old scans")).unwrap();
     h.state_mut().open(&ctx, root.join("2025/Mosel"));
@@ -6525,6 +6724,39 @@ fn places_screenshot() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Folders").click();
     save(&mut h, "settings");
+    press(&mut h, Key::Escape);
+    ask_to_move(&mut h, "Move to archive…: Mosel");
+    std::thread::sleep(Duration::from_millis(200));
+    save(&mut h, "move");
+    move_folder(&mut h);
+    save(&mut h, "moved");
+    h.key_press(Key::L);
+    wait_for_places(&mut h);
+    save(&mut h, "archived");
+    h.event(Event::Text("mosel".to_owned()));
+    wait_for_places(&mut h);
+    save(&mut h, "archived-search");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    crate::copies::tests::use_cache();
+    let nas = folder.0.join("fake-nas");
+    fs::create_dir(&nas).unwrap();
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        fs::write(nas.join(format!("{name}.ARW")), fake_raw([90, 120, 60], 1)).unwrap();
+    }
+    // While somebody else reads, nothing is copied in the background.
+    fs::write(nas.join("other.ARW"), "").unwrap();
+    let reading = crate::copies::open(&nas.join("other.ARW"));
+    fs::remove_file(nas.join("other.ARW")).unwrap();
+    h.state_mut().open(&ctx, nas.clone());
+    wait_for_folder(&mut h, &nas);
+    std::thread::sleep(Duration::from_millis(200));
+    h.state_mut().library.rate(5);
+    save(&mut h, "away");
+    drop(reading);
+    std::thread::sleep(Duration::from_millis(200));
+    save(&mut h, "copied");
 }
 
 /// Writes pictures of the import to target.

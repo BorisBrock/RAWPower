@@ -102,6 +102,33 @@ Short answers, with pictures. Your originals are never changed, so just try ever
 
 [All examples](examples/index.md)
 
+## Choose how you work
+
+One folder at a time, or a library with all your photos: [compare the workflows](workflows/index.md).
+
+<div class="grid cards" markdown>
+
+-   :lucide-folder:{ .lg .middle } __[Folder by folder](workflows/folders.md)__
+
+    ---
+
+    Open, edit, export, done. Nothing to set up
+
+-   :lucide-library:{ .lg .middle } __[A library](workflows/library.md)__
+
+    ---
+
+    All your folders in one list
+
+-   :lucide-archive:{ .lg .middle } __[An archive](workflows/archive.md)__
+
+    ---
+
+    Finished folders on a [USB disk or a NAS](workflows/disks.md), also for
+    [several computers](workflows/computers.md)
+
+</div>
+
 ## Before and after editing
 
 <div class="grid cards" markdown>

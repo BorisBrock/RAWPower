@@ -2,10 +2,13 @@
 
 mod agent;
 mod analysis;
+mod archive;
+mod archive_dialog;
 mod auto;
 mod brush;
 mod color_editor;
 mod colors;
+mod copies;
 mod crop;
 mod curve;
 mod demosaic;
@@ -80,6 +83,8 @@ use std::{
     time::Duration,
 };
 
+use archive::{Mover, Phase};
+use archive_dialog::ArchiveDialog;
 use auto::Auto;
 use brush::{Brush, Stroke, Strokes};
 use color_editor::ColorEdit;
@@ -200,6 +205,8 @@ enum Pick {
     ImportTo,
     /// A folder for the library.
     Library,
+    /// The folder that is the archive.
+    Archive,
     Luts,
 }
 
@@ -245,6 +252,11 @@ struct App {
     exporter: Exporter,
     export_dialog: ExportDialog,
     import_dialog: ImportDialog,
+    archive: ArchiveDialog,
+    /// The cache for thumbnails.
+    thumbnails: Option<PathBuf>,
+    /// A folder that was closed to move it, and is opened again afterwards.
+    closed_folder: Option<PathBuf>,
     /// Set while asking whether to stop the export or import by closing the app.
     confirm_close: bool,
     info: InfoLoader,
@@ -347,13 +359,16 @@ impl App {
         let renderer = render_state.map(Renderer::new);
         let retoucher = renderer.clone().map(|r| Retoucher::new(ctx, r));
         Self {
-            library: Library::new(ctx, cache, renderer.clone()),
+            library: Library::new(ctx, cache.clone(), renderer.clone()),
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
             histogram: renderer.clone().map(Histogram::new),
             auto: renderer.clone().map(Auto::new),
             exporter: Exporter::new(ctx, renderer.clone()),
             export_dialog: ExportDialog::new(None),
             import_dialog: ImportDialog::new(None),
+            archive: ArchiveDialog::default(),
+            thumbnails: cache,
+            closed_folder: None,
             confirm_close: false,
             luts: (renderer.as_ref()).map_or_else(Luts::default, |r| r.luts().clone()),
             import_luts: false,
@@ -483,8 +498,145 @@ impl App {
     /// Opens a folder, or the folder of a photo.
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
+        if let Some(mover) = &self.archive.mover
+            && mover.status().phase == Phase::Finishing
+            && [&mover.job.from, &mover.job.to]
+                .iter()
+                .any(|folder| path.starts_with(folder))
+        {
+            // Edits could get lost, as its files are removed just now.
+            self.warning = Some("This folder is being moved. It opens again soon.".to_owned());
+            return;
+        }
         self.view.fit();
         self.library.open(ctx, path, false);
+    }
+
+    fn show_archive_dialog(&mut self, ctx: &egui::Context) -> Option<Pick> {
+        match self.archive.show(ctx, &mut self.library.places)? {
+            archive_dialog::Answer::ChooseArchive => return Some(Pick::Archive),
+            archive_dialog::Answer::Start(job) => self.start_moving(ctx, job),
+        }
+        None
+    }
+
+    fn start_moving(&mut self, ctx: &egui::Context, job: archive::Job) {
+        // The old one first, as it may still write.
+        self.archive.mover = None;
+        self.set_moving(Some(job.clone()));
+        self.archive.mover = Some(Mover::new(ctx, job, self.thumbnails.clone()));
+    }
+
+    /// Remembers which folder is being moved, in case the app is closed.
+    fn set_moving(&mut self, job: Option<archive::Job>) {
+        self.library.places.moving = job;
+        if let Err(error) = self.library.places.save() {
+            self.warning = Some(error);
+        }
+    }
+
+    fn show_archive_status(&mut self, ui: &mut Ui) {
+        let waiting = self.library.places.moving.clone();
+        match archive_dialog::status(ui, &mut self.archive, waiting.as_ref()) {
+            Some(archive_dialog::Wish::Open(folder)) => self.open(ui.ctx(), folder),
+            Some(archive_dialog::Wish::Continue(job)) => {
+                // It may have failed after this was noted.
+                let is_removing = waiting.is_some_and(|waiting| waiting.is_removing);
+                self.start_moving(ui.ctx(), archive::Job { is_removing, ..job });
+            }
+            Some(archive_dialog::Wish::Discard(job)) => {
+                self.archive.mover = None;
+                self.set_moving(None);
+                archive::discard(job);
+            }
+            None => {}
+        }
+    }
+
+    /// Lets go of a folder once it is copied, and shows it in its new place.
+    fn update_archive(&mut self, ctx: &egui::Context) {
+        let Some(mover) = &self.archive.mover else {
+            return;
+        };
+        let job = mover.job.clone();
+        match mover.status().phase {
+            Phase::Ready if !mover.is_cancelled() => {
+                let is_busy = self.exporter.is_running()
+                    || self.import_dialog.is_importing()
+                    || self.paster.is_some()
+                    || self.merging.is_some()
+                    || self
+                        .dust_copier
+                        .as_ref()
+                        .is_some_and(|copier| copier.done < copier.total);
+                if is_busy {
+                    return;
+                }
+                self.finish_crop(Some(Action::Done));
+                if let Some(folder) = self.library.folder()
+                    && folder.starts_with(&job.from)
+                {
+                    self.closed_folder = Some(folder.to_owned());
+                    self.library.close();
+                }
+                // Saves the edits.
+                self.update_current(ctx);
+                self.save_ratings();
+                if self.saver.is_idle() {
+                    self.set_moving(Some(archive::Job {
+                        is_removing: true,
+                        ..job
+                    }));
+                    if let Some(mover) = &self.archive.mover {
+                        mover.finish();
+                    }
+                }
+            }
+            Phase::Done if self.library.places.moving.is_some() => {
+                self.library.places.moving = None;
+                if let Err(error) = self.library.places.moved(&job.from, &job.to) {
+                    self.warning = Some(error);
+                }
+                self.forget_folder(&job.from);
+                let new = |folder: &Path| Some(job.to.join(folder.strip_prefix(&job.from).ok()?));
+                if let Some(folder) = self.last_folder.as_deref().and_then(new) {
+                    self.last_folder = Some(folder);
+                    if let Err(error) = self.save_last_folder() {
+                        self.warning = Some(format!("Could not remember the folder: {error}"));
+                    }
+                }
+                let folder = self.closed_folder.take().and_then(|folder| new(&folder));
+                // Unless the user has opened another one.
+                if let Some(folder) = folder.filter(|_| self.library.folder().is_none()) {
+                    self.open(ctx, folder);
+                }
+            }
+            Phase::Cancelled => {
+                self.archive.mover = None;
+                self.set_moving(None);
+                self.reopen_closed(ctx);
+            }
+            Phase::Failed => self.reopen_closed(ctx),
+            _ => {}
+        }
+    }
+
+    /// Shows the folder again that could not be moved.
+    fn reopen_closed(&mut self, ctx: &egui::Context) {
+        if let Some(folder) = self.closed_folder.take()
+            && self.library.folder().is_none()
+        {
+            self.open(ctx, folder);
+        }
+    }
+
+    /// Photos in this folder have moved. If they come back, their edits may have changed.
+    fn forget_folder(&mut self, folder: &Path) {
+        let is_gone = |path: &PathBuf| path.starts_with(folder);
+        self.saver.forget(folder);
+        self.library.forget(folder);
+        self.edits.retain(|path, _| !is_gone(path));
+        self.forget_steps(is_gone);
     }
 
     /// Remembers a folder that could be opened.
@@ -510,6 +662,7 @@ impl App {
             Pick::ImportFrom => ("Import from", self.import_dialog.source()),
             Pick::ImportTo => ("Import to", self.import_dialog.target()),
             Pick::Library => ("Add a folder to the library", self.start_folder()),
+            Pick::Archive => ("Choose the archive", self.start_folder()),
             Pick::Luts => ("Import LUTs", None),
         };
         let mut dialog = rfd::AsyncFileDialog::new()
@@ -568,6 +721,9 @@ impl App {
                         (Some(folder), Pick::Library) => {
                             self.warning = self.library.places.add(folder).err();
                         }
+                        (Some(folder), Pick::Archive) => {
+                            self.warning = self.library.places.set_archive(Some(folder)).err();
+                        }
                         (_, Pick::Luts) | (None, _) => {}
                     }
                 }
@@ -608,6 +764,7 @@ impl App {
                 self.show_dust_status(ui);
                 self.show_paste_status(ui);
                 self.show_merge_status(ui);
+                self.show_archive_status(ui);
                 let shortcuts =
                     [&OPEN, &IMPORT, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
                 let shortcuts = shortcuts.each_ref().map(String::as_str);
@@ -617,6 +774,7 @@ impl App {
         match place {
             Some(Choice::Open(folder)) => self.open(ctx, folder),
             Some(Choice::Other) => open = true,
+            Some(Choice::Move(folder)) => self.archive.ask(ctx, folder, &self.library.places),
             None => {}
         }
         if self.library.take_import_request() {
@@ -670,6 +828,8 @@ impl App {
         // It opens the settings for Immich, and comes back after them.
         let choose_folder = !in_settings && self.show_export_dialog(ctx) && can_open;
         let import_pick = self.show_import_dialog(ctx).filter(|_| can_open);
+        let archive_pick = self.show_archive_dialog(ctx).filter(|_| can_open);
+        self.update_archive(ctx);
         self.show_close_dialog(ctx);
         // While a folder is being read, the last photos are kept.
         if let Some(loader) = &mut self.loader
@@ -761,8 +921,9 @@ impl App {
         if choose_folder {
             return Some(Pick::Export);
         }
-        if import_pick.or(settings_pick).is_some() {
-            return import_pick.or(settings_pick);
+        let pick = import_pick.or(settings_pick).or(archive_pick);
+        if pick.is_some() {
+            return pick;
         }
         if std::mem::take(&mut self.import_luts) && can_open {
             return Some(Pick::Luts);
@@ -2056,18 +2217,22 @@ impl App {
         self.library.remove(trashed);
         self.update_current(ctx);
         self.edits.retain(|path, _| !trashed.contains(path));
-        // A new variant can get the path of one that is gone, but not its history.
+        self.forget_steps(|path| trashed.contains(path));
+        ctx.request_repaint();
+    }
+
+    /// A new photo or variant can get the path of one that is gone, but not its history.
+    fn forget_steps(&mut self, is_gone: impl Fn(&PathBuf) -> bool) {
         for step in self.undo.iter_mut().chain(&mut self.redo) {
             match step {
-                Undo::CopiedDust(photos) => photos.retain(|(path, _)| !trashed.contains(path)),
-                Undo::Pasted(photos) => photos.retain(|(path, _)| !trashed.contains(path)),
+                Undo::CopiedDust(photos) => photos.retain(|(path, _)| !is_gone(path)),
+                Undo::Pasted(photos) => photos.retain(|(path, _)| !is_gone(path)),
                 Undo::Rating | Undo::Edits(..) => {}
             }
         }
         for steps in [&mut self.undo, &mut self.redo] {
-            steps.retain(|step| !matches!(step, Undo::Edits(path, _) if trashed.contains(path)));
+            steps.retain(|step| !matches!(step, Undo::Edits(path, _) if is_gone(path)));
         }
-        ctx.request_repaint();
     }
 
     fn save_ratings(&mut self) {
@@ -2103,6 +2268,7 @@ impl App {
             || self.settings.is_open()
             || self.export_dialog.is_open()
             || self.import_dialog.is_open()
+            || self.archive.is_open()
         {
             return false;
         }
@@ -3321,6 +3487,7 @@ fn shared_files() -> agent::Files {
         thumbnails: cache("thumbnails"),
         denoised: cache("denoised"),
         merged: cache("merged"),
+        originals: cache("originals"),
         model: in_app(dirs::data_dir())
             .join("models")
             .join(denoise::MODEL_FILE),
@@ -3334,6 +3501,7 @@ fn serve_agent(folder: Option<PathBuf>) -> Result<(), String> {
     let start_gpu = || Renderer::headless(&wgpu_options());
     let files = shared_files();
     merged::set_cache(files.merged.clone());
+    copies::set_cache(files.originals.clone());
     let agent = agent::Agent::new(&folder, files, start_gpu)?;
     mcp::serve(io::stdin().lock(), io::stdout(), agent);
     Ok(())
@@ -3354,12 +3522,18 @@ fn main() -> eframe::Result {
     let _lock = lock::hold(&files.lock);
     let (thumbnails, denoised) = (files.thumbnails, files.denoised);
     let file = dirs::config_dir().map(|dir| dir.join("raw-power/settings.json"));
-    let caches = [thumbnails.clone(), denoised.clone(), files.merged.clone()];
+    let caches = [
+        thumbnails.clone(),
+        denoised.clone(),
+        files.merged.clone(),
+        files.originals.clone(),
+    ];
     let mut settings = SettingsDialog::new(file, caches);
     if let Some(folder) = dirs::config_dir() {
         settings.load_immich(folder.join("raw-power/immich.json"));
     }
     merged::set_cache(files.merged);
+    copies::set_cache(files.originals);
     let workspace = settings.settings.workspace;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

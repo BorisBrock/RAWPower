@@ -89,7 +89,7 @@ fn is_of_system(path: &Path) -> bool {
 }
 
 /// Free space in a folder, if known.
-fn free_space(folder: &Path) -> Option<u64> {
+pub fn free_space(folder: &Path) -> Option<u64> {
     let folder = fs::canonicalize(folder).ok()?;
     let kind = DiskRefreshKind::nothing().with_storage();
     let disks = Disks::new_with_refreshed_list_specifics(kind);

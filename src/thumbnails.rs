@@ -8,6 +8,7 @@
 //! when they get on screen, and cached separately, as edits do not change what belongs together.
 
 use std::{
+    collections::HashMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
@@ -376,6 +377,39 @@ pub fn cache_name(photo: &Path, version: u32) -> Option<String> {
     Some(format!("{:016x}", hasher.finish()))
 }
 
+/// The names in the cache for photos of a folder that is about to move, with their paths inside.
+pub fn names<'a>(
+    folder: &Path,
+    photos: impl Iterator<Item = &'a PathBuf>,
+) -> HashMap<String, (PathBuf, u32)> {
+    let mut names = HashMap::new();
+    for inside in photos {
+        for version in [CACHE_VERSION, EDITED_VERSION] {
+            if let Some(name) = cache_name(&folder.join(inside), version) {
+                names.insert(name, (inside.clone(), version));
+            }
+        }
+    }
+    names
+}
+
+/// Keeps the thumbnails of photos that have moved, as making them again takes long on a NAS.
+/// `names` are the ones from before.
+pub fn rename(cache: &Path, names: HashMap<String, (PathBuf, u32)>, folder: &Path) {
+    for entry in fs::read_dir(cache).into_iter().flatten().flatten() {
+        let file = entry.file_name();
+        let Some((old, rest)) = file.to_str().and_then(|name| name.split_at_checked(16)) else {
+            continue;
+        };
+        if let Some((inside, version)) = names.get(old)
+            && let Some(new) = cache_name(&folder.join(inside), *version)
+        {
+            // They would only be made again.
+            let _ = fs::rename(entry.path(), cache.join(new + rest));
+        }
+    }
+}
+
 /// Failing to write the cache only costs speed, so errors are ignored.
 fn store(file: &Path, image: &RgbImage) {
     let mut bytes = Vec::new();
@@ -389,6 +423,18 @@ fn store(file: &Path, image: &RgbImage) {
     }
 }
 
+/// Instead of the extension of files in a cache that has photos of all kinds.
+pub const ANY: &str = "*";
+
+/// Whether a file belongs to a cache with files of this type.
+pub fn is_cached(file: &Path, extension: &str) -> bool {
+    match extension {
+        ANY => (file.file_stem().and_then(|stem| stem.to_str()))
+            .is_some_and(|stem| stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit())),
+        _ => file.extension().is_some_and(|ext| ext == extension),
+    }
+}
+
 /// Deletes the oldest files of one type if the cache has become too large.
 pub fn prune(cache: &Path, extension: &str, max_bytes: u64) {
     let Ok(entries) = fs::read_dir(cache) else {
@@ -396,7 +442,7 @@ pub fn prune(cache: &Path, extension: &str, max_bytes: u64) {
     };
     let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
         .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == extension))
+        .filter(|entry| is_cached(&entry.path(), extension))
         .filter_map(|entry| {
             let metadata = entry.metadata().ok()?;
             Some((metadata.modified().ok()?, metadata.len(), entry.path()))

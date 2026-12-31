@@ -34,6 +34,7 @@ changes the photo itself.
 
 ## Where next?
 
+- [Choose your workflow](../workflows/index.md) helps with many folders, a NAS or two computers.
 - [The window](window.md) shows where everything is.
 - [Find the right tool](../guide/index.md) helps when something looks wrong.
 - [Examples](../examples/index.md) show finished photos, with every step.

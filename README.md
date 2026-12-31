@@ -35,6 +35,22 @@ mixer, black and white with color filters, and LUTs. See [Color tools](https://b
 Drag a rectangle around a person or an object, and a neural network fills in what is behind it. Dust
 and pimples vanish with a click. See [Remove spots and objects](https://borisbrock.github.io/RawPower/guide/retouch/).
 
+### One folder, or all your years
+
+Raw Power does not force a workflow on you, and you can change it at any time:
+
+- **[Folder by folder](https://borisbrock.github.io/RawPower/workflows/folders/):** open a folder, edit, export,
+  done. Like a session in other apps, fully local and with nothing to set up
+- **[A library](https://borisbrock.github.io/RawPower/workflows/library/):** all your folders in one list, like a
+  catalog, but without importing them
+- **[An archive](https://borisbrock.github.io/RawPower/workflows/archive/):** the app moves finished folders to a
+  USB disk or a NAS, checks every file, and brings them back when you need them
+- **[Several computers](https://borisbrock.github.io/RawPower/workflows/computers/):** all that open the same
+  network folder see the same edits
+
+Edits are always next to the photos, so no catalog can break or get lost.
+[Compare the workflows](https://borisbrock.github.io/RawPower/workflows/).
+
 ### And the rest
 
 - [Light](https://borisbrock.github.io/RawPower/guide/light/): exposure, highlights, shadows, tone curves and tone mapping

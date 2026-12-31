@@ -105,7 +105,7 @@ albums; the app can tell the difference, as the top folder is there.
 
 ## 5. The archive
 
-A right-click on a folder in the list, then **"Move to archive…"**:
+The box next to a folder in the list, then **"Move to archive…"**:
 
 ```
  Move "Thailand" to the archive
@@ -122,7 +122,7 @@ A right-click on a folder in the list, then **"Move to archive…"**:
 - **All files** go along, also edits, exports and videos, so that nothing is lost unnoticed.
 - Albums still work, as the app knows the new place.
 - The first time, it asks for the archive and remembers it.
-- **To edit it again**, open it in the archive. "Move back" is possible later, if it is missed.
+- **To edit it again**, open it in the archive. "Move back to this computer…" is the exact reverse.
 
 - **It runs in the background**, with progress below the list, as the export does. Over a slow network, 10 GB can take more than an
   hour. If the connection breaks or the app is closed, it continues later with what is missing.
@@ -389,9 +389,12 @@ on the start screen shows exactly this text. Albums of Capture One stay behind, 
 | 9 | **Lightroom assistant** | Medium | People who switch |
 | 10 | **Write stars to XMP** | Medium | The way back |
 
-**What steps 1 and 2 do not have yet:**
+**Steps 1 to 4 are built, without 3b, and except for:**
 
-- The archive is a normal folder of the library so far, as "Move to archive…" comes with step 3.
+- Rejected photos always go along to the archive, so that nothing is lost by accident.
+- Exports to a fixed folder have no pattern for names yet.
+- The archive has no identifier yet. A disk that is not connected is noticed, but not one that was mixed up.
+- Only photos in the network are copied to this computer (step 4), not those on USB disks.
 - New photos and ratings from another device only appear when the folder is opened again. Edits appear at once.
 - Edits of a photo that was not shown before are still read by the thread of the window. If the NAS disappears just then, it can wait.
 - `smb://` needs GNOME, or another desktop with GVfs. A share of KDE has no lasting path.

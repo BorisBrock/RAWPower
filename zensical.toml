@@ -49,6 +49,14 @@ nav = [
     { "The look of an old film" = "examples/film.md" },
     { "All photos of a trip" = "examples/trip.md" },
   ] },
+  { "Workflows" = [
+    { "Choose your workflow" = "workflows/index.md" },
+    { "Folder by folder" = "workflows/folders.md" },
+    { "A library" = "workflows/library.md" },
+    { "An archive" = "workflows/archive.md" },
+    { "USB disks and network shares" = "workflows/disks.md" },
+    { "Several computers" = "workflows/computers.md" },
+  ] },
   { "Your photos" = [
     { "Import" = "guide/import.md" },
     { "Folders" = "guide/folders.md" },
