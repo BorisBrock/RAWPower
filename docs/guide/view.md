@@ -2,7 +2,7 @@
 
 ## Zoom and move
 
-![The navigator in a corner of the photo](../images/navigator.png){ .rp-shot .rp-side width="329" }
+![The navigator in a corner of the photo](../images/navigator.webp){ .rp-shot .rp-side width="240" }
 
 | To | Do this |
 |---|---|

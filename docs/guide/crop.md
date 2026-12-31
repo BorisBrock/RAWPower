@@ -4,6 +4,12 @@
 2.  Drag the edges or corners of the frame. Drag inside of it to move it.
 3.  Press ++enter++ to finish, or ++esc++ to cancel.
 
+<figure class="rp-compare rp-crop" markdown>
+![A monkey, small between many leaves](../images/edit/monkey-before.webp){ width="800" height="533" loading="lazy" }
+![The monkey, large and in the middle of a square](../images/edit/crop-after.webp){ width="533" height="533" loading="lazy" }
+<figcaption>Left: original. Right: cropped to 1:1.</figcaption>
+</figure>
+
 The rest of the photo is not lost. Press ++r++ again at any time to change the
 crop, or click "Reset" there to remove it.
 
@@ -39,6 +45,12 @@ you had held it straight.
 
 1.  Press ++r++.
 2.  Click "Auto perspective", or press ++shift+g++.
+
+<figure class="rp-compare" markdown>
+![A temple whose columns lean inwards](../images/edit/perspective-before.webp){ width="800" height="533" loading="lazy" }
+![The temple with upright columns](../images/edit/perspective-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Right: after a click on “Auto perspective”. Look at the columns and the pole at the right.</figcaption>
+</figure>
 
 It looks for the edges of buildings and shows the lines it has used as guides. If one of them is
 wrong, move or delete it. If there are no clear edges, nothing changes.

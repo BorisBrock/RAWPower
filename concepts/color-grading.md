@@ -46,7 +46,7 @@ What the app can do today:
 | Goal | Today | Problem |
 |---|---|---|
 | Tint the whole photo | White balance | Only two directions, and it is needed to correct the colors |
-| Blue shadows, orange highlights | [Tone curves](../docs/guide/light-and-color.md#tone-curve) for red, green and blue | Several curves for one color, and the brightness changes, too |
+| Blue shadows, orange highlights | [Tone curves](../docs/guide/light.md#tone-curve) for red, green and blue | Several curves for one color, and the brightness changes, too |
 | Tint a black and white photo | The same curves | The same |
 | Change certain colors | Color mixer, color editor | They choose by color, not by brightness, and cannot tint gray |
 

@@ -9,111 +9,130 @@ hide:
 
 ![](images/icon.png){ .rp-icon width="112" height="112" }
 
-# Powerful RAW development, lightning fast
+# Raw Power help
 
-Raw Power is a free photo editor that runs on your graphics card.
-Your originals are never changed.
+Short answers, with pictures. Your originals are never changed, so just try everything.
 
-[Get started](start/install.md){ .md-button .md-button--primary }
-[Shortcuts](reference/shortcuts.md){ .md-button }
+[First steps](start/first-steps.md){ .md-button .md-button--primary }
+[Find the right tool](guide/index.md){ .md-button }
 
 </div>
 
-![The Raw Power window with a folder of photos, the main view and the editing tools](screenshot.jpg){ .rp-shot }
+## Edit a photo
 
 <div class="grid cards" markdown>
 
--   :lucide-star:{ .lg .middle } __Pick the best photos__
+-   :lucide-sun:{ .lg .middle } __[Light](guide/light.md)__
 
     ---
 
-    Go through a folder with the keyboard, give stars, and reject the rest.
+    [Auto adjust](guide/light.md#let-the-app-start) ·
+    [Exposure](guide/light.md#exposure) ·
+    [Contrast](guide/light.md#brightness-and-contrast) ·
+    [Highlights](guide/light.md#highlights) ·
+    [Shadows](guide/light.md#shadows) ·
+    [Tone mapping](guide/light.md#tone-mapping) ·
+    [Tone curve](guide/light.md#tone-curve)
 
-    [Rate and sort](guide/rate.md)
-
--   :lucide-sun:{ .lg .middle } __Get the light right__
-
-    ---
-
-    What each slider does, and which one to try first.
-
-    [Light and color](guide/light-and-color.md)
-
--   :lucide-palette:{ .lg .middle } __Change the colors__
+-   :lucide-palette:{ .lg .middle } __[Color](guide/color.md)__
 
     ---
 
-    Which tool is for what, from white balance to the look of a movie.
+    [White balance](guide/color.md#white-balance) ·
+    [Vibrance & saturation](guide/color.md#vibrance-and-saturation) ·
+    [Mixer](guide/color.md#color-mixer) ·
+    [Editor](guide/color.md#color-editor) ·
+    [Black and white](guide/color.md#black-and-white) ·
+    [Grading](guide/color.md#color-grading)
 
-    [Color tools](guide/color.md)
-
--   :lucide-sparkles:{ .lg .middle } __Remove noise__
-
-    ---
-
-    One button cleans up photos taken at high ISO, on your own computer.
-
-    [Texture, clarity, haze and noise](guide/detail.md)
-
--   :lucide-bandage:{ .lg .middle } __Remove spots__
+-   :lucide-triangle:{ .lg .middle } __[Detail](guide/detail.md)__
 
     ---
 
-    Click dust, a pimple or a scratch, and it is gone.
+    [Texture](guide/detail.md#bring-out-or-smooth-texture) ·
+    [Clarity](guide/detail.md#add-clarity) ·
+    [Haze](guide/detail.md#remove-haze) ·
+    [Sharpening](guide/detail.md#sharpen) ·
+    [Noise reduction](guide/detail.md#remove-noise)
 
-    [Remove spots and objects](guide/retouch.md)
-
--   :lucide-layers-2:{ .lg .middle } __Merge photos__
-
-    ---
-
-    Get details in the sky and in the shade, a photo that is sharp from front to back, or a wide view.
-
-    [Merge photos to HDR, a focus stack, stars or a panorama](guide/merge.md)
-
--   :lucide-crop:{ .lg .middle } __Straighten the horizon__
+-   :lucide-sparkles:{ .lg .middle } __[Effects](guide/effects.md)__
 
     ---
 
-    Draw a line along it, and the photo turns until it is level.
+    [Glow](guide/effects.md#glow) ·
+    [Vignette](guide/effects.md#vignette) ·
+    [LUTs](guide/effects.md#luts) ·
+    [Grain](guide/effects.md#grain)
 
-    [Crop and straighten](guide/crop.md)
-
--   :lucide-image-down:{ .lg .middle } __Export the result__
-
-    ---
-
-    Save one photo or all of them, as JPEG, TIFF and more.
-
-    [Export](guide/export.md)
-
--   :lucide-bot:{ .lg .middle } __Let an AI agent edit__
+-   :lucide-crop:{ .lg .middle } __[Shape](guide/crop.md)__
 
     ---
 
-    Claude, Codex and others can develop a whole folder for you.
+    [Crop](guide/crop.md) ·
+    [Straighten](guide/crop.md#level-the-horizon) ·
+    [Perspective](guide/crop.md#correct-leaning-buildings) ·
+    [Lens correction](guide/lens.md)
 
-    [AI agents](guide/ai-agents.md)
-
--   :lucide-hard-drive:{ .lg .middle } __Know where your edits are__
-
-    ---
-
-    They are in a small file next to each photo. Keep the two together.
-
-    [Files and folders](reference/files.md)
-
--   :lucide-life-buoy:{ .lg .middle } __Fix a problem__
+-   :lucide-layers-2:{ .lg .middle } __Only a part of it__
 
     ---
 
-    What the messages of the app mean, and what to do about them.
-
-    [Troubleshooting](reference/troubleshooting.md)
+    [Layers](guide/layers.md) ·
+    [Automatic masks](guide/layers.md#let-the-app-find-the-mask) ·
+    [Remove spots](guide/retouch.md) ·
+    [Remove objects](guide/retouch.md#remove-objects)
 
 </div>
 
-!!! note "Something does not work as it should?"
+## Learn from examples
 
-    Please
-    [report it](https://github.com/BorisBrock/RawPower/issues).
+<div class="rp-cards" markdown>
+
+[![](images/edit/example-landscape.webp){ width="800" height="533" loading="lazy" } **A sunny landscape** A deep blue sky and clear structures](examples/landscape.md)
+
+[![](images/edit/example-night.webp){ width="800" height="533" loading="lazy" } **A city at night** Shining lamps in front of a dark sky](examples/night.md)
+
+[![](images/edit/example-animal.webp){ width="800" height="533" loading="lazy" } **An animal in the green** Make it stand out with two layers](examples/animal.md)
+
+[![](images/edit/example-temple.webp){ width="800" height="533" loading="lazy" } **A building in black and white** Upright columns and a dramatic sky](examples/building.md)
+
+[![](images/edit/example-evening.webp){ width="800" height="533" loading="lazy" } **A golden evening** Warm light with color grading](examples/evening.md)
+
+</div>
+
+[All examples](examples/index.md)
+
+## Before and after editing
+
+<div class="grid cards" markdown>
+
+-   :lucide-image-down:{ .lg .middle } __Your photos__
+
+    ---
+
+    [Import](guide/import.md) ·
+    [Rate and sort](guide/rate.md) ·
+    [Zoom and compare](guide/view.md) ·
+    [Merge to HDR or a panorama](guide/merge.md) ·
+    [Variants](guide/variants.md) ·
+    [Export](guide/export.md)
+
+-   :lucide-copy:{ .lg .middle } __Save time__
+
+    ---
+
+    [Copy edits to more photos](guide/copy-and-undo.md) ·
+    [Keyboard and mouse](reference/shortcuts.md) ·
+    [Let an AI agent edit](guide/ai-agents.md)
+
+-   :lucide-life-buoy:{ .lg .middle } __Get help__
+
+    ---
+
+    [Install](start/install.md) ·
+    [The window](start/window.md) ·
+    [Troubleshooting](reference/troubleshooting.md) ·
+    [Where your edits are](reference/files.md) ·
+    [Report a problem](https://github.com/BorisBrock/RawPower/issues)
+
+</div>

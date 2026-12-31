@@ -42,7 +42,7 @@ Sometimes the sky is far brighter than the ground, and no single exposure shows 
 - A tripod is best, but not needed. The app aligns photos that were taken by hand.
 - RAW photos give the best result. JPEGs work as well.
 
-The new photo starts with [tone mapping](light-and-color.md#tone-mapping), which makes the bright
+The new photo starts with [tone mapping](light.md#tone-mapping), which makes the bright
 and the dark areas visible at the same time. Change its strength as you like. It also has less noise
 than a single photo.
 

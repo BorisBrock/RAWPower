@@ -35,6 +35,8 @@ changes the photo itself.
 ## Where next?
 
 - [The window](window.md) shows where everything is.
+- [Find the right tool](../guide/index.md) helps when something looks wrong.
+- [Examples](../examples/index.md) show finished photos, with every step.
 - [Export](../guide/export.md) explains the formats and sizes.
 - [Rate and sort](../guide/rate.md) helps after a day with 500 photos.
 - [Keyboard and mouse](../reference/shortcuts.md) lists all shortcuts.

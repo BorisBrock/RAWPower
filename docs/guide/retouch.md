@@ -53,6 +53,12 @@ and only removes spots where dust can really be seen. Photos of another size are
 A neural network can remove larger things, together with their shadows, and invent what is
 behind them.
 
+<figure class="rp-compare" markdown>
+![A beach with a person walking at the water](../images/edit/beach-before.webp){ width="800" height="533" loading="lazy" }
+![The same beach without the person](../images/edit/beach-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Right: a rectangle was drawn around the person.</figcaption>
+</figure>
+
 1.  Press ++h++, and choose "AI object removal".
 2.  Click the object, or drag a rectangle around it. A rectangle works better for large things.
 3.  Wait until the object is gone. This takes about 10 to 20 seconds with a graphics card, and much

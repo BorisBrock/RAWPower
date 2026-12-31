@@ -1,11 +1,106 @@
-# Texture, clarity, haze and noise
+# Detail
 
-You find all of them in the tab "Detail".
+Fine structures, haze, sharpness and noise: these tools are in the tab "Detail".
+
+- [Texture](#bring-out-or-smooth-texture) changes the finest details, such as hair or pores.
+- [Clarity](#add-clarity) gives larger structures more contrast, such as clouds or stone.
+- [Remove haze](#remove-haze) clears the distance.
+- [Sharpening](#sharpen) makes edges crisp.
+- [Noise reduction](#remove-noise) cleans up photos taken in dim light.
+
+"Retouch" is there as well, and has its own page: [Remove spots and objects](retouch.md).
+
+Remove noise first, as the other tools make it more visible.
+
+## Bring out or smooth texture
+
+"Texture" changes only fine details, such as pores, hair, fabric or bark. Larger shapes
+stay as they are. You find it in the tool "Clarity & haze".
+
+- **To the right:** fine details stand out more. Often, 20 to 50 is enough.
+- **To the left:** they become smoother, for example skin in portraits. Start with -30.
+
+<figure class="rp-compare" markdown>
+![A lizard with smooth skin](../images/edit/texture-less.webp){ width="800" height="533" loading="lazy" }
+![The lizard as it was photographed](../images/edit/texture-before.webp){ width="800" height="533" loading="lazy" }
+![The lizard with clearly visible scales](../images/edit/texture-more.webp){ width="800" height="533" loading="lazy" }
+<figcaption>A part of a photo. Left: Texture -100. Middle: original. Right: Texture +80.</figcaption>
+</figure>
+
+To smooth only the skin, use a [layer](layers.md) and paint over it. Leave out the eyes, the
+mouth and the hair, so that they stay sharp.
+
+Zoom to 100% to judge it, as fine details are hardly visible when the whole photo is shown.
+
+## Add clarity
+
+"Clarity" makes textures such as stone, bark or clouds stand out, without making
+the whole photo darker or brighter. It also changes larger shapes than "Texture".
+
+<figure class="rp-compare" markdown>
+![A soft cloud above mountains](../images/edit/clarity-before.webp){ width="800" height="533" loading="lazy" }
+![The same cloud with much more structure](../images/edit/clarity-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Right: Clarity +70.</figcaption>
+</figure>
+
+- **To the right:** more contrast between neighboring areas, up to the size of a leaf
+  or a brick. Often, 20 to 40 is enough.
+- **To the left:** a soft, dreamy look.
+
+Clarity and texture leave weak noise alone, such as in a clear sky. Remove strong noise first, or
+they make it more visible.
+
+## Remove haze
+
+"Remove haze" brings back contrast and colors in photos with fog, mist or hazy
+mountains. Drag it to the right until the distance looks clear. To the left, it
+adds haze.
+
+<figure class="rp-compare rp-tall" markdown>
+![A mountain behind pale mist](../images/edit/haze-before.webp){ width="800" height="1200" loading="lazy" }
+![The mountain with clear edges and deeper colors](../images/edit/haze-after.webp){ width="800" height="1200" loading="lazy" }
+<figcaption>Left: original. Right: Remove haze +70.</figcaption>
+</figure>
+
+**Good to know**
+
+- The app finds out where there is haze, and changes clear areas less.
+- The photo can become darker. Then raise the exposure or the shadows.
+- High values can make a blue sky look unnatural, or uneven next to trees.
+- Dust on the sensor becomes more visible in the sky.
+- It always considers the whole photo, so cropping does not change the effect.
+## Sharpen
+
+RAW photos are a little soft, as the camera does not sharpen them like its JPEGs.
+
+<figure class="rp-compare" markdown>
+![The eye of a lizard, a little soft](../images/edit/sharpening-before.webp){ width="800" height="533" loading="lazy" }
+![The same eye with crisp scales](../images/edit/sharpening-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>A part of a photo, enlarged. Left: original. Right: Sharpening 70.</figcaption>
+</figure>
+
+1.  Zoom to 100%, as sharpening is hardly visible when the whole photo is shown.
+2.  Drag "Amount" in the tool "Sharpening" to the right, until fine details such as
+    hair or leaves are clear.
+3.  Go back a little if edges get bright seams, or smooth areas look grainy.
+
+**Good to know**
+
+- It cannot rescue photos that are out of focus or shaken.
+- Remove strong noise first, as it would be sharpened, too.
+- When you make a photo smaller, the
+  [sharpening of the export](export.md#size-and-sharpening) is added to this one.
 
 ## Remove noise
 
 Photos taken in dim light often look grainy. A neural network removes this noise
 and keeps the details.
+
+<figure class="rp-compare" markdown>
+![The head of an egret, full of colored noise](../images/edit/egret-before.webp){ width="800" height="534" loading="lazy" }
+![The same egret, clean and with fine feathers](../images/edit/egret-after.webp){ width="800" height="534" loading="lazy" }
+<figcaption>A part of a photo at ISO 8000. Left: original. Right: with noise reduction.</figcaption>
+</figure>
 
 1.  Open a RAW photo and click "Denoise".
 2.  The first time, the app asks before it downloads the network (117 MB). Click
@@ -31,58 +126,3 @@ on your disk, so the photo also opens quickly next time.
   [settings](../reference/settings.md#storage).
 - The network is [Okeinla 1.0](https://github.com/AyedaOk/okeinla), which has its
   own license, the GPL 3.0.
-
-## Sharpen
-
-RAW photos are a little soft, as the camera does not sharpen them like its JPEGs.
-
-1.  Zoom to 100%, as sharpening is hardly visible when the whole photo is shown.
-2.  Drag "Amount" in the tool "Sharpening" to the right, until fine details such as
-    hair or leaves are clear.
-3.  Go back a little if edges get bright seams, or smooth areas look grainy.
-
-**Good to know**
-
-- It cannot rescue photos that are out of focus or shaken.
-- Remove strong noise first, as it would be sharpened, too.
-- When you make a photo smaller, the
-  [sharpening of the export](export.md#size-and-sharpening) is added to this one.
-
-## Bring out or smooth texture
-
-"Texture" changes only fine details, such as pores, hair, fabric or bark. Larger shapes
-stay as they are. You find it in the tool "Clarity & haze".
-
-- **To the right:** fine details stand out more. Often, 20 to 50 is enough.
-- **To the left:** they become smoother, for example skin in portraits. Start with -30.
-
-To smooth only the skin, use a [layer](layers.md) and paint over it. Leave out the eyes, the
-mouth and the hair, so that they stay sharp.
-
-Zoom to 100% to judge it, as fine details are hardly visible when the whole photo is shown.
-
-## Add clarity
-
-"Clarity" makes textures such as stone, bark or clouds stand out, without making
-the whole photo darker or brighter. It also changes larger shapes than "Texture".
-
-- **To the right:** more contrast between neighboring areas, up to the size of a leaf
-  or a brick. Often, 20 to 40 is enough.
-- **To the left:** a soft, dreamy look.
-
-Clarity and texture leave weak noise alone, such as in a clear sky. Remove strong noise first, or
-they make it more visible.
-
-## Remove haze
-
-"Remove haze" brings back contrast and colors in photos with fog, mist or hazy
-mountains. Drag it to the right until the distance looks clear. To the left, it
-adds haze.
-
-**Good to know**
-
-- The app finds out where there is haze, and changes clear areas less.
-- The photo can become darker. Then raise the exposure or the shadows.
-- High values can make a blue sky look unnatural, or uneven next to trees.
-- Dust on the sensor becomes more visible in the sky.
-- It always considers the whole photo, so cropping does not change the effect.

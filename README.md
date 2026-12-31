@@ -37,7 +37,7 @@ and pimples vanish with a click. See [Remove spots and objects](https://borisbro
 
 ### And the rest
 
-- [Light](https://borisbrock.github.io/RawPower/guide/light-and-color/): exposure, highlights, shadows, tone curves and tone mapping
+- [Light](https://borisbrock.github.io/RawPower/guide/light/): exposure, highlights, shadows, tone curves and tone mapping
 - [Detail](https://borisbrock.github.io/RawPower/guide/detail/): noise reduction for RAW photos, texture, clarity and haze removal
 - [Shape](https://borisbrock.github.io/RawPower/guide/crop/): crop, straighten and perspective, and [lens correction](https://borisbrock.github.io/RawPower/guide/lens/)
 - [Merging](https://borisbrock.github.io/RawPower/guide/merge/): HDR, focus stacks, stars and panoramas

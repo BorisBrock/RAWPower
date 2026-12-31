@@ -3,6 +3,13 @@
 Layers change only a part of the photo: make the sky darker, or a face brighter,
 and leave the rest as it is.
 
+<figure class="rp-compare" markdown>
+![A beach under bright clouds](../images/edit/gradient-before.webp){ width="800" height="533" loading="lazy" }
+![The sky is marked in red](../images/edit/mask-linear.webp){ width="800" height="533" loading="lazy" }
+![The same beach under a darker, bluer sky](../images/edit/gradient-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Middle: a linear gradient covers the sky, shown in red. Right: Exposure -1, Contrast +25 and Saturation +30 for this layer.</figcaption>
+</figure>
+
 ## Add a layer
 
 1.  Below the histogram, click "+ Add layer" and choose a mask. If the photo already has layers,
@@ -23,6 +30,30 @@ and leave the rest as it is.
 | Linear gradient | Sky, foreground | Everything on one side, and fades out between the two outer lines |
 | Radial gradient | Faces, single objects | The inside of an oval, and fades out towards its edge |
 | Custom brush | Everything with another shape | What you paint |
+
+<div class="rp-looks rp-masks" markdown>
+
+<figure markdown>
+![A monkey, marked in red](../images/edit/mask-subject.webp){ width="800" height="533" loading="lazy" }
+<figcaption><b>Subject auto-detection</b></figcaption>
+</figure>
+
+<figure markdown>
+![Everything around the monkey, marked in red](../images/edit/mask-around.webp){ width="800" height="533" loading="lazy" }
+<figcaption><b>Surroundings auto-detection</b></figcaption>
+</figure>
+
+<figure markdown>
+![A boat, marked in red](../images/edit/mask-object.webp){ width="800" height="533" loading="lazy" }
+<figcaption><b>Assisted object selection</b> of the boat</figcaption>
+</figure>
+
+<figure markdown>
+![An oval around a statue, marked in red](../images/edit/mask-radial.webp){ width="800" height="533" loading="lazy" }
+<figcaption><b>Radial gradient</b></figcaption>
+</figure>
+
+</div>
 
 A new layer changes nothing until you use a tool. "Show mask", or ++m++, paints
 the part it covers in red. For a new layer with a brush or a mask that the app has found, it is
@@ -68,6 +99,8 @@ The masks are saved with your edits. So the export and other computers do not ne
 networks.
 
 ## Choose what you edit
+
+![The list of layers with the settings of the mask](../images/layers.webp){ .rp-shot .rp-side width="308" }
 
 The line below the histogram always shows what the tools change: "Editing Whole photo", or the
 name of a layer. For a layer, it has a colored frame.

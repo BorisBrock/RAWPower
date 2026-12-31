@@ -2,7 +2,7 @@
 
 Go through a folder once, and end up with only the photos you want to edit.
 
-![The list of photos with the filter button](../images/library.png){ .rp-shot .rp-side width="310" }
+![The list of photos with the filter button](../images/library.webp){ .rp-shot .rp-side width="256" }
 
 1.  Select the first photo.
 2.  Press ++1++ to ++5++ to give it stars, or ++x++ to reject it. The app goes to

@@ -3,10 +3,21 @@
 Effects give a photo its final look. You find all of them in the tab "Effects". They always
 change the whole photo, whichever [layer](layers.md) is selected.
 
+- [Glow](#glow) lets lamps shine.
+- [Vignette](#vignette) darkens the corners.
+- [LUTs](#luts) give the photo a finished look.
+- [Grain](#grain) makes it look like film.
+
 ## Glow
 
 Lets bright areas shine onto what is around them, like a mist filter on the lens. Each light glows
 in its own color.
+
+<figure class="rp-compare" markdown>
+![Wooden huts at a river at night](../images/edit/glow-before.webp){ width="800" height="533" loading="lazy" }
+![The same huts, with shining lamps](../images/edit/glow-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Right: Glow with an intensity of 70.</figcaption>
+</figure>
 
 Drag "Intensity" to the right for more. 20 to 40 is subtle, and more gives a dreamy look.
 
@@ -21,6 +32,12 @@ For a soft look without shining lights, move [clarity](detail.md#add-clarity) to
 
 Drag "Corners" to the left to darken the corners, which draws attention to the middle. To the
 right, they become brighter. The effect follows your crop.
+
+<figure class="rp-compare" markdown>
+![A bay with palms](../images/edit/vignette-before.webp){ width="800" height="533" loading="lazy" }
+![The same bay with dark corners](../images/edit/vignette-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Right: Corners -60.</figcaption>
+</figure>
 
 Size
 :   How far the effect reaches into the photo. To the right, it reaches further.
@@ -41,18 +58,64 @@ Raw Power comes with some looks, and you can import more.
 2.  Click the name to use it, and choose how strong it is with "Strength". Click "None" to
     remove it.
 
-| Look | What it does |
-|---|---|
-| Soft portrait | Less contrast and slightly paler colors |
-| Vivid slide | Strong contrast and colors, for landscapes |
-| Warm film | Warm light and slightly faded shadows |
-| Cool film | Cool, slightly green shadows |
-| Faded print | Pale colors and gray shadows, like an old photo |
-| Golden evening | Very warm, like the light before sunset |
-| Teal and orange | Blue-green shadows and warm highlights, like many movies |
-| Bleached | Hard contrast and little color |
-| Soft black and white | Gentle, with a slightly warm tone |
-| Dramatic black and white | Hard contrast, with dark skies |
+<div class="rp-looks" markdown>
+
+<figure markdown>
+![A longtail boat on a lake](../images/edit/look-none.webp){ width="800" height="533" loading="lazy" }
+<figcaption><b>None</b> The original</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Soft portrait](../images/edit/look-soft-portrait.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Soft portrait</b> Less contrast and slightly paler colors</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Vivid slide](../images/edit/look-vivid-slide.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Vivid slide</b> Strong contrast and colors, for landscapes</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Warm film](../images/edit/look-warm-film.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Warm film</b> Warm light and slightly faded shadows</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Cool film](../images/edit/look-cool-film.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Cool film</b> Cool, slightly green shadows</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Faded print](../images/edit/look-faded-print.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Faded print</b> Pale colors and gray shadows, like an old photo</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Golden evening](../images/edit/look-golden-evening.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Golden evening</b> Very warm, like the light before sunset</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Teal and orange](../images/edit/look-teal-and-orange.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Teal and orange</b> Blue-green shadows and warm highlights, like many movies</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Bleached](../images/edit/look-bleached.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Bleached</b> Hard contrast and little color</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Soft black and white](../images/edit/look-soft-black-and-white.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Soft black and white</b> Gentle, with a slightly warm tone</figcaption>
+</figure>
+
+<figure markdown>
+![A longtail boat on a lake, with the look Dramatic black and white](../images/edit/look-dramatic-black-and-white.webp){ width="560" height="373" loading="lazy" }
+<figcaption><b>Dramatic black and white</b> Hard contrast, with dark skies</figcaption>
+</figure>
+
+</div>
 
 A LUT changes the finished photo, after all other tools except for the grain. Adjust the
 exposure and the white balance first.
@@ -86,6 +149,12 @@ appears without it, and cannot be exported. The looks of the app are always ther
 ## Grain
 
 Makes the photo look like film. Bright and dark areas get less of it than the midtones.
+
+<figure class="rp-compare" markdown>
+![A part of a smooth cloud](../images/edit/grain-before.webp){ width="800" height="533" loading="lazy" }
+![The same cloud with visible grain](../images/edit/grain-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>A part of a photo. Left: original. Right: Amount 60, Coarseness +30.</figcaption>
+</figure>
 
 Amount
 :   How visible the grain is. Start with about 25.

@@ -1,16 +1,16 @@
 # The window
 
 <div class="rp-tour">
-<img class="rp-shot" src="../screenshot.jpg" alt="The window, with numbers for the parts described below">
-<span style="left:14.5%;top:3.4%">1</span>
-<span style="left:9%;top:12.9%">2</span>
-<span style="left:16%;top:39%">3</span>
-<span style="left:61.2%;top:3%">4</span>
-<span style="left:50%;top:65%">5</span>
-<span style="left:92%;top:3.4%">6</span>
-<span style="left:83%;top:9%">7</span>
-<span style="left:84.8%;top:24.5%">8</span>
-<span style="left:97.8%;top:45%">9</span>
+<img class="rp-shot" src="../images/window.webp" width="1920" height="1200" alt="The window, with numbers for the parts described below">
+<span style="left:2.3%;top:3.3%">1</span>
+<span style="left:10%;top:12.9%">2</span>
+<span style="left:15.5%;top:40%">3</span>
+<span style="left:50%;top:7.6%">4</span>
+<span style="left:45%;top:89%">5</span>
+<span style="left:93%;top:3.3%">6</span>
+<span style="left:84%;top:9%">7</span>
+<span style="left:85.4%;top:23.1%">8</span>
+<span style="left:97.9%;top:46%">9</span>
 </div>
 
 1.  **Open folder, import and settings.** "Import…" [copies photos](../guide/import.md) from a
@@ -48,7 +48,7 @@ narrower. The app remembers their widths and the size of the window.
 | :lucide-square-split-horizontal: | Compare | [Shows the photo without your edits](../guide/view.md#compare-with-the-original) |
 | :lucide-crop: | Crop | [Crops and straightens](../guide/crop.md) the photo, and corrects its perspective |
 | :lucide-bandage: | Retouch | [Removes dust, pimples, scratches and whole objects](../guide/retouch.md) |
-| :lucide-wand-sparkles: | Auto | [Finds a good starting point](../guide/light-and-color.md#let-the-app-start) |
+| :lucide-wand-sparkles: | Auto | [Finds a good starting point](../guide/light.md#let-the-app-start) |
 | :lucide-arrow-big-up: | Copy | [Copies the edits](../guide/copy-and-undo.md) of this photo |
 | :lucide-arrow-big-down: | Paste | Uses the copied edits for this photo |
 | :lucide-rotate-ccw: | Reset all | Removes all edits of this photo |
@@ -58,7 +58,7 @@ these buttons.
 
 ## Arrange the tools
 
-![The tab Light with the tool Tone](../images/light-tab.png){ .rp-shot .rp-side width="379" }
+![The tab Light with the tool Tone](../images/light-tab.webp){ .rp-shot .rp-side width="378" }
 
 - **Collapse or expand** a tool by clicking its name.
 - **Add it to your favorites** with its star. They are in the first tab.

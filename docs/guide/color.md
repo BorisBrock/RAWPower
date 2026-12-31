@@ -1,4 +1,4 @@
-# Color tools
+# Color
 
 You find all of them in the tab "Color". They are in the order in which they are most
 useful: first correct the colors, then change single ones, and give the photo its look at the
@@ -37,6 +37,13 @@ sun, but white things should look white.
 - remove a green or magenta tinge, for example from neon light
 - make sunsets a little warmer
 
+<figure class="rp-compare" markdown>
+![A bay in cold, blue light](../images/edit/temperature-cold.webp){ width="800" height="533" loading="lazy" }
+![The bay as it was photographed](../images/edit/temperature-before.webp){ width="800" height="533" loading="lazy" }
+![The bay in warm, yellow light](../images/edit/temperature-warm.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: Temperature -45. Middle: original. Right: Temperature +45.</figcaption>
+</figure>
+
 The tracks of the sliders show which color each direction adds.
 
 Temperature
@@ -71,6 +78,13 @@ Makes all colors of the photo stronger or paler.
 - make landscapes and flowers stand out
 - get calm, muted colors, by going to the left
 
+<figure class="rp-compare" markdown>
+![A forest and its reflection in a lake](../images/edit/vibrance-before.webp){ width="800" height="533" loading="lazy" }
+![The same forest in fresher green](../images/edit/vibrance-after.webp){ width="800" height="533" loading="lazy" }
+![The same forest in very strong green and yellow](../images/edit/saturation-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Middle: Vibrance +70. Right: Saturation +70, which also makes colors stronger that already were.</figcaption>
+</figure>
+
 The tracks go from gray to strong colors.
 
 Vibrance
@@ -92,6 +106,12 @@ aqua, blue, purple or magenta. It is the quick tool, as there is nothing to sele
 - turn bright green grass into a calmer, more yellow green
 - make red or orange skin a little paler or brighter
 - make autumn leaves glow
+
+<figure class="rp-compare" markdown>
+![A rock in the sea under a pale blue sky](../images/edit/mixer-before.webp){ width="800" height="533" loading="lazy" }
+![The same rock under a deep blue sky](../images/edit/mixer-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Right: Blue with Saturation +35 and Lightness -50. The clouds and the rock hardly change.</figcaption>
+</figure>
 
 1.  Expand "Color mixer" and click a color, such as blue for the sky.
 2.  Drag its sliders. Their tracks show what each direction does. If you change the
@@ -126,6 +146,12 @@ of a whole color, the [color mixer](#color-mixer) is enough.
 - reduce red spots in a face without changing the lips
 - change only one of two similar colors, such as the sea but not the sky
 - make everything paler *except* one color, with "Invert"
+
+<figure class="rp-compare" markdown>
+![An old pink car](../images/edit/car-orig.webp){ width="800" height="533" loading="lazy" }
+![The same car in turquoise](../images/edit/car-teal.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: the car is pink in real life. Right: pink picked, Hue -165, Saturation +40, Lightness -8.</figcaption>
+</figure>
 
 1.  Set the white balance first, as it changes all colors.
 2.  Click "Pick color" or press ++p++, and click a color in the photo. Hold ++shift++ to
@@ -194,6 +220,13 @@ Turns the photo into a black and white one. You decide how bright each color bec
 - get a dramatic, dark sky with bright clouds
 - make skin look smoother, with the orange or red filter
 - save a photo whose colors cannot be corrected, for example from a concert
+
+<figure class="rp-compare" markdown>
+![A temple guardian with red sleeves in front of a golden wall](../images/edit/bw-color.webp){ width="800" height="533" loading="lazy" }
+![In black and white, with bright sleeves](../images/edit/bw-red.webp){ width="800" height="533" loading="lazy" }
+![In black and white, with nearly black sleeves](../images/edit/bw-blue.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Middle: red filter. Right: blue filter.</figcaption>
+</figure>
 
 1.  Expand "Black and white" and check "Convert to black and white".
 2.  Choose a filter. It works like colored glass in front of black and white film: its
@@ -271,18 +304,26 @@ Balance
 Both do nothing until you have changed one of the first three wheels.
 
 Black always stays black. If it should look faded, lift the left end of the
-[tone curve](light-and-color.md#tone-curve). For big changes of the brightness, use "Highlights"
-and "Shadows" in the tool [Tone](light-and-color.md#tone).
+[tone curve](light.md#tone-curve). For big changes of the brightness, use "Highlights"
+and "Shadows" in the tool [Tone](light.md#tone).
 
-!!! example "Three looks to start with"
+### Three looks to start with
 
-    The numbers are hue and strength.
+The numbers are hue and strength.
 
-    | Look | Shadows | Midtones | Highlights |
-    |---|---|---|---|
-    | Movie | 215° 55 | 60° 10 | 65° 55 |
-    | Golden evening | 300° 35 | 50° 35 | 80° 80 |
-    | Cold morning | 250° 40 | – | 220° 25 |
+| Look | Shadows | Midtones | Highlights |
+|---|---|---|---|
+| Movie | 215° 55 | 60° 10 | 65° 55 |
+| Golden evening | 300° 35 | 50° 35 | 80° 80 |
+| Cold morning | 250° 40 | – | 220° 25 |
+
+<figure class="rp-compare rp-four" markdown>
+![Green islands in a turquoise sea](../images/edit/grade-before.webp){ width="800" height="533" loading="lazy" }
+![The islands with blue-green shadows and an orange sky](../images/edit/grade-movie.webp){ width="800" height="533" loading="lazy" }
+![The islands in golden light](../images/edit/grade-evening.webp){ width="800" height="533" loading="lazy" }
+![The islands in cold, blue light](../images/edit/grade-morning.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Top: original, Movie. Bottom: Golden evening, Cold morning.</figcaption>
+</figure>
 
 !!! tip "Less is more"
 
