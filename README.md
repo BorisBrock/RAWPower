@@ -53,7 +53,9 @@ uploads your photos. Only if you connect an AI agent, it sends small pictures to
 ## Install
 
 - **Windows:** the `.msi` installer or the portable `.zip` from the
-  [latest release](https://github.com/BorisBrock/RawPower/releases/latest)
+  [latest release](https://github.com/BorisBrock/RawPower/releases/latest).
+  [Windows warns about the app](https://borisbrock.github.io/RawPower/start/install/#windows-warns-about-the-app):
+  choose "More info", and then "Run anyway"
 - **Linux:** the `.AppImage` or the `.tar.gz` from the same page, for distributions from 2024 or newer
 - **Arch Linux:** [`rawpower-bin`](https://aur.archlinux.org/packages/rawpower-bin) from the AUR
 

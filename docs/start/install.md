@@ -10,8 +10,8 @@ Get the newest version from the
     - **Installer:** open the `.msi` file. It adds Raw Power to the start menu.
     - **Portable:** unpack the `.zip` file and open `raw-power.exe`.
 
-    The app is not signed, so Windows may warn you. Choose "More info" and then
-    "Run anyway".
+    Windows may warn you, as it does not know the app yet. See
+    [Windows warns about the app](#windows-warns-about-the-app).
 
 === "Linux"
 
@@ -39,6 +39,30 @@ The lens database is not included. Without it, most lenses
 
     The app may also work on macOS, but nobody has tested that so far.
     [Reports are welcome](https://github.com/BorisBrock/RawPower/issues).
+
+## Windows warns about the app
+
+Raw Power has no paid signature that tells Windows who made it. Windows therefore warns you, even
+if nothing is wrong. Only continue if you got the file from the
+[releases](https://github.com/BorisBrock/RawPower/releases) of Raw Power.
+
+1.  **The browser holds back the download.** Open the list of downloads, point at the file, and
+    choose "Keep". It may be in the menu "…" of the file, and the browser may ask once more.
+2.  **"Windows protected your PC"** appears when you open the file. Click "More info", and then
+    "Run anyway". This button is hidden until you click "More info".
+3.  **"Do you want to allow this app to make changes?"** appears for the installer, with an unknown
+    publisher. Click "Yes". The portable version does not need this.
+
+The names can differ a little, depending on your browser and the version of Windows. You may see
+the warnings again when you install a new version.
+
+There is no "Run anyway"
+:   On a computer from work or school, the administrator may have blocked unknown apps. Ask them.
+
+"Smart App Control" blocks the app
+:   Some computers with Windows 11 have this protection, and it allows no exceptions for a single
+    app. Raw Power only runs if you turn it off under Windows Security > App & browser control.
+    That makes your computer less safe for all apps, so think twice.
 
 ## Build it yourself
 

@@ -2,6 +2,9 @@
 
 ## The app does not start
 
+If Windows shows a warning or blocks the app, follow
+[these steps](../start/install.md#windows-warns-about-the-app).
+
 If you moved the app, the library `webgpu_dawn` is probably missing. Copy it to the
 folder of the app, as described [here](../start/install.md#move-the-app).
 

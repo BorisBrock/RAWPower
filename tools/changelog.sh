@@ -15,6 +15,9 @@ previous="$(git describe --tags --abbrev=0 "${filter[@]}" "$tag^" 2>/dev/null ||
 echo "## Changes"
 echo
 git log --no-merges --pretty='- %s (%h)' "${previous:+$previous..}$tag"
+echo
+echo "**Windows warns about the app?** Choose \"More info\", and then \"Run anyway\"." \
+  "[All steps](https://borisbrock.github.io/RawPower/start/install/#windows-warns-about-the-app)"
 if [[ -n "$previous" ]]; then
   echo
   echo "**All details:** $url/compare/$previous...$tag"
