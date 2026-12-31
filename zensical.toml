@@ -51,6 +51,7 @@ nav = [
   ] },
   { "Your photos" = [
     { "Import" = "guide/import.md" },
+    { "Folders" = "guide/folders.md" },
     { "Rate and sort" = "guide/rate.md" },
     { "Zoom and compare" = "guide/view.md" },
     { "Variants" = "guide/variants.md" },

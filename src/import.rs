@@ -24,7 +24,7 @@ use sysinfo::{DiskRefreshKind, Disks};
 use crate::{
     file_name, jpeg,
     library::is_raw,
-    sidecar::{objects_file, sidecar},
+    sidecar::{objects_file, sidecar, sync},
     variants,
 };
 
@@ -674,7 +674,7 @@ fn copy_to(shared: &Shared, from: &Path, to: &Path) -> Result<(), Problem> {
         // Only nice to have; not all file systems can do this.
         let _ = target.set_modified(time);
     }
-    target.sync_all().map_err(writing)
+    sync(&target).map_err(writing)
 }
 
 #[cfg(test)]

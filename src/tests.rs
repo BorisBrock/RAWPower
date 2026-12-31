@@ -35,9 +35,11 @@ use crate::{
     info::Info,
     layers::{BACKGROUND, LayerId, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens, Source, knots},
+    library::NO_FOLDER,
     lut::{self, LutName},
     merged::{self, Ghosts, Recipe},
     picker::{Area, Picking},
+    places::Places,
     profile::DEFAULT_CURVE,
     raw::{self, Photo},
     settings::{HELP, SettingsDialog},
@@ -48,6 +50,7 @@ use crate::{
         GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, SETTINGS,
         SHARPENING, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
     },
+    variants,
     workspace::{LIBRARY, TOOLS},
 };
 
@@ -482,6 +485,7 @@ fn last_folder_is_kept() {
         let mut h = start();
         let ctx = h.ctx.clone();
         h.state_mut().open(&ctx, path);
+        wait_until(&mut h, |app| !app.library.is_scanning());
         assert_eq!(h.state().warning, None);
     };
 
@@ -516,6 +520,7 @@ fn last_folder_is_opened_at_start() {
         h.state_mut().load_last_folder(file.clone());
         let ctx = h.ctx.clone();
         h.state_mut().open_at_start(&ctx, path.cloned());
+        wait_until(&mut h, |app| !app.library.is_scanning());
         h.run_steps(3);
         assert_eq!(h.state().warning, None);
         h.query_by_label(name).is_some()
@@ -1408,7 +1413,7 @@ fn info_shows_the_file() {
 #[test]
 fn splitters_resize_the_side_panels() {
     let mut h = app(0.0);
-    let button = |h: &Harness<'_, App>| h.get_by_label("Open folder…").rect().width();
+    let button = |h: &Harness<'_, App>| h.get_by_label(NO_FOLDER).rect().width();
     let (left, right) = (button(&h), track(&h, "Exposure").width());
     drag(
         &mut h,
@@ -1416,9 +1421,8 @@ fn splitters_resize_the_side_panels() {
         pos2(410.0, 500.0),
         Modifiers::NONE,
     );
-    // It shares the width with the button for the import.
     assert!(
-        (button(&h) - left - 50.0).abs() < 3.0,
+        (button(&h) - left - 100.0).abs() < 3.0,
         "{left} {}",
         button(&h)
     );
@@ -2237,7 +2241,7 @@ fn similar_photos_get_a_box_and_rows_are_followed() {
     assert!(h.state().settings.settings.grouping == Grouping::Off);
 }
 
-/// Writes pictures of the box above the photos to target.
+/// Writes pictures of what is above the photos to target.
 #[test]
 #[ignore]
 fn library_header() {
@@ -2263,7 +2267,10 @@ fn library_header() {
             h.run_steps(5);
             let count = h.get_by_label("4 photos").rect();
             let filter = h.get_by_label("Filter").rect();
-            assert!(count.bottom() <= filter.top());
+            // Next to each other if there is room, or else below each other.
+            let group = h.get_by_label("Group").rect();
+            assert!(!count.intersects(filter) && !count.intersects(group));
+            assert_eq!(count.bottom() <= filter.top(), width < 1000.0);
             let file = format!("target/header-{name}-{width}.png");
             h.render().unwrap().save(file).unwrap();
 
@@ -6278,21 +6285,246 @@ fn chosen_photos_are_imported_and_opened() {
 fn import_button_fits_into_narrow_panels() {
     let mut h = app(0.0);
     let rect = |h: &Harness<'_, App>, name: &str| h.get_by_label(name).rect();
-    let (import, open) = (rect(&h, "Import…"), rect(&h, "Open folder…"));
+    let (import, open) = (rect(&h, "Import…"), rect(&h, NO_FOLDER));
     assert_eq!(import.top(), open.top());
-    assert!(
-        (import.width() - open.width()).abs() < 1.0,
-        "{import} {open}"
-    );
+    assert!(open.width() > import.width(), "{import} {open}");
     drag(
         &mut h,
         pos2(310.0, 500.0),
         pos2(100.0, 500.0),
         Modifiers::NONE,
     );
-    let (import, open) = (rect(&h, "Import…"), rect(&h, "Open folder…"));
+    let (import, open) = (rect(&h, "Import…"), rect(&h, NO_FOLDER));
     assert!(import.top() >= open.bottom(), "{import} {open}");
     assert!(import.right() < 175.0 && open.width() > 90.0, "{open}");
+}
+
+/// Folders with photos, some of them only inside of others.
+fn library_folders(folder: &Folder) -> PathBuf {
+    let root = folder.0.join("RAW");
+    for name in ["2026 - Coast", "2025/Mosel", "2025/Zoo"] {
+        let folder = root.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        for photo in ["a.ARW", "b.ARW"] {
+            fs::write(folder.join(photo), fake_raw([90, 120, 60], 1)).unwrap();
+        }
+    }
+    root
+}
+
+fn wait_for_places(h: &mut Harness<'_, App>) {
+    h.run_steps(3);
+    wait_until(h, |app| app.library.places.is_idle());
+    h.run_steps(3);
+}
+
+fn wait_for_folder(h: &mut Harness<'_, App>, folder: &std::path::Path) {
+    wait_until(h, |app| {
+        !app.library.is_scanning() && app.last_folder.as_deref() == Some(folder)
+    });
+    h.run_steps(3);
+}
+
+#[test]
+fn the_list_of_places_switches_folders() {
+    let folder = Folder::new("places");
+    let root = library_folders(&folder);
+    let file = folder.0.join("places.json");
+    let mut h = app(0.0);
+    let ctx = h.ctx.clone();
+    h.state_mut().library.places = Places::new(Some(file.clone()));
+    h.state_mut().import_dialog.set_target(&ctx, root.clone());
+    h.run_steps(3);
+
+    h.get_by_label(NO_FOLDER).click();
+    wait_for_places(&mut h);
+    // The only folder of the library is unfolded.
+    h.get_by_label("Fold: RAW");
+    assert!(h.query_by_label("Mosel").is_none());
+    // There are no photos directly in it, so it unfolds as well.
+    h.get_by_label("2025").click();
+    wait_for_places(&mut h);
+    h.get_by_label("Mosel").click();
+    wait_for_folder(&mut h, &root.join("2025/Mosel"));
+    assert_eq!(h.state().library.photo_count(), 2);
+    assert!(h.query_by_label("Zoo").is_none(), "the list is closed");
+
+    // With the keyboard, by name.
+    h.key_press(Key::L);
+    wait_for_places(&mut h);
+    h.event(Event::Text("zoo".to_owned()));
+    wait_for_places(&mut h);
+    assert!(h.query_by_label("Mosel").is_some(), "the current folder");
+    h.get_by_label("Zoo");
+    h.key_press(Key::Enter);
+    wait_for_folder(&mut h, &root.join("2025/Zoo"));
+    assert!(!file.exists(), "nothing outside of the library was opened");
+
+    // Folders from outside are remembered, and can be added.
+    let other = folder.0.join("Other");
+    fs::create_dir(&other).unwrap();
+    h.state_mut().open(&ctx, other.clone());
+    wait_for_folder(&mut h, &other);
+    h.key_press(Key::L);
+    wait_for_places(&mut h);
+    h.get_by_label("Recent");
+    h.get_by_label("Add to library: Other").click();
+    wait_for_places(&mut h);
+    assert!(h.query_by_label("Recent").is_none());
+    assert_eq!(Places::new(Some(file)).folders(), [other]);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Folders").is_none());
+}
+
+#[test]
+fn folders_are_added_in_the_settings() {
+    let folder = Folder::new("places-settings");
+    let root = library_folders(&folder);
+    let mut h = app(0.0);
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Folders").click();
+    h.run_steps(3);
+    let add = |h: &mut Harness<'_, App>, text: &str| {
+        h.ctx
+            .memory_mut(|m| m.request_focus(Id::new("address of a folder")));
+        h.run_steps(2);
+        h.state_mut().library.places.address = text.to_owned();
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+    };
+    add(&mut h, "photos");
+    assert!(h.state().library.places.folders().is_empty());
+    assert!(
+        h.query_all_by_label_contains("This is no folder")
+            .next()
+            .is_some()
+    );
+    add(&mut h, root.to_str().unwrap());
+    assert_eq!(
+        h.state().library.places.folders(),
+        std::slice::from_ref(&root)
+    );
+    assert!(
+        h.query_all_by_label_contains("This is no folder")
+            .next()
+            .is_none()
+    );
+    h.get_by_label(&format!("Remove: {}", root.display()))
+        .click();
+    h.run_steps(3);
+    assert!(h.state().library.places.folders().is_empty());
+    assert!(root.join("2025/Zoo/a.ARW").exists());
+    assert!(h.state().settings.is_open());
+}
+
+/// Changes the exposure in the file, as another computer would.
+fn change_elsewhere(photo: &std::path::Path, exposure: f64) {
+    let text = format!(r#"{{"version": 1, "edits": {{"exposure": {exposure}}}, "rating": 3}}"#);
+    fs::write(sidecar::sidecar(photo), text).unwrap();
+}
+
+#[test]
+fn edits_of_another_computer_are_shown() {
+    let folder = rating_folder("changed-elsewhere");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    wait_until(&mut h, |app| app.current.is_some());
+    let photo = h.state().current.clone().unwrap();
+    change_elsewhere(&photo, 0.5);
+    h.run_steps(3);
+    assert_eq!(h.state().values[0], 0.0);
+    h.event(Event::WindowFocused(false));
+    h.input_mut().focused = false;
+    h.run_steps(2);
+    h.input_mut().focused = true;
+    wait_until(&mut h, |app| app.values[0] == 0.5);
+    h.run_steps(3);
+    // This was no change of the user.
+    assert!(h.state().undo.is_empty());
+    assert_eq!(h.state().warning, None);
+    // Changes are based on it.
+    h.state_mut().values[0] = 0.75;
+    wait_until(&mut h, |_| sidecar::load(&photo).unwrap().values[0] == 0.75);
+    assert_eq!(h.state().warning, None);
+    assert_eq!(sidecar::load_mark(&photo).stars, 3);
+}
+
+#[test]
+fn own_edits_become_a_variant_if_another_computer_changed_the_photo() {
+    let folder = rating_folder("conflict");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    wait_until(&mut h, |app| app.current.is_some());
+    let photo = h.state().current.clone().unwrap();
+    let count = h.state().library.photo_count();
+    change_elsewhere(&photo, 0.5);
+    h.state_mut().values[0] = -1.0;
+    wait_until(&mut h, |app| app.current.as_ref() != Some(&photo));
+    let variant = h.state().current.clone().unwrap();
+    assert_eq!(variants::original(&variant), photo);
+    assert_eq!(h.state().library.photo_count(), count + 1);
+    assert_eq!(h.state().values[0], -1.0);
+    assert!(h.state().warning.as_ref().unwrap().contains("Variant 1"));
+
+    // Later changes go there as well, and so does undo.
+    h.state_mut().values[0] = -2.0;
+    wait_until(&mut h, |app| {
+        app.saver.is_idle() && sidecar::load(&variant).unwrap().values[0] == -2.0
+    });
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    wait_until(&mut h, |app| {
+        app.saver.is_idle() && sidecar::load(&variant).unwrap().values[0] == -1.0
+    });
+    assert_eq!(sidecar::load(&photo).unwrap().values[0], 0.5);
+
+    // The photo shows the other edits, and can be changed again.
+    press(&mut h, Key::ArrowLeft);
+    assert_eq!(h.state().current.as_ref(), Some(&photo));
+    assert_eq!(h.state().values[0], 0.5);
+    h.state_mut().values[0] = 1.0;
+    wait_until(&mut h, |app| {
+        app.saver.is_idle() && sidecar::load(&photo).unwrap().values[0] == 1.0
+    });
+    assert_eq!(h.state().library.photo_count(), count + 1);
+}
+
+/// Writes pictures of the list of places and its settings to target.
+#[test]
+#[ignore]
+fn places_screenshot() {
+    let folder = Folder::new("places-screenshot");
+    let root = library_folders(&folder);
+    let archive = folder.0.join("Archive");
+    fs::create_dir_all(archive.join("2024")).unwrap();
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let ctx = h.ctx.clone();
+    let save = |h: &mut Harness<'_, App>, name: &str| {
+        h.run_steps(10);
+        let image = h.render().unwrap();
+        image.save(format!("target/places-{name}.png")).unwrap();
+    };
+    h.state_mut().import_dialog.set_target(&ctx, root.clone());
+    let places = &mut h.state_mut().library.places;
+    places.add(archive).unwrap();
+    places.add("/run/media/me/USB disk".into()).unwrap();
+    places.opened(&folder.0.join("Old scans")).unwrap();
+    h.state_mut().open(&ctx, root.join("2025/Mosel"));
+    wait_for_folder(&mut h, &root.join("2025/Mosel"));
+    save(&mut h, "closed");
+    h.key_press(Key::L);
+    wait_for_places(&mut h);
+    save(&mut h, "open");
+    h.event(Event::Text("2025".to_owned()));
+    wait_for_places(&mut h);
+    save(&mut h, "search");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Folders").click();
+    save(&mut h, "settings");
 }
 
 /// Writes pictures of the import to target.

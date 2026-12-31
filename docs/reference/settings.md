@@ -1,6 +1,6 @@
 # Settings
 
-Click the gear next to "Open folder…", or press ++ctrl+comma++. Changes apply at once.
+Click the gear next to "Import…", or press ++ctrl+comma++. Changes apply at once.
 
 ## General
 
@@ -13,6 +13,15 @@ Accent color
 Start
 :   "Open the last folder" shows the folder you used last when the app starts, if it
     still exists. On by default.
+
+## Folders
+
+New photos
+:   The folder where [imported photos](../guide/import.md) go. It is always part of the library.
+
+Library
+:   More folders for the [list of folders](../guide/folders.md), also on a USB disk or a NAS. Adding
+    one copies nothing, and removing one deletes nothing.
 
 ## Connections
 

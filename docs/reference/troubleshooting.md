@@ -20,6 +20,15 @@ If the build fails on Linux with a message about OpenSSL, install its
 - **A JPEG is missing:** if there is a RAW photo with the same name, only that one
   is shown.
 
+## A network folder does not open
+
+"Could not connect to smb://…"
+:   Check that the server is switched on. If it needs a password, open the folder once in your
+    file manager, and let it remember the password.
+
+"This is no folder"
+:   An address needs the server **and** the name of the share, such as `smb://server/photos`.
+
 ## A photo does not open
 
 "This sensor type (such as Fuji X-Trans) is not supported yet."

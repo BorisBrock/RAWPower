@@ -46,6 +46,7 @@ mod network;
 mod paste;
 mod perspective;
 mod picker;
+mod places;
 mod preview;
 mod profile;
 mod raw;
@@ -54,6 +55,7 @@ mod resize;
 mod retouch;
 mod retoucher;
 mod settings;
+mod share;
 mod sidecar;
 mod slider;
 mod smart;
@@ -107,6 +109,7 @@ use merged::Kind;
 use network::{Engine, Model};
 use paste::{Order, PasteDialog, Paster};
 use picker::{Area, Picker, Picking};
+use places::{Choice, Places};
 use retouch::{Removing, Retouch, Screen};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::{FIRST_STEPS, HELP, SettingsDialog};
@@ -138,6 +141,8 @@ const ZOOM_IN: [KeyboardShortcut; 2] = [
 ];
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
 const COMPARE: Key = Key::B;
+/// Opens the list of places.
+const PLACES: Key = Key::L;
 const CROP: Key = Key::R;
 /// Draws guides for the perspective while cropping. With Shift, it finds them.
 const GUIDES: Key = Key::G;
@@ -193,6 +198,8 @@ enum Pick {
     Export,
     ImportFrom,
     ImportTo,
+    /// A folder for the library.
+    Library,
     Luts,
 }
 
@@ -317,10 +324,14 @@ struct App {
     needed_text: Option<String>,
     /// Why edits could not be loaded or saved.
     warning: Option<String>,
+    /// Whether it tells about a new variant, which saving the next change must not remove.
+    keep_warning: bool,
     /// Set while the file dialog of the system is open. It gets nothing if that was cancelled.
     dialog: Option<(Pick, mpsc::Receiver<Vec<PathBuf>>)>,
     /// The folder opened last, maybe before the app was started.
     last_folder: Option<PathBuf>,
+    /// Whether the window was active on the previous frame.
+    was_focused: bool,
     /// Where `last_folder` is kept.
     last_folder_file: Option<PathBuf>,
 }
@@ -398,8 +409,10 @@ impl App {
             needed: None,
             needed_text: None,
             warning: None,
+            keep_warning: false,
             dialog: None,
             last_folder: None,
+            was_focused: true,
             last_folder_file: None,
         }
     }
@@ -450,18 +463,20 @@ impl App {
 
     /// Where the folder dialog starts; `None` for the default of the system.
     fn start_folder(&self) -> Option<&Path> {
-        // It may be gone, for example with a memory card.
-        self.last_folder.as_deref().filter(|folder| folder.is_dir())
+        // It may be gone, for example with a memory card. Asking for one on a NAS that is
+        // switched off could take very long.
+        let folder = self.last_folder.as_deref()?;
+        (!share::is_remote(folder) && folder.is_dir()).then_some(folder)
     }
 
     /// Opens `path`, or else the last folder if the settings say so.
     fn open_at_start(&mut self, ctx: &egui::Context, path: Option<PathBuf>) {
-        let last = || {
-            let folder = self.start_folder().map(Path::to_owned);
-            folder.filter(|_| self.settings.settings.reopen_folder)
-        };
-        if let Some(path) = path.or_else(last) {
+        if let Some(path) = path {
             self.open(ctx, path);
+        } else if self.settings.settings.reopen_folder
+            && let Some(folder) = self.last_folder.clone()
+        {
+            self.library.open(ctx, folder, true);
         }
     }
 
@@ -469,17 +484,23 @@ impl App {
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
         self.view.fit();
-        let (folder, photo) = match path.parent() {
-            Some(folder) if path.is_file() => (folder.to_owned(), Some(path)),
-            _ => (path, None),
+        self.library.open(ctx, path, false);
+    }
+
+    /// Remembers a folder that could be opened.
+    fn remember_folder(&mut self) {
+        let Some(folder) = self.library.take_opened() else {
+            return;
         };
-        if folder.is_dir() && self.last_folder.as_ref() != Some(&folder) {
-            self.last_folder = Some(folder.clone());
+        if let Err(error) = self.library.places.opened(&folder) {
+            self.warning = Some(error);
+        }
+        if self.last_folder.as_ref() != Some(&folder) {
+            self.last_folder = Some(folder);
             if let Err(error) = self.save_last_folder() {
                 self.warning = Some(format!("Could not remember the folder: {error}"));
             }
         }
-        self.library.open(ctx, folder, photo);
     }
 
     fn open_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame, pick: Pick) {
@@ -488,6 +509,7 @@ impl App {
             Pick::Export => ("Export to", self.export_dialog.start_folder()),
             Pick::ImportFrom => ("Import from", self.import_dialog.source()),
             Pick::ImportTo => ("Import to", self.import_dialog.target()),
+            Pick::Library => ("Add a folder to the library", self.start_folder()),
             Pick::Luts => ("Import LUTs", None),
         };
         let mut dialog = rfd::AsyncFileDialog::new()
@@ -535,6 +557,16 @@ impl App {
                         }
                         (Some(folder), Pick::ImportTo) => {
                             self.import_dialog.set_target(ctx, folder);
+                            // Otherwise, it is saved with the import.
+                            if self.settings.is_open()
+                                && let Err(error) = self.import_dialog.save()
+                            {
+                                let error = format!("Could not remember the folder: {error}");
+                                self.warning = Some(error);
+                            }
+                        }
+                        (Some(folder), Pick::Library) => {
+                            self.warning = self.library.places.add(folder).err();
                         }
                         (_, Pick::Luts) | (None, _) => {}
                     }
@@ -544,7 +576,19 @@ impl App {
             }
         }
 
+        let is_focused = ctx.input(|i| i.focused);
+        if is_focused && !self.was_focused {
+            // Somebody may have worked on another computer, or with an AI agent.
+            self.saver.check();
+        }
+        self.was_focused = is_focused;
+        let new_photos = self.import_dialog.target();
+        if self.library.places.new_photos.as_deref() != new_photos {
+            self.library.places.new_photos = new_photos.map(Path::to_owned);
+        }
+
         let mut open = self.shortcuts(ctx);
+        let mut place = None;
         let can_open = self.dialog.is_none();
         let panel = Frame::new()
             .fill(theme::background())
@@ -567,8 +611,14 @@ impl App {
                 let shortcuts =
                     [&OPEN, &IMPORT, &SETTINGS].map(|shortcut| ctx.format_shortcut(shortcut));
                 let shortcuts = shortcuts.each_ref().map(String::as_str);
-                open |= self.library.ui(ui, can_open, shortcuts);
+                place = self.library.ui(ui, can_open, shortcuts);
             });
+        self.remember_folder();
+        match place {
+            Some(Choice::Open(folder)) => self.open(ctx, folder),
+            Some(Choice::Other) => open = true,
+            None => {}
+        }
         if self.library.take_import_request() {
             self.import_dialog.open(ctx);
         }
@@ -577,9 +627,10 @@ impl App {
         }
         // Even if it closes now, as the same key could close the next dialog, too.
         let in_settings = self.settings.is_open();
-        if let Err(error) = self.settings.show(ctx) {
+        if let Err(error) = self.settings.show(ctx, &mut self.library.places) {
             self.warning = Some(error);
         }
+        let settings_pick = self.settings.take_pick().filter(|_| can_open);
         if let Err(error) = self.settings.set_grouping(self.library.grouping) {
             self.warning = Some(error);
         }
@@ -710,8 +761,8 @@ impl App {
         if choose_folder {
             return Some(Pick::Export);
         }
-        if import_pick.is_some() {
-            return import_pick;
+        if import_pick.or(settings_pick).is_some() {
+            return import_pick.or(settings_pick);
         }
         if std::mem::take(&mut self.import_luts) && can_open {
             return Some(Pick::Luts);
@@ -2089,6 +2140,9 @@ impl App {
         // Esc has already removed the focus from a text field at this point.
         let typing = is_typing(ctx) || self.was_typing;
         let key = |key| !typing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if key(PLACES) {
+            Library::toggle_places(ctx);
+        }
         if key(COMPARE) {
             self.compare = !self.compare;
         }
@@ -2304,12 +2358,13 @@ impl App {
         self.record_changes();
         self.save();
         self.warning = None;
+        self.keep_warning = false;
         let mut edits = Edits::default();
         if let Some(path) = &selected {
             if let Some(known) = self.edits.get(path) {
                 edits = known.clone();
             } else {
-                match sidecar::load(path) {
+                match self.saver.load(path) {
                     Ok(saved) => edits = saved,
                     Err(error) => self.warning = Some(error),
                 }
@@ -2369,6 +2424,16 @@ impl App {
                     }
                     results.push((path, result));
                 }
+                Done::Conflict {
+                    photo,
+                    variant,
+                    theirs,
+                } => self.use_variant(ctx, photo, variant, *theirs),
+                Done::Changed {
+                    photo,
+                    theirs,
+                    text,
+                } => self.use_theirs(photo, *theirs, text),
                 Done::Marked(path, result) | Done::Trashed(path, result) => {
                     results.push((path, result));
                 }
@@ -2378,6 +2443,9 @@ impl App {
             self.remove_trashed(ctx, &trashed);
         }
         for (path, result) in results {
+            if result.is_ok() && self.keep_warning {
+                continue;
+            }
             if self.current.as_ref() == Some(&path) {
                 self.warning = result.err();
             } else if let Err(error) = result {
@@ -2401,6 +2469,74 @@ impl App {
             } else {
                 ctx.request_repaint_after(Duration::from_secs_f64(remaining));
             }
+        }
+    }
+
+    /// Goes on with a variant, as somebody else has changed the edits of this photo.
+    fn use_variant(
+        &mut self,
+        ctx: &egui::Context,
+        photo: PathBuf,
+        variant: PathBuf,
+        theirs: Edits,
+    ) {
+        self.saver.accept(photo.clone());
+        let is_current = self.current.as_ref() == Some(&photo);
+        if is_current {
+            self.finish_crop(Some(Action::Done));
+            self.record_changes();
+            // So that switching to the variant does not save them for the photo.
+            self.edits.insert(photo.clone(), self.current_edits());
+        }
+        let ours = self.edits.get(&photo).cloned().unwrap_or_default();
+        self.edits.insert(variant.clone(), ours.clone());
+        // There may be later changes than those in the file.
+        self.saver.save(variant.clone(), ours);
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            if let Undo::Edits(path, _) = step
+                && *path == photo
+            {
+                path.clone_from(&variant);
+            }
+        }
+        let mark = self.library.mark_of(&photo);
+        self.library.insert(&variant, mark);
+        let is_shown = is_current && self.library.select_path(&variant);
+        if is_shown {
+            self.update_current(ctx);
+        }
+        self.edits.insert(photo.clone(), theirs.clone());
+        if is_current && !is_shown {
+            self.settled = theirs.clone();
+            self.last_edits = theirs.clone();
+            self.use_edits(theirs);
+        }
+        self.library.edited(&photo);
+        let name = file_name(&variants::original(&photo));
+        let label = variants::label(variants::number(&variant).unwrap_or(1));
+        self.warning = Some(format!(
+            "{name} was also changed somewhere else. Your edits are in “{label}” now."
+        ));
+        self.keep_warning = true;
+        ctx.request_repaint();
+    }
+
+    /// Shows edits that somebody else has made, unless there are own ones. Then, saving those
+    /// makes a variant.
+    fn use_theirs(&mut self, photo: PathBuf, theirs: Edits, text: serde_json::Value) {
+        let is_current = self.current.as_ref() == Some(&photo);
+        let is_busy = self.crop_tool.is_some() || self.retouch_tool.is_open;
+        let is_unsaved = is_current && self.edits.get(&photo) != Some(&self.current_edits());
+        if !self.saver.is_idle() || is_unsaved || is_current && is_busy {
+            return;
+        }
+        self.saver.use_theirs(photo.clone(), text);
+        self.edits.insert(photo.clone(), theirs.clone());
+        self.library.edited(&photo);
+        if is_current {
+            self.settled = theirs.clone();
+            self.last_edits = theirs.clone();
+            self.use_edits(theirs);
         }
     }
 
@@ -3257,6 +3393,7 @@ fn main() -> eframe::Result {
                 app.export_dialog = ExportDialog::new(Some(options));
                 app.import_dialog = ImportDialog::new(Some(folder.join("raw-power/import.json")));
                 app.load_last_folder(folder.join("raw-power/last-folder.txt"));
+                app.library.places = Places::new(Some(folder.join("raw-power/places.json")));
             }
             app.open_at_start(&cc.egui_ctx, argument(1));
             Ok(Box::new(app))

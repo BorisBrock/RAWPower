@@ -13,9 +13,10 @@
 <span style="left:97.9%;top:46%">9</span>
 </div>
 
-1.  **Open folder, import and settings.** "Import…" [copies photos](../guide/import.md) from a
+1.  **Folder, import and settings.** The name of the folder opens
+    [the list of your folders](../guide/folders.md). "Import…" [copies photos](../guide/import.md) from a
     memory card or camera. The gear opens the [settings](../reference/settings.md).
-2.  **Folder.** Its name and number of photos. "Filter" shows only photos with
+2.  **Number of photos.** "Filter" shows only photos with
     [certain ratings](../guide/rate.md#filter), and "Group" shows
     [which ones belong together](../guide/rate.md#group-photos).
 3.  **Photos.** The small pictures show your edits, shortly after each change. They are only

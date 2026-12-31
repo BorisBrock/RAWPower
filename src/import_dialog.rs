@@ -222,7 +222,7 @@ impl ImportDialog {
         }
     }
 
-    fn save(&self) -> io::Result<()> {
+    pub fn save(&self) -> io::Result<()> {
         // Paths that are not valid Unicode are only known until the app closes.
         let (Some(file), Some(path)) = (&self.file, self.folder.as_deref().and_then(Path::to_str))
         else {

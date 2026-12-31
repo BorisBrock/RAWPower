@@ -74,6 +74,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings for the export | `~/.config/raw-power/export.json` |
     | Connection to Immich | `~/.config/raw-power/immich.json` |
     | Folder for imports | `~/.config/raw-power/import.json` |
+    | Folders of the library | `~/.config/raw-power/places.json` |
     | Last folder | `~/.config/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/.config/raw-power/app.lock` |
     | Networks for noise reduction, masks and removing objects | `~/.local/share/raw-power/models` |
@@ -91,6 +92,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings for the export | `%APPDATA%\raw-power\export.json` |
     | Connection to Immich | `%APPDATA%\raw-power\immich.json` |
     | Folder for imports | `%APPDATA%\raw-power\import.json` |
+    | Folders of the library | `%APPDATA%\raw-power\places.json` |
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
     | Tells AI agents that the app is open | `%APPDATA%\raw-power\app.lock` |
     | Networks for noise reduction, masks and removing objects | `%APPDATA%\raw-power\models` |
@@ -108,6 +110,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings for the export | `~/Library/Application Support/raw-power/export.json` |
     | Connection to Immich | `~/Library/Application Support/raw-power/immich.json` |
     | Folder for imports | `~/Library/Application Support/raw-power/import.json` |
+    | Folders of the library | `~/Library/Application Support/raw-power/places.json` |
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/Library/Application Support/raw-power/app.lock` |
     | Networks for noise reduction, masks and removing objects | `~/Library/Application Support/raw-power/models` |

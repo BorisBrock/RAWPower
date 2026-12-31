@@ -5,11 +5,15 @@
 //! changes.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
 };
 
@@ -115,7 +119,11 @@ fn read(file: &Path) -> io::Result<Existing> {
 const NEWER: &str = "The edits were made with a newer version of Raw Power";
 
 pub fn load(photo: &Path) -> Result<Edits, String> {
-    match read(&sidecar(photo)) {
+    parse(photo, read(&sidecar(photo)))
+}
+
+fn parse(photo: &Path, existing: io::Result<Existing>) -> Result<Edits, String> {
+    match existing {
         Ok(Existing::Valid(content)) => Ok(parse_edits(photo, content.get("edits"))),
         Ok(Existing::Missing) => Ok(Edits::default()),
         Ok(Existing::Broken) => Err("The file with the saved edits is damaged".to_owned()),
@@ -653,9 +661,15 @@ pub fn crop_to_json(crop: &Crop) -> Value {
     json
 }
 
-fn save(photo: &Path, new: &Edits) -> Result<(), String> {
+/// Returns the edits as they are in the file.
+fn save(photo: &Path, new: &Edits) -> Result<Value, String> {
     add_objects(photo, &new.retouch)?;
-    update(photo, |content| insert_edits(content, new))
+    let mut text = Value::Null;
+    update(photo, |content| {
+        insert_edits(content, new);
+        text = content.get("edits").cloned().unwrap_or(Value::Null);
+    })?;
+    Ok(text)
 }
 
 fn insert_edits(content: &mut Map<String, Value>, new: &Edits) {
@@ -882,6 +896,21 @@ fn update(photo: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> Result<
     }
 }
 
+/// Waits until a file is on the disk. Some network shares cannot tell, which is no reason to fail.
+pub fn sync(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 /// Replaces the file in one step, so that a crash cannot leave half of it.
 fn write(file: &Path, text: &str) -> io::Result<()> {
     let mut temporary = file.as_os_str().to_owned();
@@ -889,7 +918,7 @@ fn write(file: &Path, text: &str) -> io::Result<()> {
     let result = File::create(&temporary)
         .and_then(|mut output| {
             output.write_all(text.as_bytes())?;
-            output.sync_all()
+            sync(&output)
         })
         .and_then(|()| fs::rename(&temporary, file));
     if result.is_err() {
@@ -902,10 +931,26 @@ enum Change {
     Edits(Box<Edits>),
     Mark(Mark),
     Trash,
+    /// The app knows that its version of a photo is a variant now.
+    Accept,
 }
 
 pub enum Done {
     Saved(PathBuf, Result<(), String>),
+    /// Somebody else has changed the edits of this photo, such as the same app on another
+    /// computer. Ours are in a new variant.
+    Conflict {
+        photo: PathBuf,
+        variant: PathBuf,
+        theirs: Box<Edits>,
+    },
+    /// The same, but we have not changed them. Found by `check`.
+    Changed {
+        photo: PathBuf,
+        theirs: Box<Edits>,
+        /// For `Saver::use_theirs`.
+        text: Value,
+    },
     Marked(PathBuf, Result<(), String>),
     Trashed(PathBuf, Result<(), String>),
 }
@@ -942,24 +987,111 @@ pub fn move_to_trash(file: &Path) -> Result<(), String> {
     fs::rename(file, target).map_err(|error| error.to_string())
 }
 
+/// The edits in a file, as they are there. `None` if it is damaged or cannot be read.
+fn text_of(existing: &io::Result<Existing>) -> Option<Value> {
+    match existing {
+        Ok(Existing::Missing) => Some(Value::Null),
+        Ok(Existing::Valid(content)) => Some(content.get("edits").cloned().unwrap_or(Value::Null)),
+        Ok(Existing::Broken | Existing::Newer) | Err(_) => None,
+    }
+}
+
+/// What the app knows about the files, to notice when somebody else changes them.
+#[derive(Default)]
+struct Known {
+    /// The edits when they were last loaded or saved, by photo.
+    texts: HashMap<PathBuf, Value>,
+    /// Photos whose edits were changed by somebody else, with the variant that has ours, until the
+    /// app knows it.
+    moved: HashMap<PathBuf, PathBuf>,
+}
+
+fn lock(known: &Mutex<Known>) -> MutexGuard<'_, Known> {
+    known.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Saves edits, but never over those of somebody else.
+fn save_known(photo: PathBuf, edits: &Edits, known: &Mutex<Known>) -> Done {
+    let mut known = lock(known);
+    if let Some(variant) = known.moved.get(&photo).cloned() {
+        let result = save_into(&variant, edits, &mut known.texts);
+        return Done::Saved(variant, result);
+    }
+    let existing = read(&sidecar(&photo));
+    let now = text_of(&existing);
+    let is_changed = match (known.texts.get(&photo), &now) {
+        (Some(known), Some(now)) => known != now,
+        _ => false,
+    };
+    if !is_changed {
+        let result = save_into(&photo, edits, &mut known.texts);
+        return Done::Saved(photo, result);
+    }
+    let theirs = match parse(&photo, existing) {
+        Ok(theirs) => Box::new(theirs),
+        Err(error) => return Done::Saved(photo, Err(error)),
+    };
+    let original = variants::original(&photo).into_owned();
+    let variant = (1..)
+        .map(|number| variants::path(&original, number))
+        .find(|variant| !sidecar(variant).exists());
+    let Some(variant) = variant else {
+        return Done::Saved(photo, Err("There are too many variants".to_owned()));
+    };
+    let mark = Mark {
+        rejected: false,
+        ..load_mark(&photo)
+    };
+    let result = save_into(&variant, edits, &mut known.texts);
+    if let Err(error) = result.and_then(|()| save_mark(&variant, mark)) {
+        return Done::Saved(photo, Err(error));
+    }
+    known.texts.extend(now.map(|now| (photo.clone(), now)));
+    known.moved.insert(photo.clone(), variant.clone());
+    Done::Conflict {
+        photo,
+        variant,
+        theirs,
+    }
+}
+
+fn save_into(
+    photo: &Path,
+    edits: &Edits,
+    texts: &mut HashMap<PathBuf, Value>,
+) -> Result<(), String> {
+    let text = save(photo, edits)?;
+    texts.insert(photo.to_owned(), text);
+    Ok(())
+}
+
 /// Saves on a background thread, in order. Dropping it waits for the rest.
 pub struct Saver {
     jobs: Option<mpsc::Sender<(PathBuf, Change)>>,
     results: mpsc::Receiver<Done>,
+    sender: mpsc::Sender<Done>,
     thread: Option<JoinHandle<()>>,
+    known: Arc<Mutex<Known>>,
+    /// How many jobs are not done yet, or the app was not told.
+    waiting: AtomicUsize,
+    is_checking: Arc<AtomicBool>,
+    ctx: Context,
 }
 
 impl Saver {
     pub fn new(ctx: &Context) -> Self {
         let (jobs, receiver) = mpsc::channel::<(PathBuf, Change)>();
         let (sender, results) = mpsc::channel();
-        let ctx = ctx.clone();
+        let known = Arc::<Mutex<Known>>::default();
+        let (thread_ctx, thread_known, for_checks) = (ctx.clone(), known.clone(), sender.clone());
         let thread = thread::spawn(move || {
+            let (ctx, known) = (thread_ctx, thread_known);
             for (photo, change) in receiver {
                 let done = match change {
-                    Change::Edits(edits) => {
-                        let result = save(&photo, &edits);
-                        Done::Saved(photo, result)
+                    Change::Edits(edits) => save_known(photo, &edits, &known),
+                    Change::Accept => {
+                        lock(&known).moved.remove(&photo);
+                        continue;
                     }
                     Change::Mark(mark) => {
                         let result = save_mark(&photo, mark);
@@ -978,7 +1110,76 @@ impl Saver {
         Self {
             jobs: Some(jobs),
             results,
+            sender: for_checks,
             thread: Some(thread),
+            known,
+            waiting: AtomicUsize::new(0),
+            is_checking: Arc::default(),
+            ctx: ctx.clone(),
+        }
+    }
+
+    /// Like the function `load`, but remembers what was in the file.
+    pub fn load(&self, photo: &Path) -> Result<Edits, String> {
+        let mut known = lock(&self.known);
+        let existing = read(&sidecar(photo));
+        if let Some(text) = text_of(&existing) {
+            known.texts.insert(photo.to_owned(), text);
+        }
+        parse(photo, existing)
+    }
+
+    /// Looks in the background whether somebody else has changed the edits of loaded photos.
+    pub fn check(&self) {
+        if self.is_checking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (known, sender) = (self.known.clone(), self.sender.clone());
+        let (is_checking, ctx) = (self.is_checking.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let photos: Vec<PathBuf> = lock(&known).texts.keys().cloned().collect();
+            for photo in photos {
+                // Held while reading, so that nothing is saved in between.
+                let known = lock(&known);
+                let existing = read(&sidecar(&photo));
+                let Some(text) = text_of(&existing) else {
+                    continue;
+                };
+                // A share that is not connected looks as if all edits were gone.
+                let is_gone = text.is_null() && !variants::original(&photo).exists();
+                if is_gone || known.texts.get(&photo).is_none_or(|known| *known == text) {
+                    continue;
+                }
+                drop(known);
+                if let Ok(theirs) = parse(&photo, existing) {
+                    let theirs = Box::new(theirs);
+                    // Fails only when the app is closing.
+                    let _ = sender.send(Done::Changed {
+                        photo,
+                        theirs,
+                        text,
+                    });
+                    ctx.request_repaint();
+                }
+            }
+            is_checking.store(false, Ordering::Release);
+        });
+    }
+
+    /// The app shows the edits of somebody else from now on.
+    pub fn use_theirs(&self, photo: PathBuf, text: Value) {
+        lock(&self.known).texts.insert(photo, text);
+    }
+
+    /// Whether everything is saved.
+    pub fn is_idle(&self) -> bool {
+        self.waiting.load(Ordering::Acquire) == 0
+    }
+
+    /// The app knows about the conflict. What was passed on before still goes to the variant.
+    pub fn accept(&self, photo: PathBuf) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send((photo, Change::Accept));
         }
     }
 
@@ -998,13 +1199,18 @@ impl Saver {
 
     fn send(&self, photo: PathBuf, change: Change) {
         if let Some(jobs) = &self.jobs {
+            self.waiting.fetch_add(1, Ordering::AcqRel);
             // Cannot fail: the thread runs until `jobs` is dropped.
             let _ = jobs.send((photo, change));
         }
     }
 
     pub fn result(&self) -> Option<Done> {
-        self.results.try_recv().ok()
+        let done = self.results.try_recv().ok()?;
+        if !matches!(done, Done::Changed { .. }) {
+            self.waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+        Some(done)
     }
 }
 
@@ -1052,6 +1258,61 @@ mod tests {
             save(photo, &Edits::default()).unwrap();
             assert_eq!(fs::read_dir(photo.parent().unwrap()).unwrap().count(), 0);
             assert_eq!(load(photo).unwrap(), Edits::default());
+        });
+    }
+
+    #[test]
+    fn nothing_is_lost_if_somebody_else_changes_the_edits() {
+        with_photo("conflict", |photo| {
+            let saver = Saver::new(&Context::default());
+            let next = |saver: &Saver| loop {
+                if let Some(done) = saver.result() {
+                    return done;
+                }
+                thread::yield_now();
+            };
+            // Without having loaded it, nothing is known.
+            assert_eq!(saver.load(photo).unwrap(), Edits::default());
+            saver.save(photo.to_owned(), values(0.1, 0.0));
+            assert!(matches!(next(&saver), Done::Saved(path, Ok(())) if path == photo));
+            // A rating is no reason for a conflict.
+            save_mark(
+                photo,
+                Mark {
+                    stars: 2,
+                    rejected: true,
+                },
+            )
+            .unwrap();
+            saver.save(photo.to_owned(), values(0.2, 0.0));
+            assert!(matches!(next(&saver), Done::Saved(path, Ok(())) if path == photo));
+
+            save(photo, &values(3.0, 0.0)).unwrap();
+            saver.save(photo.to_owned(), values(0.3, 0.0));
+            // Sent before the app knows about it.
+            saver.save(photo.to_owned(), values(0.4, 0.0));
+            let first = variants::path(photo, 1);
+            let Done::Conflict {
+                variant, theirs, ..
+            } = next(&saver)
+            else {
+                panic!("no conflict");
+            };
+            assert_eq!((&variant, *theirs), (&first, values(3.0, 0.0)));
+            assert!(matches!(next(&saver), Done::Saved(path, Ok(())) if path == first));
+            assert!(saver.is_idle());
+            assert_eq!(load(&first).unwrap(), values(0.4, 0.0));
+            assert_eq!(
+                load_mark(&first),
+                Mark {
+                    stars: 2,
+                    rejected: false
+                }
+            );
+            saver.accept(photo.to_owned());
+            saver.save(photo.to_owned(), values(3.5, 0.0));
+            assert!(matches!(next(&saver), Done::Saved(path, Ok(())) if path == photo));
+            assert_eq!(load(photo).unwrap(), values(3.5, 0.0));
         });
     }
 

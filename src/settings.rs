@@ -18,10 +18,13 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
+    Pick,
     crop::ASPECTS,
     groups::Grouping,
     icon,
     immich::{self, Client, Connection},
+    places::Places,
+    share,
     theme::{self, Accent, Look, Theme},
     tools::{card, matches, search_field},
     workspace::Workspace,
@@ -44,6 +47,7 @@ const HELP_PAGES: [(&str, &str); 4] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Group {
     General,
+    Folders,
     Connections,
     Storage,
     Help,
@@ -51,8 +55,9 @@ enum Group {
 }
 
 impl Group {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
+        Self::Folders,
         Self::Connections,
         Self::Storage,
         Self::Help,
@@ -62,6 +67,7 @@ impl Group {
     fn name(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Folders => "Folders",
             Self::Connections => "Connections",
             Self::Storage => "Storage",
             Self::Help => "Help",
@@ -75,6 +81,8 @@ enum Content {
     Theme,
     Accent,
     ReopenFolder,
+    NewPhotos,
+    Library,
     Immich,
     /// Position in `SettingsDialog::caches`.
     Cache(usize),
@@ -91,7 +99,7 @@ struct Entry {
     content: Content,
 }
 
-const ENTRIES: [Entry; 10] = [
+const ENTRIES: [Entry; 12] = [
     Entry {
         name: "Theme",
         keywords: "appearance dark light mode color colour",
@@ -109,6 +117,19 @@ const ENTRIES: [Entry; 10] = [
         keywords: "startup launch reopen restore remember previous recent directory",
         group: Group::General,
         content: Content::ReopenFolder,
+    },
+    Entry {
+        name: "New photos",
+        keywords: "import folder directory path location camera card target default",
+        group: Group::Folders,
+        content: Content::NewPhotos,
+    },
+    Entry {
+        name: "Library",
+        keywords: "folders directory path archive nas network share smb server usb disk drive \
+                   catalog album existing add remove",
+        group: Group::Folders,
+        content: Content::Library,
     },
     Entry {
         name: "Immich",
@@ -262,6 +283,10 @@ pub struct SettingsDialog {
     last_workspace: Option<Workspace>,
     workspace_changed: Option<f64>,
     is_open: bool,
+    /// Set when the user wants to choose a folder.
+    pick: Option<Pick>,
+    /// Why a folder could not be added.
+    places_error: Option<String>,
     group: Group,
     search: String,
     caches: [Cache; 3],
@@ -296,6 +321,8 @@ impl SettingsDialog {
             last_workspace: None,
             workspace_changed: None,
             is_open: false,
+            pick: None,
+            places_error: None,
             group: Group::General,
             search: String::new(),
             caches: [
@@ -456,8 +483,13 @@ impl SettingsDialog {
         fs::rename(&temporary, file)
     }
 
+    /// The folder the user wants to choose, if any.
+    pub fn take_pick(&mut self) -> Option<Pick> {
+        self.pick.take()
+    }
+
     /// Shows the dialog if it is open. Fails if the settings could not be saved.
-    pub fn show(&mut self, ctx: &Context) -> Result<(), String> {
+    pub fn show(&mut self, ctx: &Context, places: &mut Places) -> Result<(), String> {
         while let Ok((index, size, error)) = self.measured.try_recv() {
             self.caches[index].size = Some(size);
             self.caches[index].error = error;
@@ -471,7 +503,7 @@ impl SettingsDialog {
             .inner_margin(Margin::same(16));
         let modal = Modal::new("settings".into())
             .frame(frame)
-            .show(ctx, |ui| self.contents(ui));
+            .show(ctx, |ui| self.contents(ui, places));
         if modal.inner || modal.should_close() {
             self.is_open = false;
         }
@@ -490,7 +522,7 @@ impl SettingsDialog {
     }
 
     /// Returns true if the user wants to close the dialog.
-    fn contents(&mut self, ui: &mut Ui) -> bool {
+    fn contents(&mut self, ui: &mut Ui, places: &mut Places) -> bool {
         ui.set_width(620.0);
         ui.spacing_mut().item_spacing.y = 10.0;
         let mut close = false;
@@ -524,7 +556,7 @@ impl SettingsDialog {
                 ScrollArea::vertical()
                     .id_salt((self.group.name(), searching))
                     .auto_shrink(false)
-                    .show(ui, |ui| self.entries(ui, searching));
+                    .show(ui, |ui| self.entries(ui, places, searching));
             });
         });
         close
@@ -543,7 +575,7 @@ impl SettingsDialog {
         }
     }
 
-    fn entries(&mut self, ui: &mut Ui, searching: bool) {
+    fn entries(&mut self, ui: &mut Ui, places: &mut Places, searching: bool) {
         let mut found = false;
         for entry in &ENTRIES {
             let group = entry.group.name();
@@ -566,7 +598,7 @@ impl SettingsDialog {
                         ui.label(dim(group).size(11.0));
                     }
                 });
-                self.entry(ui, entry.content);
+                self.entry(ui, places, entry.content);
             });
         }
         if !found {
@@ -574,7 +606,7 @@ impl SettingsDialog {
         }
     }
 
-    fn entry(&mut self, ui: &mut Ui, content: Content) {
+    fn entry(&mut self, ui: &mut Ui, places: &mut Places, content: Content) {
         let look = &mut self.settings.look;
         match content {
             Content::Theme => {
@@ -591,6 +623,8 @@ impl SettingsDialog {
             Content::ReopenFolder => {
                 ui.checkbox(&mut self.settings.reopen_folder, "Open the last folder");
             }
+            Content::NewPhotos => self.new_photos(ui, places),
+            Content::Library => self.library(ui, places),
             Content::Immich => self.immich(ui),
             Content::Cache(index) => {
                 if self.cache(ui, index) {
@@ -624,6 +658,68 @@ impl SettingsDialog {
                 ui.hyperlink_to("Report a problem or suggest something", &issues)
                     .on_hover_text(&issues);
             }
+        }
+    }
+
+    fn new_photos(&mut self, ui: &mut Ui, places: &Places) {
+        let folder = places.new_photos.as_deref();
+        let path = folder.map_or("No folder".to_owned(), share::display);
+        if folder_row(ui, &path, "Change…", "Change the folder for new photos") {
+            self.pick = Some(Pick::ImportTo);
+        }
+        let text = "Where \"Import\" puts them. Always part of the library.";
+        ui.label(dim(text).size(11.0));
+    }
+
+    fn library(&mut self, ui: &mut Ui, places: &mut Places) {
+        ui.label(dim(
+            "More folders for the list of places, such as those with your older photos. They can \
+             also be on a USB disk or a NAS. Nothing is moved or copied.",
+        ));
+        let mut gone = None;
+        for folder in places.folders() {
+            let path = share::display(folder);
+            if folder_row(ui, &path, "Remove", &format!("Remove: {path}")) {
+                gone = Some(folder.clone());
+            }
+        }
+        if let Some(folder) = gone {
+            self.places_error = places.remove(&folder).err();
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add folder…").clicked() {
+                self.pick = Some(Pick::Library);
+            }
+            ui.label(dim("or"));
+            let hint = RichText::new("smb://server/photos").color(theme::text_dim());
+            let field = TextEdit::singleline(&mut places.address)
+                .id(Id::new("address of a folder"))
+                .hint_text(hint)
+                .background_color(theme::field())
+                .desired_width(230.0);
+            let field = ui.add(field);
+            if field.changed() {
+                self.places_error = None;
+            }
+            let has_text = !places.address.trim().is_empty();
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let add = ui.add_enabled(has_text, Button::new("Add"));
+            if add.clicked() || enter && has_text {
+                self.places_error = match share::parse(&places.address) {
+                    Some(folder) => {
+                        places.address.clear();
+                        places.add(folder).err()
+                    }
+                    None => Some(
+                        "This is no folder. Write the whole path, or smb:// with the server and \
+                         the name of the share."
+                            .to_owned(),
+                    ),
+                };
+            }
+        });
+        if let Some(error) = &self.places_error {
+            ui.label(RichText::new(error).color(theme::accent()));
         }
     }
 
@@ -752,6 +848,21 @@ impl SettingsDialog {
 
 fn dim(text: &str) -> RichText {
     RichText::new(text).color(theme::text_dim())
+}
+
+/// A path with a button at the right. Returns whether that was clicked.
+fn folder_row(ui: &mut Ui, path: &str, button: &str, label: &str) -> bool {
+    let size = vec2(ui.available_width(), 24.0);
+    let layout = Layout::right_to_left(Align::Center);
+    let row = ui.allocate_ui_with_layout(size, layout, |ui| {
+        let button = ui.button(button);
+        button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(Label::new(path).truncate()).on_hover_text(path);
+        });
+        button.clicked()
+    });
+    row.inner
 }
 
 fn accents(ui: &mut Ui, look: &mut Look) {

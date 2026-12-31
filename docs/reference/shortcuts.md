@@ -6,7 +6,8 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 
 | Action | Keys |
 |---|---|
-| Open a folder | ++ctrl+o++ |
+| [Switch to another folder](../guide/folders.md) | ++l++ |
+| Open any folder | ++ctrl+o++ |
 | Import photos | ++ctrl+i++ |
 | Export | ++ctrl+e++ |
 | Merge the selected photos, or change a merged one | ++ctrl+m++ |

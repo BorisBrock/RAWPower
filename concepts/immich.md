@@ -2,7 +2,7 @@
 
 > **Built.** All recommendations in section 6 were accepted. The help is in `docs/guide/export.md`.
 
-This goes deeper into the Immich part of section 7 in [library.md](library.md).
+This goes deeper into the Immich part of section 7 in [other-apps.md](other-apps.md).
 
 | Question | Answer |
 |---|---|
@@ -105,7 +105,7 @@ the time of the export. Sending the real date separately would undo what you hav
   Immich 3 and 4 in Docker.
 
 **Where the key is kept:** in its own file `immich.json`, on Linux readable only by you. The keychain of the system
-would be safer, and [library.md](library.md) prefers it. But it needs a new library, is missing on some Linux desktops,
+would be safer, and [other-apps.md](other-apps.md) prefers it. But it needs a new library, is missing on some Linux desktops,
 and may ask for a password. As the key can only add photos, I find the file good enough.
 
 **Versions:** I compared the descriptions of 2.7.5, 3.0.0 and 4.0.1. Everything we need is the same in 3 and 4. Version 2

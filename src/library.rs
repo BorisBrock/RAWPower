@@ -9,9 +9,9 @@ use std::{
 };
 
 use eframe::egui::{
-    Align, Align2, Button, Color32, Context, FontId, Frame, Label, Layout, Margin, Painter, Popup,
-    PopupCloseBehavior, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, WidgetInfo, WidgetType, pos2,
+    Align, Align2, Button, Color32, Context, FontId, Layout, Painter, Popup, PopupCloseBehavior,
+    Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, WidgetInfo, WidgetType, pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
@@ -22,6 +22,8 @@ use crate::{
     gpu::Renderer,
     groups::{Grouping, Groups},
     jpeg, merged,
+    places::{Choice, Places},
+    share,
     sidecar::{self, MAX_STARS, Mark},
     theme,
     thumbnails::{Thumbnail, Thumbnails},
@@ -33,6 +35,8 @@ const CELL_WIDTH: f32 = 130.0;
 const GAP: f32 = 8.0;
 /// From this width on, there is room for all buttons in one row.
 const WIDE: f32 = 264.0;
+/// From this width on, the number of photos fits next to the filter and the groups.
+const ONE_ROW: f32 = 280.0;
 const NAME_HEIGHT: f32 = 20.0;
 /// Of each line in the title above a group.
 const TITLE_LINE: f32 = 17.0;
@@ -58,6 +62,11 @@ enum Cell {
 }
 
 pub type Scan = Result<Vec<(PathBuf, Mark)>, String>;
+
+/// What the button with the name of the folder says without one.
+pub const NO_FOLDER: &str = "Choose a folder";
+/// The list of places.
+const PLACES: &str = "places";
 
 /// Which photos are shown.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -136,7 +145,14 @@ pub enum EditsRequest {
 }
 
 pub struct Library {
+    pub places: Places,
+    /// Whether the list of places was open on the previous frame.
+    places_open: bool,
     folder: Option<PathBuf>,
+    /// Set when a folder could be read, until somebody asks.
+    opened: Option<PathBuf>,
+    /// Set while a folder is opened that may be gone, and is no loss then.
+    is_optional: bool,
     folder_id: u64,
     photos: Arc<Vec<PathBuf>>,
     /// Ratings of all photos.
@@ -174,7 +190,8 @@ pub struct Library {
     cells: Vec<Cell>,
     /// Cells that may hold a texture, in ascending order.
     kept: Vec<usize>,
-    scan: Option<mpsc::Receiver<Scan>>,
+    /// Also tells the folder, as it could be one of a photo.
+    scan: Option<mpsc::Receiver<(PathBuf, Scan)>>,
     error: Option<String>,
     thumbnails: Thumbnails,
     /// The photo in the main view.
@@ -195,7 +212,11 @@ pub struct Library {
 impl Library {
     pub fn new(ctx: &Context, cache: Option<PathBuf>, renderer: Option<Renderer>) -> Self {
         Self {
+            places: Places::new(None),
+            places_open: false,
             folder: None,
+            opened: None,
+            is_optional: false,
             folder_id: 0,
             photos: Arc::default(),
             marks: Vec::new(),
@@ -252,17 +273,34 @@ impl Library {
         }
     }
 
-    pub fn open(&mut self, ctx: &Context, folder: PathBuf, select: Option<PathBuf>) {
+    /// Opens a folder, or the folder of a photo. Whether it is there is only found out in the
+    /// background, as this can take long on a network. If it is gone and `is_optional`, no folder
+    /// is open afterwards.
+    pub fn open(&mut self, ctx: &Context, path: PathBuf, is_optional: bool) {
+        let is_photo = is_raw(&path) || jpeg::is_jpeg(&path) || merged::is_merged(&path);
+        let (folder, select) = match path.parent() {
+            Some(folder) if is_photo => (folder.to_owned(), Some(path)),
+            _ => (path, None),
+        };
         self.set_photos(Vec::new());
         self.error = None;
+        self.opened = None;
+        self.is_optional = is_optional;
         self.select_after_scan = select;
         self.folder = Some(folder.clone());
         let (sender, receiver) = mpsc::channel();
         self.scan = Some(receiver);
         let ctx = ctx.clone();
         thread::spawn(move || {
+            let result = share::connect(&folder);
+            let folder = match folder.parent() {
+                // Some other file.
+                Some(parent) if folder.is_file() => parent.to_owned(),
+                _ => folder,
+            };
+            let result = result.and_then(|()| scan(&folder));
             // Fails only if another folder was opened in the meantime.
-            let _ = sender.send(scan(&folder));
+            let _ = sender.send((folder, result));
             ctx.request_repaint();
         });
     }
@@ -311,8 +349,17 @@ impl Library {
     }
 
     fn receive(&mut self, ctx: &Context) {
-        if let Some(result) = self.scan.as_ref().and_then(|scan| scan.try_recv().ok()) {
+        let scanned = self.scan.as_ref().and_then(|scan| scan.try_recv().ok());
+        if let Some((folder, result)) = scanned {
             self.scan = None;
+            match result {
+                Err(_) if self.is_optional => self.folder = None,
+                Err(_) => {}
+                Ok(_) => {
+                    self.folder = Some(folder.clone());
+                    self.opened = Some(folder);
+                }
+            }
             match result {
                 Ok(photos) => {
                     self.set_photos(photos);
@@ -329,6 +376,7 @@ impl Library {
                     self.apply_filter();
                     self.scroll_to_selected = true;
                 }
+                Err(_) if self.is_optional => {}
                 Err(error) => self.error = Some(error),
             }
         }
@@ -369,6 +417,15 @@ impl Library {
         if uploads == UPLOADS_PER_FRAME {
             ctx.request_repaint();
         }
+    }
+
+    /// A folder that was opened, and could be read.
+    pub fn take_opened(&mut self) -> Option<PathBuf> {
+        self.opened.take()
+    }
+
+    pub fn toggle_places(ctx: &Context) {
+        Popup::toggle_id(ctx, PLACES.into());
     }
 
     /// Moves the selection, in photos and rows.
@@ -730,6 +787,15 @@ impl Library {
         Some((path, mark))
     }
 
+    /// The rating for a variant of this photo.
+    pub fn mark_of(&self, photo: &Path) -> Mark {
+        let index = self.photos.iter().position(|path| path == photo);
+        Mark {
+            stars: index.map_or(0, |index| self.marks[index].stars),
+            rejected: false,
+        }
+    }
+
     /// A photo and all variants of it.
     pub fn with_variants(&self, original: &Path) -> Vec<PathBuf> {
         let photos = self.photos.iter();
@@ -881,7 +947,7 @@ impl Library {
 
     /// Shows the panel; returns true if the user wants to open a folder. The
     /// shortcuts are for that, for the import and for the settings.
-    pub fn ui(&mut self, ui: &mut Ui, can_open: bool, shortcuts: [&str; 3]) -> bool {
+    pub fn ui(&mut self, ui: &mut Ui, can_open: bool, shortcuts: [&str; 3]) -> Option<Choice> {
         self.receive(ui.ctx());
         ui.spacing_mut().item_spacing.y = 8.0;
         let size = vec2(ui.available_width(), 32.0);
@@ -902,25 +968,16 @@ impl Library {
             gear.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Settings"));
             self.settings_requested |= gear.clicked();
             if is_wide {
-                // Half of what is left, so that both buttons are equally wide.
-                let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-                self.import_requested |= import_button(ui, width);
+                self.import_requested |= import_button(ui, 76.0);
             }
-            ui.add_enabled_ui(can_open, |ui| {
-                let button = Button::new(RichText::new("Open folder…").size(14.0));
-                ui.add_sized(ui.available_size(), button)
-                    .on_hover_text(open)
-                    .clicked()
-            })
-            .inner
+            self.place_button(ui)
         });
-        let open = row.inner;
+        let choice = self.show_places(&row.inner, can_open, open);
         if !is_wide {
             self.import_requested |= import_button(ui, size.x);
         }
-
-        if let Some(folder) = self.folder.clone() {
-            self.header(ui, &folder);
+        if self.folder.is_some() && !self.photos.is_empty() {
+            self.header(ui);
         }
 
         let message = if self.scan.is_some() {
@@ -928,7 +985,7 @@ impl Library {
         } else if let Some(error) = &self.error {
             Some(error.as_str())
         } else if self.folder.is_none() {
-            Some("Open a folder to see its photos")
+            Some("Choose a folder to see its photos")
         } else if self.photos.is_empty() {
             Some("No photos in this folder")
         } else if self.all_hidden() {
@@ -946,43 +1003,89 @@ impl Library {
         } else {
             self.grid(ui);
         }
-        open
+        choice
     }
 
-    /// The name of the folder, the number of photos, and what is shown of them.
-    fn header(&mut self, ui: &mut Ui, folder: &Path) {
-        let frame = Frame::new()
-            .fill(theme::panel())
-            .stroke(Stroke::new(1.0_f32, theme::outline()))
-            .corner_radius(6.0)
-            .inner_margin(Margin::symmetric(10, 6));
-        frame.show(ui, |ui| {
+    /// The name of the folder. Opens the list of places.
+    fn place_button(&self, ui: &mut Ui) -> Response {
+        let name = match &self.folder {
+            Some(folder) => share::name(folder),
+            None => NO_FOLDER.to_owned(),
+        };
+        let button = Button::new("").min_size(ui.available_size());
+        let is_open = Popup::is_id_open(ui.ctx(), PLACES.into());
+        let button = ui.add(button.selected(is_open));
+        button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
+        let area = button.rect.shrink2(vec2(10.0, 0.0));
+        let color = ui.style().interact(&button).text_color();
+        let mut job = LayoutJob::simple_singleline(name, FontId::proportional(15.0), color);
+        job.wrap = TextWrapping::truncate_at_width(area.width() - 18.0);
+        let text = ui.painter().layout_job(job);
+        let top = area.center().y - text.size().y / 2.0;
+        ui.painter().galley(pos2(area.left(), top), text, color);
+        ui.painter().text(
+            area.right_center(),
+            Align2::RIGHT_CENTER,
+            "⏷",
+            FontId::proportional(12.0),
+            theme::text_dim(),
+        );
+        let path = self.folder.as_deref().map(share::display);
+        let hint = path.map_or(String::new(), |path| path + "\n");
+        button.on_hover_text(format!("{hint}Switch to another folder (L)"))
+    }
+
+    fn show_places(&mut self, button: &Response, can_open: bool, open: &str) -> Option<Choice> {
+        let ctx = button.ctx.clone();
+        let is_open = Popup::is_id_open(&ctx, PLACES.into()) || button.clicked();
+        if is_open && !self.places_open {
+            self.places.refresh(&ctx, self.folder.as_deref());
+        }
+        let popup = Popup::menu(button)
+            .id(PLACES.into())
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .width(300.0);
+        let folder = self.folder.as_deref();
+        let shown = popup.show(|ui| {
+            ui.set_width(300.0);
+            self.places.list(ui, folder, can_open, open)
+        });
+        if shown.is_some() && !self.places_open {
+            ctx.memory_mut(|m| m.request_focus("places search".into()));
+        }
+        self.places_open = shown.is_some();
+        let choice = shown?.inner?;
+        Popup::close_id(&ctx, PLACES.into());
+        Some(choice)
+    }
+
+    /// What is shown of the photos, and how many there are.
+    fn header(&mut self, ui: &mut Ui) {
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            ui.set_width(ui.available_width());
-            // From the right, so that the name gets exactly what the number leaves.
-            let size = vec2(ui.available_width(), 20.0);
-            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                if !self.photos.is_empty() {
-                    self.count(ui);
-                    ui.add_space(4.0);
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let name = RichText::new(file_name(folder)).size(15.0);
-                    ui.add(Label::new(name).truncate())
-                        .on_hover_text(folder.display().to_string());
+            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+            if ui.available_width() < ONE_ROW {
+                let size = vec2(ui.available_width(), 18.0);
+                // Goes from right to left.
+                let layout = Layout::right_to_left(Align::Center);
+                ui.allocate_ui_with_layout(size, layout, |ui| self.count(ui));
+                // In narrow panels, the buttons are below each other.
+                ui.horizontal_wrapped(|ui| {
+                    self.filter_button(ui);
+                    self.group_button(ui);
                 });
-            });
-            if self.photos.is_empty() {
                 return;
             }
-            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
-            // In narrow panels, the buttons are below each other.
-            ui.horizontal_wrapped(|ui| {
-                self.filter_button(ui);
-                self.group_button(ui);
+            let size = vec2(ui.available_width(), 24.0);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                // Has more parts while photos are hidden, which must not close the menu of the filter.
+                ui.scope(|ui| self.count(ui));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    self.filter_button(ui);
+                    self.group_button(ui);
+                });
             });
         });
-        ui.add_space(4.0);
     }
 
     /// Tells how many photos there are, and stands out if some of them are hidden.
