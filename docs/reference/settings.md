@@ -14,6 +14,13 @@ Start
 :   "Open the last folder" shows the folder you used last when the app starts, if it
     still exists. On by default.
 
+## Connections
+
+Immich
+:   The address and the API key of your own [Immich](https://immich.app) server, to
+    [export photos to it](../guide/export.md#export-to-immich). "Test" checks both. The key
+    is kept in [its own file](files.md#immich).
+
 ## Storage
 
 Raw Power keeps some files so that photos open faster. "Clean" deletes them. Your

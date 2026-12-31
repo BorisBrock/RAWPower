@@ -1,9 +1,10 @@
-//! Exports photos on a background thread, one after the other.
+//! Exports photos on a background thread, one after the other, to files or to Immich.
 //!
 //! The dialog for it is in `export_dialog`, and the file formats in `encode`.
 
 use std::{
     collections::{HashSet, VecDeque},
+    ffi::OsString,
     fs, io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
@@ -20,7 +21,9 @@ use crate::{
     encode::{Format, encode},
     file_name,
     gpu::Renderer,
-    heal, info, raw,
+    heal,
+    immich::{self, Client, Connection, Error},
+    info, raw,
     resize::limited,
     sidecar::{self, Edits},
     tools::{DENOISE, GRAIN, GRAIN_SIZE, shader_values},
@@ -146,6 +149,14 @@ pub struct Options {
     pub folder: Option<PathBuf>,
     /// Name of a folder next to the photos; empty for the one of the photos.
     pub subfolder: String,
+    /// Sends the photos to Immich, instead of writing files.
+    pub immich: bool,
+    /// Whether `album` is used.
+    pub use_album: bool,
+    /// Name of the album in Immich.
+    pub album: String,
+    /// The folder with photos that `album` is meant for. Others get a new name.
+    pub album_folder: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -162,6 +173,10 @@ impl Default for Options {
             fixed_folder: false,
             folder: None,
             subfolder: "Exported".to_owned(),
+            immich: false,
+            use_album: true,
+            album: String::new(),
+            album_folder: None,
         }
     }
 }
@@ -198,6 +213,10 @@ impl Options {
             fixed_folder: flag("fixed_folder", default.fixed_folder),
             folder: text("folder").map(PathBuf::from),
             subfolder: text("subfolder").map_or(default.subfolder, str::to_owned),
+            immich: flag("immich", default.immich),
+            use_album: flag("use_album", default.use_album),
+            album: text("album").unwrap_or_default().to_owned(),
+            album_folder: text("album_folder").map(PathBuf::from),
         }
     }
 
@@ -221,11 +240,19 @@ impl Options {
             // Paths that are not valid Unicode have to be chosen again.
             "folder": self.folder.as_deref().and_then(Path::to_str),
             "subfolder": self.subfolder,
+            "immich": self.immich,
+            "use_album": self.use_album,
+            "album": self.album,
+            "album_folder": self.album_folder.as_deref().and_then(Path::to_str),
         })
     }
 
     /// Why nothing can be exported like this.
     pub fn problem(&self) -> Option<&'static str> {
+        if self.immich {
+            let is_missing = self.use_album && self.album.trim().is_empty();
+            return is_missing.then_some("Enter a name for the album");
+        }
         if self.fixed_folder {
             return self.folder.is_none().then_some("Choose a folder first");
         }
@@ -249,6 +276,16 @@ impl Options {
         }
     }
 
+    /// Without the extension.
+    fn stem(&self, photo: &Path) -> OsString {
+        let original = variants::original(photo);
+        let mut stem = (original.file_stem().unwrap_or(original.as_os_str())).to_owned();
+        if let Some(number) = variants::number(photo) {
+            stem.push(format!("-variant-{number}"));
+        }
+        stem
+    }
+
     pub fn long_edge(&self) -> Option<u32> {
         self.limit_size.then_some(self.long_edge)
     }
@@ -257,11 +294,7 @@ impl Options {
     /// the files of this export, which never replace each other.
     fn target(&self, photo: &Path, written: &HashSet<PathBuf>) -> Option<PathBuf> {
         let folder = self.folder_for(photo);
-        let original = variants::original(photo);
-        let mut stem = (original.file_stem().unwrap_or(original.as_os_str())).to_owned();
-        if let Some(number) = variants::number(photo) {
-            stem.push(format!("-variant-{number}"));
-        }
+        let stem = self.stem(photo);
         let with = |ending: &str| {
             let mut name = stem.clone();
             name.push(format!("{ending}.{}", self.format.extension()));
@@ -292,6 +325,8 @@ pub struct Job {
     pub photos: Vec<(PathBuf, Option<Edits>)>,
     pub options: Options,
     pub denoiser: Option<ExportDenoiser>,
+    /// Needed for Immich only.
+    pub connection: Option<Connection>,
 }
 
 /// How far the export is, for all jobs since it was last idle.
@@ -302,19 +337,30 @@ pub struct Status {
     pub total: usize,
     pub exported: usize,
     pub skipped: usize,
+    /// Photos that were in Immich already.
+    pub known: usize,
     /// Names of photos, and why they could not be exported.
     pub failed: Vec<(String, String)>,
     /// Name of the photo that is being worked on.
     pub current: String,
     /// How much of its noise has been removed, from 0 to 1.
     pub denoising: Option<f32>,
+    /// It is on its way to Immich.
+    pub is_sending: bool,
+    /// Why Immich cannot be used, and how many photos were left out because of that.
+    pub offline: Option<(String, usize)>,
+    /// Whether `Exporter::retry` would do something.
+    pub can_retry: bool,
     /// Where the last file is, whether it is new or not.
     pub folder: Option<PathBuf>,
+    /// Address of the page in Immich with the last photo.
+    pub page: Option<String>,
 }
 
 impl Status {
     pub fn finished(&self) -> usize {
-        self.exported + self.skipped + self.failed.len()
+        let left_out = self.offline.as_ref().map_or(0, |(_, count)| *count);
+        self.exported + self.skipped + self.known + self.failed.len() + left_out
     }
 }
 
@@ -326,6 +372,8 @@ struct State {
     /// All jobs before this one are cancelled.
     first_wanted: u64,
     status: Status,
+    /// What did not get to Immich.
+    retry: Vec<Job>,
     closed: bool,
 }
 
@@ -382,12 +430,31 @@ impl Exporter {
                 is_running: true,
                 ..Default::default()
             };
+            state.retry.clear();
         }
         state.status.total += job.photos.len();
         let number = state.next_job;
         state.next_job += 1;
         state.jobs.push_back((number, job));
         self.shared.wake.notify_all();
+    }
+
+    /// Exports again what did not get to Immich.
+    pub fn retry(&self, connection: &Connection) {
+        let jobs = {
+            let mut state = self.shared.lock();
+            if state.status.is_running {
+                return;
+            }
+            std::mem::take(&mut state.retry)
+        };
+        for job in jobs {
+            // The user may have corrected it.
+            self.add(Job {
+                connection: Some(connection.clone()),
+                ..job
+            });
+        }
     }
 
     /// Stops after the current photo.
@@ -413,6 +480,7 @@ impl Exporter {
         let mut state = self.shared.lock();
         if !state.status.is_running {
             state.status = Status::default();
+            state.retry.clear();
         }
     }
 }
@@ -466,8 +534,27 @@ fn run(shared: &Arc<Shared>, renderer: Option<&Renderer>, number: u64, job: Job)
             (photo, edits)
         })
         .collect();
+    let mut immich = match job.options.immich {
+        true => {
+            shared.update(|status| status.current = "Connecting to Immich".to_owned());
+            match Immich::connect(shared, number, job.connection.as_ref(), &job.options) {
+                Ok(immich) => Some(immich),
+                Err(error) => {
+                    let left = photos.into_iter().map(|(photo, edits)| (photo, edits.ok()));
+                    let left: Vec<_> = left.collect();
+                    let offline = Some((error, left.len()));
+                    return keep(shared, number, left, offline, job.options, job.denoiser);
+                }
+            }
+        }
+        false => None,
+    };
     let mut written = HashSet::new();
-    for (photo, edits) in photos {
+    let mut offline = None;
+    // Photos for another attempt.
+    let mut left = Vec::new();
+    let mut photos = photos.into_iter();
+    while let Some((photo, edits)) = photos.next() {
         if shared.should_stop(number) {
             return;
         }
@@ -475,7 +562,7 @@ fn run(shared: &Arc<Shared>, renderer: Option<&Renderer>, number: u64, job: Job)
         shared.update(|status| status.current.clone_from(&name));
         // Some unusual files make libraries panic; that must not end this thread.
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let edits = edits?;
+            let edits = edits.as_ref().map_err(String::clone)?;
             let renderer = renderer.ok_or("The graphics card cannot be used")?;
             let task = Task {
                 shared,
@@ -484,12 +571,22 @@ fn run(shared: &Arc<Shared>, renderer: Option<&Renderer>, number: u64, job: Job)
                 options: &job.options,
                 denoiser: job.denoiser.as_ref(),
             };
-            task.export(&photo, &edits, &written)
+            task.export(&photo, edits, &written, immich.as_mut())
         }))
-        .unwrap_or_else(|_| Err("This photo could not be exported".to_owned()));
+        .unwrap_or_else(|_| Err("This photo could not be exported".into()));
         let stopped = shared.should_stop(number);
         if stopped && result.is_err() {
             return;
+        }
+        if let Err(Error::Server(error)) = result {
+            // Including this one. Those that failed before are listed already.
+            offline = Some((error, photos.len() + 1));
+            left.push((photo, edits.ok()));
+            left.extend(photos.map(|(photo, edits)| (photo, edits.ok())));
+            break;
+        }
+        if immich.is_some() && result.is_err() {
+            left.push((photo.clone(), edits.ok()));
         }
         shared.update(|status| {
             if stopped && !status.is_cancelled {
@@ -497,20 +594,132 @@ fn run(shared: &Arc<Shared>, renderer: Option<&Renderer>, number: u64, job: Job)
                 return;
             }
             status.denoising = None;
+            status.is_sending = false;
             match result {
-                Ok(file) => {
-                    status.folder = Some(job.options.folder_for(&photo));
-                    match file {
-                        Some(file) => {
+                Ok(done) => {
+                    match &immich {
+                        Some(immich) => status.page = Some(immich.page()),
+                        None => status.folder = Some(job.options.folder_for(&photo)),
+                    }
+                    match done {
+                        Done::Written(file) => {
                             status.exported += 1;
                             written.insert(file);
                         }
-                        None => status.skipped += 1,
+                        Done::Skipped => status.skipped += 1,
+                        Done::Sent => status.exported += 1,
+                        Done::Known => status.known += 1,
                     }
                 }
-                Err(error) => status.failed.push((name, error)),
+                Err(error) => status.failed.push((name, error.text())),
             }
         });
+    }
+    keep(shared, number, left, offline, job.options, job.denoiser);
+}
+
+/// Remembers photos that did not get to Immich, for another attempt. `offline` is why Immich cannot
+/// be used, and how many of them were left out because of that.
+fn keep(
+    shared: &Shared,
+    number: u64,
+    photos: Vec<(PathBuf, Option<Edits>)>,
+    offline: Option<(String, usize)>,
+    options: Options,
+    denoiser: Option<ExportDenoiser>,
+) {
+    let mut state = shared.lock();
+    if photos.is_empty() || state.closed || number < state.first_wanted {
+        return;
+    }
+    if let Some((error, count)) = offline {
+        // Earlier jobs may have failed as well.
+        let before = state.status.offline.take().map_or(0, |(_, count)| count);
+        state.status.offline = Some((error, before + count));
+    }
+    state.status.denoising = None;
+    state.status.is_sending = false;
+    state.status.can_retry = true;
+    state.retry.push(Job {
+        photos,
+        options,
+        denoiser,
+        connection: None,
+    });
+    shared.ctx.request_repaint();
+}
+
+/// What has become of a photo.
+enum Done {
+    Written(PathBuf),
+    /// There is a file with this name.
+    Skipped,
+    Sent,
+    /// Immich had it already.
+    Known,
+}
+
+impl From<String> for Error {
+    fn from(error: String) -> Self {
+        Self::Request(error)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(error: &str) -> Self {
+        Self::Request(error.to_owned())
+    }
+}
+
+/// Where the photos of a job are sent to.
+struct Immich {
+    client: Client,
+    /// Its name, and its ID once it is known. It is created with the first photo, so that a failed
+    /// export leaves no empty one.
+    album: Option<(String, Option<String>)>,
+}
+
+impl Immich {
+    /// Fails before the first photo is developed, if none could be sent.
+    fn connect(
+        shared: &Arc<Shared>,
+        job: u64,
+        connection: Option<&Connection>,
+        options: &Options,
+    ) -> Result<Self, String> {
+        let connection = connection.ok_or("Immich is not set up")?;
+        let stop = {
+            let shared = shared.clone();
+            move || shared.should_stop(job)
+        };
+        let client = Client::new(connection, stop)?;
+        client.check(options.use_album).map_err(Error::text)?;
+        let mut album = None;
+        if options.use_album {
+            let albums = client.albums().map_err(Error::text)?;
+            let id = immich::find(&albums, &options.album).map(|album| album.id.clone());
+            album = Some((options.album.clone(), id));
+        }
+        Ok(Self { client, album })
+    }
+
+    fn page(&self) -> String {
+        let album = self.album.as_ref().and_then(|(_, id)| id.as_deref());
+        self.client.page(album)
+    }
+
+    fn send(&mut self, name: &str, bytes: &[u8], taken: Option<String>) -> Result<Done, Error> {
+        let photo = self.client.upload(name, bytes, taken)?;
+        match &mut self.album {
+            Some((_, Some(id))) => self.client.add_to_album(id, &photo.id)?,
+            Some((name, id)) => *id = Some(self.client.create_album(name, &photo.id)?),
+            None => {}
+        }
+        Ok(if photo.is_new {
+            Done::Sent
+        } else {
+            Done::Known
+        })
     }
 }
 
@@ -523,16 +732,17 @@ struct Task<'a> {
 }
 
 impl Task<'_> {
-    /// Returns the new file, or `None` if there was one already.
+    /// Writes a file, or sends it to `immich`.
     fn export(
         &self,
         photo: &Path,
         edits: &Edits,
         written: &HashSet<PathBuf>,
-    ) -> Result<Option<PathBuf>, String> {
+        immich: Option<&mut Immich>,
+    ) -> Result<Done, Error> {
         let options = self.options;
-        if options.target(photo, written).is_none() {
-            return Ok(None);
+        if immich.is_none() && options.target(photo, written).is_none() {
+            return Ok(Done::Skipped);
         }
         let mut pixels = raw::load(photo)?;
         heal::apply(&mut pixels.pixels, pixels.width, &edits.retouch);
@@ -578,12 +788,26 @@ impl Task<'_> {
             metadata.as_ref(),
         )?;
 
+        if let Some(immich) = immich {
+            self.shared.update(|status| {
+                status.denoising = None;
+                status.is_sending = true;
+            });
+            let stem = options.stem(photo);
+            let name = format!("{}.{}", stem.display(), options.format.extension());
+            let taken = metadata.and_then(|metadata| {
+                let exif = metadata.exif;
+                let offset = exif.offset_time_original.or(exif.offset_time);
+                immich::date(&exif.date_time_original?, offset.as_deref())
+            });
+            return immich.send(&name, &bytes, taken);
+        }
         // Somebody may have created the file in the meantime.
         let Some(file) = options.target(photo, written) else {
-            return Ok(None);
+            return Ok(Done::Skipped);
         };
         write(&file, &bytes).map_err(|error| format!("Could not write the file: {error}"))?;
-        Ok(Some(file))
+        Ok(Done::Written(file))
     }
 
     fn denoised(&self, photo: &Path) -> Result<crate::denoise::Image, String> {
@@ -627,6 +851,10 @@ mod tests {
             fixed_folder: true,
             folder: Some("/photos/web".into()),
             subfolder: String::new(),
+            immich: true,
+            use_album: false,
+            album: "Trip".to_owned(),
+            album_folder: Some("/photos/trip".into()),
             ..Default::default()
         };
         options.quality[1] = 75;
@@ -655,6 +883,11 @@ mod tests {
         assert!(fixed.problem().is_some());
         fixed.folder = Some("/photos".into());
         assert_eq!(fixed.problem(), None);
+        let mut immich = with("a/b");
+        immich.immich = true;
+        assert!(immich.problem().is_some(), "the album has no name");
+        immich.use_album = false;
+        assert_eq!(immich.problem(), None);
     }
 
     #[test]

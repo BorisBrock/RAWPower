@@ -12,7 +12,8 @@ use std::{
 
 use eframe::egui::{
     Align, Button, Context, CursorIcon, Frame, Id, Image, Key, Label, Layout, Margin, Modal,
-    Modifiers, RichText, ScrollArea, Sense, Stroke, Ui, WidgetInfo, WidgetType, vec2,
+    Modifiers, OpenUrl, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, WidgetInfo, WidgetType,
+    vec2,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +21,7 @@ use crate::{
     crop::ASPECTS,
     groups::Grouping,
     icon,
+    immich::{self, Client, Connection},
     theme::{self, Accent, Look, Theme},
     tools::{card, matches, search_field},
     workspace::Workspace,
@@ -29,6 +31,8 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// The start page of the help. The others are below it.
 pub const HELP: &str = "https://borisbrock.github.io/RawPower/";
 pub const FIRST_STEPS: &str = "start/first-steps/";
+/// How to connect to Immich.
+const IMMICH_HELP: &str = "guide/export/#set-it-up";
 /// Names and addresses of the pages the dialog links to.
 const HELP_PAGES: [(&str, &str); 4] = [
     ("All topics", ""),
@@ -40,17 +44,25 @@ const HELP_PAGES: [(&str, &str); 4] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Group {
     General,
+    Connections,
     Storage,
     Help,
     About,
 }
 
 impl Group {
-    const ALL: [Self; 4] = [Self::General, Self::Storage, Self::Help, Self::About];
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Connections,
+        Self::Storage,
+        Self::Help,
+        Self::About,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Connections => "Connections",
             Self::Storage => "Storage",
             Self::Help => "Help",
             Self::About => "About",
@@ -63,6 +75,7 @@ enum Content {
     Theme,
     Accent,
     ReopenFolder,
+    Immich,
     /// Position in `SettingsDialog::caches`.
     Cache(usize),
     Help,
@@ -78,7 +91,7 @@ struct Entry {
     content: Content,
 }
 
-const ENTRIES: [Entry; 9] = [
+const ENTRIES: [Entry; 10] = [
     Entry {
         name: "Theme",
         keywords: "appearance dark light mode color colour",
@@ -96,6 +109,12 @@ const ENTRIES: [Entry; 9] = [
         keywords: "startup launch reopen restore remember previous recent directory",
         group: Group::General,
         content: Content::ReopenFolder,
+    },
+    Entry {
+        name: "Immich",
+        keywords: "server upload export album api key address url connect account cloud nas",
+        group: Group::Connections,
+        content: Content::Immich,
     },
     Entry {
         name: "Thumbnails",
@@ -222,8 +241,21 @@ struct Cache {
 /// Position of a cache, its size, and why it could not be cleaned.
 type Measured = (usize, u64, Option<String>);
 
+/// Whether the connection to Immich works.
+enum Test {
+    Running(mpsc::Receiver<Result<String, String>>),
+    /// The version of the server, or what is wrong.
+    Done(Result<String, String>),
+}
+
 pub struct SettingsDialog {
     pub settings: Settings,
+    /// Not in `settings`, as the key is a secret and gets its own file.
+    pub immich: Connection,
+    immich_file: Option<PathBuf>,
+    /// As in the file.
+    saved_immich: Connection,
+    test: Option<Test>,
     /// Where the settings are saved.
     file: Option<PathBuf>,
     /// As on the previous frame, and when it last changed, if that is not saved yet.
@@ -256,6 +288,10 @@ impl SettingsDialog {
         };
         Self {
             settings: json.map_or_else(Settings::default, |json| Settings::from_json(&json)),
+            immich: Connection::default(),
+            immich_file: None,
+            saved_immich: Connection::default(),
+            test: None,
             file,
             last_workspace: None,
             workspace_changed: None,
@@ -284,6 +320,26 @@ impl SettingsDialog {
         }
     }
 
+    /// Uses the connection to Immich from `file`, and saves changes there.
+    pub fn load_immich(&mut self, file: PathBuf) {
+        self.immich = Connection::load(&file);
+        self.saved_immich = self.immich.clone();
+        self.immich_file = Some(file);
+    }
+
+    pub fn save_immich(&mut self) -> Result<(), String> {
+        if self.immich == self.saved_immich {
+            return Ok(());
+        }
+        // Not tried again on every frame if it fails.
+        self.saved_immich = self.immich.clone();
+        let Some(file) = &self.immich_file else {
+            return Ok(());
+        };
+        (self.immich.save(file))
+            .map_err(|error| format!("Could not save the connection to Immich: {error}"))
+    }
+
     pub fn is_open(&self) -> bool {
         self.is_open
     }
@@ -294,6 +350,12 @@ impl SettingsDialog {
         for index in 0..self.caches.len() {
             self.measure(ctx, index, false);
         }
+    }
+
+    /// Opens the page for Immich.
+    pub fn open_connections(&mut self, ctx: &Context) {
+        self.open(ctx);
+        self.group = Group::Connections;
     }
 
     /// Finds out the size of a cache in the background, maybe after cleaning it.
@@ -413,6 +475,10 @@ impl SettingsDialog {
         if modal.inner || modal.should_close() {
             self.is_open = false;
         }
+        // Not on every letter that is typed.
+        if !self.is_open || ctx.memory(|m| m.focused()).is_none() {
+            self.save_immich()?;
+        }
         if self.settings == before {
             return Ok(());
         }
@@ -525,6 +591,7 @@ impl SettingsDialog {
             Content::ReopenFolder => {
                 ui.checkbox(&mut self.settings.reopen_folder, "Open the last folder");
             }
+            Content::Immich => self.immich(ui),
             Content::Cache(index) => {
                 if self.cache(ui, index) {
                     self.measure(ui.ctx(), index, true);
@@ -558,6 +625,92 @@ impl SettingsDialog {
                     .on_hover_text(&issues);
             }
         }
+    }
+
+    fn immich(&mut self, ui: &mut Ui) {
+        ui.label(dim(
+            "Your own server for photos. Once it is set up, you can export to it.",
+        ));
+        let before = self.immich.clone();
+        let Connection { address, key } = &mut self.immich;
+        for (name, text, hint, is_secret) in [
+            ("Address", address, "photos.example.org", false),
+            ("API key", key, "", true),
+        ] {
+            ui.horizontal(|ui| {
+                let label = ui.allocate_ui_with_layout(
+                    vec2(60.0, 26.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(60.0);
+                        ui.label(name)
+                    },
+                );
+                let field = TextEdit::singleline(text)
+                    .hint_text(RichText::new(hint).color(theme::text_dim()))
+                    .background_color(theme::field())
+                    .password(is_secret)
+                    .desired_width(300.0);
+                ui.add(field).labelled_by(label.inner.id);
+            });
+        }
+        if self.immich != before {
+            self.test = None;
+        }
+        let url = self.immich.url();
+        if url.as_ref().is_some_and(|url| url.starts_with("http://")) {
+            let text = "Without encryption. Fine at home, but not over the internet.";
+            ui.label(dim(text).size(11.0));
+        }
+        if url.is_none() && !self.immich.address.trim().is_empty() {
+            let text = RichText::new("This is not a valid address").size(11.0);
+            ui.label(text.color(theme::accent()));
+        }
+        if let Some(Test::Running(receiver)) = &self.test
+            && let Ok(result) = receiver.try_recv()
+        {
+            self.test = Some(Test::Done(result));
+        }
+        ui.horizontal(|ui| {
+            let is_running = matches!(self.test, Some(Test::Running(_)));
+            let can_test = self.immich.is_complete() && !is_running;
+            if ui.add_enabled(can_test, Button::new("Test")).clicked() {
+                let connection = self.immich.clone();
+                let receiver = immich::in_background(ui.ctx(), move || {
+                    let client = Client::for_dialog(&connection)?;
+                    client.check(true).map_err(immich::Error::text)
+                });
+                self.test = Some(Test::Running(receiver));
+            }
+            let create = ui.add_enabled(url.is_some(), Button::new("Create a key…"));
+            if create.clicked()
+                && let Some(url) = &url
+            {
+                let page = format!("{url}/user-settings?isOpen=api-keys");
+                ui.ctx().open_url(OpenUrl::new_tab(page));
+            }
+        });
+        match &self.test {
+            None => {}
+            Some(Test::Running(_)) => {
+                ui.label(dim("Connecting…"));
+            }
+            Some(Test::Done(Ok(version))) => {
+                ui.label(format!("Connected to Immich {version}"));
+            }
+            Some(Test::Done(Err(error))) => {
+                ui.label(RichText::new(error).color(theme::accent()));
+            }
+        }
+        let rights = immich::RIGHTS.join(", ");
+        let text = format!(
+            "The key needs only these permissions: {rights}. It cannot be used to view, download \
+             or delete photos."
+        );
+        ui.label(dim(&text).size(11.0));
+        let address = format!("{HELP}{IMMICH_HELP}");
+        ui.hyperlink_to("How to create a key", &address)
+            .on_hover_text(&address);
     }
 
     /// Returns true if the user wants to clean it.

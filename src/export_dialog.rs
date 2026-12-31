@@ -4,17 +4,21 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
+    sync::mpsc::Receiver,
     thread,
 };
 
 use eframe::egui::{
     Align, Button, Context, DragValue, Frame, Key, Label, Layout, Margin, Modal, Modifiers,
-    ProgressBar, RichText, ScrollArea, TextEdit, TopBottomPanel, Ui, WidgetInfo, WidgetType, vec2,
+    OpenUrl, ProgressBar, RichText, ScrollArea, TextEdit, TopBottomPanel, Ui, WidgetInfo,
+    WidgetType, vec2,
 };
 
 use crate::{
     encode::Format,
-    export::{Choice, Exporter, LONG_EDGES, Options, Status, default_quality},
+    export::{Choice, Exporter, LONG_EDGES, Metadata, Options, Status, default_quality},
+    file_name,
+    immich::{self, Album, Client, Connection},
     resize::limited,
     slider::SettingSlider,
     theme,
@@ -40,6 +44,34 @@ pub enum Scope {
 pub enum Answer {
     Export(Scope),
     ChooseFolder,
+    SetUpImmich,
+}
+
+/// The albums in Immich, or why they are not known.
+type Albums = Result<Vec<Album>, String>;
+
+/// Fetched in the background, once the user wants to export to Immich.
+struct AlbumList {
+    /// Where they are from.
+    connection: Connection,
+    receiver: Receiver<Albums>,
+    albums: Option<Albums>,
+}
+
+impl AlbumList {
+    fn fetch(ctx: &Context, connection: &Connection) -> Self {
+        let server = connection.clone();
+        let receiver = immich::in_background(ctx, move || {
+            let client = Client::for_dialog(&server)?;
+            client.check(true).map_err(immich::Error::text)?;
+            client.albums().map_err(immich::Error::text)
+        });
+        Self {
+            connection: connection.clone(),
+            receiver,
+            albums: None,
+        }
+    }
 }
 
 pub struct ExportDialog {
@@ -49,6 +81,7 @@ pub struct ExportDialog {
     draft: Option<Options>,
     /// Starts with a single photo each time, as exporting all takes long.
     scope: Scope,
+    albums: Option<AlbumList>,
     /// Where the options are saved.
     file: Option<PathBuf>,
 }
@@ -62,6 +95,7 @@ impl ExportDialog {
             options: json.map_or_else(Options::default, |json| Options::from_json(&json)),
             draft: None,
             scope: Scope::Current,
+            albums: None,
             file,
         }
     }
@@ -73,6 +107,8 @@ impl ExportDialog {
     pub fn open(&mut self) {
         self.draft = Some(self.options.clone());
         self.scope = Scope::Current;
+        // There may be new ones.
+        self.albums = None;
     }
 
     /// Where choosing a folder starts.
@@ -104,14 +140,35 @@ impl ExportDialog {
     }
 
     /// Shows the dialog if it is open. `shown` is the number of photos in the
-    /// list, and whether these are all. `size` is the one of the current photo.
+    /// list, and whether these are all. `size` is the one of the current photo, and
+    /// `folder` the one it is in.
     pub fn show(
         &mut self,
         ctx: &Context,
         shown: (usize, bool),
         size: Option<[u32; 2]>,
+        folder: Option<&Path>,
+        connection: &Connection,
     ) -> Option<Answer> {
         let options = self.draft.as_mut()?;
+        let is_connected = connection.is_complete();
+        if options.immich
+            && options.album_folder.as_deref() != folder
+            && let Some(folder) = folder
+        {
+            options.album = file_name(folder);
+            options.album_folder = Some(folder.to_owned());
+        }
+        if options.immich && options.use_album && is_connected {
+            let list = self.albums.take();
+            let list = list.filter(|list| list.connection == *connection);
+            let mut list = list.unwrap_or_else(|| AlbumList::fetch(ctx, connection));
+            if let Ok(albums) = list.receiver.try_recv() {
+                list.albums = Some(albums);
+            }
+            self.albums = Some(list);
+        }
+        let albums = self.albums.as_ref().and_then(|list| list.albums.as_ref());
         // Otherwise, Enter belongs to a text field or a button.
         let enter = ctx.memory(|m| m.focused()).is_none()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
@@ -119,7 +176,11 @@ impl ExportDialog {
             .fill(theme::background())
             .inner_margin(Margin::same(16));
         let scope = &mut self.scope;
-        let (mut confirmed, mut cancelled, mut choose) = (enter, false, false);
+        let (mut confirmed, mut cancelled, mut choose) = (enter, false, None);
+        let problem = |options: &Options| match options.immich && !is_connected {
+            true => Some("Set up Immich first"),
+            false => options.problem(),
+        };
         let modal = Modal::new("export".into()).frame(frame).show(ctx, |ui| {
             ui.set_width(WIDTH);
             ui.spacing_mut().item_spacing.y = 10.0;
@@ -131,7 +192,7 @@ impl ExportDialog {
                 .show(ui, |ui| {
                     card(ui, |ui| photos(ui, scope, shown));
                     card(ui, |ui| picture(ui, options, size));
-                    card(ui, |ui| choose = files(ui, options));
+                    card(ui, |ui| choose = target(ui, options, is_connected, albums));
                 });
             let layout = Layout::right_to_left(Align::Center);
             ui.allocate_ui_with_layout(vec2(WIDTH, 26.0), layout, |ui| {
@@ -145,7 +206,7 @@ impl ExportDialog {
                 };
                 let text = RichText::new(name).color(theme::on_accent());
                 let button = Button::new(text).fill(theme::accent());
-                let problem = options.problem();
+                let problem = problem(options);
                 confirmed |= ui.add_enabled(problem.is_none(), button).clicked();
                 cancelled = ui.button("Cancel").on_hover_text("Esc").clicked();
                 if let Some(problem) = problem {
@@ -153,10 +214,10 @@ impl ExportDialog {
                 }
             });
         });
-        if choose {
-            return Some(Answer::ChooseFolder);
+        if choose.is_some() {
+            return choose;
         }
-        if confirmed && options.problem().is_none() {
+        if confirmed && problem(options).is_none() {
             self.options = options.clone();
             self.draft = None;
             return Some(Answer::Export(self.scope));
@@ -291,6 +352,79 @@ fn picture(ui: &mut Ui, options: &mut Options, size: Option<[u32; 2]>) {
     });
 }
 
+/// Where the photos go. Returns what the user has to do elsewhere.
+fn target(
+    ui: &mut Ui,
+    options: &mut Options,
+    is_connected: bool,
+    albums: Option<&Albums>,
+) -> Option<Answer> {
+    let mut answer = None;
+    row(ui, "Export to", |ui| {
+        let targets = [(false, "Folder"), (true, "Immich")];
+        choices(ui, &mut options.immich, &targets);
+        if options.immich && !is_connected {
+            ui.horizontal(|ui| {
+                ui.label(dim("Immich is not connected yet."));
+                if ui.button("Set up…").clicked() {
+                    answer = Some(Answer::SetUpImmich);
+                }
+            });
+        }
+    });
+    if options.immich {
+        row(ui, "Album", |ui| album(ui, options, is_connected, albums));
+    } else if files(ui, options) {
+        answer = Some(Answer::ChooseFolder);
+    }
+    row(ui, "Camera data", |ui| {
+        choose(ui, "Camera data", &mut options.metadata);
+        if options.immich && options.metadata == Metadata::Nothing {
+            let text = "Immich will sort the photos by the time of the export";
+            ui.label(dim(text).size(11.0));
+        }
+    });
+    answer
+}
+
+fn album(ui: &mut Ui, options: &mut Options, is_connected: bool, albums: Option<&Albums>) {
+    ui.horizontal(|ui| {
+        for (use_album, name, long_name) in [
+            (false, "None", "Album: None"),
+            (true, "Album", "Album: By name"),
+        ] {
+            let selected = options.use_album == use_album;
+            let button = ui.add(Button::new(name).selected(selected));
+            button.widget_info(|| {
+                WidgetInfo::selected(WidgetType::Button, true, selected, long_name)
+            });
+            if button.clicked() {
+                options.use_album = use_album;
+            }
+        }
+        if options.use_album {
+            let field = TextEdit::singleline(&mut options.album)
+                .hint_text(RichText::new("Name").color(theme::text_dim()))
+                .background_color(theme::field())
+                .desired_width(240.0);
+            ui.add(field);
+        }
+    });
+    if !options.use_album || !is_connected || options.album.trim().is_empty() {
+        return;
+    }
+    let text = match albums {
+        None => dim("Looking for your albums…"),
+        Some(Err(error)) => RichText::new(error).color(theme::accent()),
+        Some(Ok(albums)) => dim(match immich::find(albums, &options.album) {
+            Some(Album { count: 1, .. }) => "Adds to your album with 1 photo".to_owned(),
+            Some(album) => format!("Adds to your album with {} photos", album.count),
+            None => "Will be created".to_owned(),
+        }),
+    };
+    ui.label(text.size(11.0));
+}
+
 /// Returns true if the user wants to choose a folder.
 fn files(ui: &mut Ui, options: &mut Options) -> bool {
     let mut choose_folder = false;
@@ -323,14 +457,11 @@ fn files(ui: &mut Ui, options: &mut Options) -> bool {
     row(ui, "Existing files", |ui| {
         choose(ui, "Existing files", &mut options.existing);
     });
-    row(ui, "Camera data", |ui| {
-        choose(ui, "Camera data", &mut options.metadata);
-    });
     choose_folder
 }
 
 /// Shows the progress and result of the export at the bottom of a panel.
-pub fn status(ui: &mut Ui, exporter: &Exporter) {
+pub fn status(ui: &mut Ui, exporter: &Exporter, connection: &Connection) {
     let status = exporter.status();
     if status.total == 0 {
         return;
@@ -347,7 +478,7 @@ pub fn status(ui: &mut Ui, exporter: &Exporter) {
                 if status.is_running {
                     running(ui, exporter, &status);
                 } else {
-                    finished(ui, exporter, &status);
+                    finished(ui, exporter, &status, connection);
                 }
             });
         });
@@ -380,13 +511,14 @@ fn running(ui: &mut Ui, exporter: &Exporter, status: &Status) {
     let progress = (status.finished() as f32 + part) / status.total as f32;
     ui.add(ProgressBar::new(progress).desired_height(6.0));
     let text = match status.denoising {
+        _ if status.is_sending => format!("{} · Sending", status.current),
         Some(_) => format!("{} · Denoising", status.current),
         None => status.current.clone(),
     };
     ui.add(Label::new(dim(text).size(11.0)).truncate());
 }
 
-fn finished(ui: &mut Ui, exporter: &Exporter, status: &Status) {
+fn finished(ui: &mut Ui, exporter: &Exporter, status: &Status, connection: &Connection) {
     let title = match status.exported {
         1 => "1 photo exported".to_owned(),
         count => format!("{count} photos exported"),
@@ -398,6 +530,14 @@ fn finished(ui: &mut Ui, exporter: &Exporter, status: &Status) {
     if status.skipped > 0 {
         let text = format!("{} skipped, as the files exist", status.skipped);
         ui.label(dim(text).size(11.0));
+    }
+    if status.known > 0 {
+        let text = format!("{} already in Immich", status.known);
+        ui.label(dim(text).size(11.0));
+    }
+    if let Some((error, count)) = &status.offline {
+        ui.label(RichText::new(error).size(11.0).color(theme::accent()));
+        ui.label(dim(format!("{count} not sent")).size(11.0));
     }
     for (name, error) in status.failed.iter().take(MAX_ERRORS) {
         let text = RichText::new(format!("{name}: {error}")).size(11.0);
@@ -413,7 +553,15 @@ fn finished(ui: &mut Ui, exporter: &Exporter, status: &Status) {
         ui.label(RichText::new(text).size(11.0).color(theme::accent()))
             .on_hover_text(names.join("\n"));
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        if status.can_retry && ui.button("Try again").clicked() {
+            exporter.retry(connection);
+        }
+        if let Some(page) = &status.page
+            && ui.button("Open Immich").on_hover_text(page).clicked()
+        {
+            ui.ctx().open_url(OpenUrl::new_tab(page));
+        }
         if let Some(folder) = &status.folder
             && ui.button("Show folder").clicked()
         {

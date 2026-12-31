@@ -23,6 +23,7 @@ mod heal;
 mod highlights;
 mod histogram;
 mod icon;
+mod immich;
 mod import;
 mod import_dialog;
 mod info;
@@ -559,7 +560,7 @@ impl App {
             .width_range(170.0..=max_width.max(170.0))
             .frame(panel)
             .show(ctx, |ui| {
-                export_dialog::status(ui, &self.exporter);
+                export_dialog::status(ui, &self.exporter, &self.settings.immich);
                 self.show_dust_status(ui);
                 self.show_paste_status(ui);
                 self.show_merge_status(ui);
@@ -574,6 +575,8 @@ impl App {
         if self.library.take_settings_request() {
             self.settings.open(ctx);
         }
+        // Even if it closes now, as the same key could close the next dialog, too.
+        let in_settings = self.settings.is_open();
         if let Err(error) = self.settings.show(ctx) {
             self.warning = Some(error);
         }
@@ -613,7 +616,8 @@ impl App {
         if self.library.take_export_request() {
             self.open_export();
         }
-        let choose_folder = self.show_export_dialog(ctx) && can_open;
+        // It opens the settings for Immich, and comes back after them.
+        let choose_folder = !in_settings && self.show_export_dialog(ctx) && can_open;
         let import_pick = self.show_import_dialog(ctx).filter(|_| can_open);
         self.show_close_dialog(ctx);
         // While a folder is being read, the last photos are kept.
@@ -732,10 +736,15 @@ impl App {
             let crop = self.crop.unwrap_or(Crop::WHOLE);
             crop.to_pixels(size).1
         });
-        let answer = self
-            .export_dialog
-            .show(ctx, self.library.shown_count(), size);
+        let answer = self.export_dialog.show(
+            ctx,
+            self.library.shown_count(),
+            size,
+            current.parent(),
+            &self.settings.immich,
+        );
         match answer {
+            Some(Answer::SetUpImmich) => self.settings.open_connections(ctx),
             Some(Answer::ChooseFolder) => return true,
             Some(Answer::Export(scope)) => self.export(current, scope),
             None => {}
@@ -774,6 +783,7 @@ impl App {
             photos: photos.into_iter().map(with_edits).collect(),
             options: self.export_dialog.options.clone(),
             denoiser: self.denoiser.as_ref().map(Denoiser::for_export),
+            connection: Some(self.settings.immich.clone()),
         });
     }
 
@@ -3138,8 +3148,10 @@ impl eframe::App for App {
         self.finish_crop(Some(Action::Done));
         self.receive_paste(true);
         self.save();
-        if let Err(error) = self.settings.save_workspace() {
-            eprintln!("{error}");
+        for result in [self.settings.save_workspace(), self.settings.save_immich()] {
+            if let Err(error) = result {
+                eprintln!("{error}");
+            }
         }
     }
 }
@@ -3207,7 +3219,10 @@ fn main() -> eframe::Result {
     let (thumbnails, denoised) = (files.thumbnails, files.denoised);
     let file = dirs::config_dir().map(|dir| dir.join("raw-power/settings.json"));
     let caches = [thumbnails.clone(), denoised.clone(), files.merged.clone()];
-    let settings = SettingsDialog::new(file, caches);
+    let mut settings = SettingsDialog::new(file, caches);
+    if let Some(folder) = dirs::config_dir() {
+        settings.load_immich(folder.join("raw-power/immich.json"));
+    }
     merged::set_cache(files.merged);
     let workspace = settings.settings.workspace;
     let options = eframe::NativeOptions {

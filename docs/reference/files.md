@@ -72,6 +72,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings | `~/.config/raw-power/settings.json` |
     | Arrangement of the tools | `~/.config/raw-power/tools.json` |
     | Settings for the export | `~/.config/raw-power/export.json` |
+    | Connection to Immich | `~/.config/raw-power/immich.json` |
     | Folder for imports | `~/.config/raw-power/import.json` |
     | Last folder | `~/.config/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/.config/raw-power/app.lock` |
@@ -88,6 +89,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings | `%APPDATA%\raw-power\settings.json` |
     | Arrangement of the tools | `%APPDATA%\raw-power\tools.json` |
     | Settings for the export | `%APPDATA%\raw-power\export.json` |
+    | Connection to Immich | `%APPDATA%\raw-power\immich.json` |
     | Folder for imports | `%APPDATA%\raw-power\import.json` |
     | Last folder | `%APPDATA%\raw-power\last-folder.txt` |
     | Tells AI agents that the app is open | `%APPDATA%\raw-power\app.lock` |
@@ -104,6 +106,7 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
     | Settings | `~/Library/Application Support/raw-power/settings.json` |
     | Arrangement of the tools | `~/Library/Application Support/raw-power/tools.json` |
     | Settings for the export | `~/Library/Application Support/raw-power/export.json` |
+    | Connection to Immich | `~/Library/Application Support/raw-power/immich.json` |
     | Folder for imports | `~/Library/Application Support/raw-power/import.json` |
     | Last folder | `~/Library/Application Support/raw-power/last-folder.txt` |
     | Tells AI agents that the app is open | `~/Library/Application Support/raw-power/app.lock` |
@@ -116,3 +119,9 @@ edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
 You can delete any of these while the app is closed. It then starts with the
 default settings, or makes the files again. The networks have to be downloaded again. The LUTs
 have to be imported again.
+
+## Immich
+
+`immich.json` contains the address of your [Immich](../guide/export.md#export-to-immich) server and the
+API key in plain text. On Linux and macOS, only your user account can read it. Do not share this file,
+and delete the key in Immich if somebody else got it.

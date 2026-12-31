@@ -105,6 +105,28 @@ Only a part of the object is selected
 :   See [above](#my-edits-are-gone). Such photos are not exported, as their edits would
     be missing.
 
+"Immich cannot be reached"
+:   Check that the server runs, and that its address opens in your browser. Then click "Try
+    again".
+
+"There is no Immich at this address"
+:   Something else answers there. Copy the address from your browser, without what follows
+    the name and the number, such as `/photos`.
+
+"Immich does not accept the API key", or "The API key lacks"
+:   Create a new key with all
+    [permissions](../guide/export.md#set-it-up), and enter it in the settings.
+
+"The address forwards to another one"
+:   Enter the address that your browser shows after opening it. Often, only `https://` is
+    missing.
+
+"The file is too large for the server"
+:   A proxy in front of Immich limits the size. Raise its limit, or export smaller files.
+
+"It is in the trash of Immich"
+:   Exactly this photo was deleted there. Restore it, or empty the trash and export it again.
+
 An app cannot open the file
 :   Many apps do not know JPEG XL and AVIF yet. Use JPEG instead.
 

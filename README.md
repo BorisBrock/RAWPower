@@ -43,12 +43,13 @@ and pimples vanish with a click. See [Remove spots and objects](https://borisbro
 - [Merging](https://borisbrock.github.io/RawPower/guide/merge/): HDR, focus stacks, stars and panoramas
 - [Sorting](https://borisbrock.github.io/RawPower/guide/rate/): stars, filters and groups of similar photos
 - [Variants](https://borisbrock.github.io/RawPower/guide/variants/): several edits of one photo, without copying the file
-- [Export](https://borisbrock.github.io/RawPower/guide/export/): JPEG, JPEG XL, AVIF, TIFF and PNG, one photo or all of them
+- [Export](https://borisbrock.github.io/RawPower/guide/export/): JPEG, JPEG XL, AVIF, TIFF and PNG, one photo or all of them, also to your own [Immich](https://immich.app) server
 - [AI agents](https://borisbrock.github.io/RawPower/guide/ai-agents/): an MCP server, with which Claude, Codex and others can edit a folder
 
 Your originals are never changed: the edits are in a small file next to each photo. The neural
 networks are downloaded when you first need them, and run on your own computer. Raw Power never
-uploads your photos. Only if you connect an AI agent, it sends small pictures to its provider.
+uploads your photos, unless you export them to your own Immich server. Only if you connect an AI
+agent, it sends small pictures to its provider.
 
 ## Install
 

@@ -172,6 +172,14 @@ pub fn download(
     result.map_err(|error| format!("The download failed: {error}"))
 }
 
+/// Encrypted connections, with the certificates that the system trusts.
+pub fn tls() -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build()
+}
+
 fn fetch(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result<(), String> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder).map_err(|e| e.to_string())?;
@@ -180,12 +188,7 @@ fn fetch(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result
         .config()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_per_read(Some(Duration::from_secs(30)))
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build(),
-        )
+        .tls_config(tls())
         .build()
         .call()
         .map_err(|e| e.to_string())?;

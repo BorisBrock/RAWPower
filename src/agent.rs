@@ -708,6 +708,7 @@ impl Agent {
                 photos: photos.into_iter().map(|photo| (photo, None)).collect(),
                 options,
                 denoiser,
+                connection: None,
             });
         }
         let note = "Ask export_status until it is done. The export stops if you disconnect before.";

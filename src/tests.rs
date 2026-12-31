@@ -30,6 +30,7 @@ use crate::{
     groups::Grouping,
     heal::{Method, Spot, Spots, to_units},
     histogram::Histogram,
+    immich,
     import_dialog::ImportDialog,
     info::Info,
     layers::{BACKGROUND, LayerId, Shape, Stack},
@@ -5757,6 +5758,198 @@ fn all_shown_photos_can_be_exported_and_problems_are_listed() {
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert!(h.query_by_label("0 photos exported").is_none());
+}
+
+#[test]
+fn immich_is_set_up_from_the_export() {
+    let folder = rating_folder("export-immich");
+    let file = folder.0.join("config/immich.json");
+    let server = immich::fake::Server::start();
+    server.state().albums = vec![("Trip".to_owned(), vec!["a".to_owned(), "b".to_owned()])];
+    let mut h = app(0.0);
+    h.state_mut().settings.load_immich(file.clone());
+    open_photos(&mut h, &folder);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(5);
+    h.get_by_label("Immich").click();
+    h.run_steps(3);
+    // Nothing can be sent yet.
+    h.get_by_label("Set up Immich first");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().export_dialog.is_open());
+    h.get_by_label("Set up…").click();
+    h.run_steps(5);
+    assert!(h.state().settings.is_open());
+
+    h.state_mut().settings.immich = server.connection.clone();
+    h.run_steps(3);
+    h.get_by_label("Test").click();
+    h.run_steps(3);
+    let start = Instant::now();
+    while h.query_by_label("Connected to Immich 4.1.2").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(30), "timeout");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(5);
+    assert!(!h.state().settings.is_open());
+    assert_eq!(immich::Connection::load(&file), server.connection);
+
+    // The export is still there, and knows the albums.
+    assert!(h.state().export_dialog.is_open());
+    let start = Instant::now();
+    while h.query_by_label("Will be created").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(30), "timeout");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let options = h.state().export_dialog.options.clone();
+    assert!(options.immich && options.use_album);
+    assert_eq!(options.album, crate::file_name(&folder.0));
+    assert_eq!(options.album_folder.as_ref(), Some(&folder.0));
+
+    // The tests run without a graphics card.
+    wait_until(&mut h, |app| !app.exporter.is_running());
+    h.run_steps(3);
+    assert_eq!(h.state().exporter.status().failed.len(), 1);
+    assert_eq!(server.state().albums.len(), 1, "no empty album is left");
+
+    // It fails at once if the key does not work any more, and then once more.
+    h.state_mut().settings.immich.key = "wrong".to_owned();
+    for _ in 0..2 {
+        h.get_by_label("Try again").click();
+        h.run_steps(3);
+        wait_until(&mut h, |app| !app.exporter.is_running());
+        h.run_steps(3);
+        let status = h.state().exporter.status();
+        assert_eq!((status.total, status.finished()), (1, 1));
+        assert_eq!(status.offline.as_ref().unwrap().1, 1);
+        h.get_by_label("Immich does not accept the API key");
+    }
+
+    // An existing album is found by its name.
+    h.state_mut().settings.immich = server.connection.clone();
+    h.state_mut().export_dialog.options.album = "Trip".to_owned();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(3);
+    let start = Instant::now();
+    while h
+        .query_by_label("Adds to your album with 2 photos")
+        .is_none()
+    {
+        assert!(start.elapsed() < Duration::from_secs(30), "timeout");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore]
+fn photos_are_exported_to_immich() {
+    let folder = rating_folder("export-immich-gpu");
+    let picture = image::RgbImage::from_pixel(60, 40, image::Rgb([90, 120, 150]));
+    for name in ["a.jpg", "b.jpg"] {
+        write_jpeg(&folder.0.join(name), &picture, Vec::new());
+    }
+    let photos = || {
+        ["a.jpg", "b.jpg"]
+            .map(|name| (folder.0.join(name), None))
+            .to_vec()
+    };
+    let server = immich::fake::Server::start();
+    let options = Options {
+        immich: true,
+        album: "Trip".to_owned(),
+        ..Default::default()
+    };
+    let mut h = gpu_harness(None);
+    let run = |options: &Options| {
+        let exporter = &h.state().exporter;
+        exporter.add(crate::export::Job {
+            photos: photos(),
+            options: options.clone(),
+            denoiser: None,
+            connection: Some(server.connection.clone()),
+        });
+        wait_for(exporter);
+        exporter.status()
+    };
+    fn wait_for(exporter: &crate::export::Exporter) {
+        while exporter.is_running() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    // The same picture twice is only one photo in Immich.
+    let status = run(&options);
+    assert_eq!((status.exported, status.known), (1, 1), "{status:?}");
+    assert!(status.page.unwrap().ends_with("/albums/album-0"));
+    assert_eq!(
+        server.state().albums,
+        [("Trip".to_owned(), vec!["photo-0".to_owned()])]
+    );
+    assert!(!folder.0.join("Exported").exists());
+    let uploads = |server: &immich::fake::Server| {
+        let state = server.state();
+        let all = state
+            .requests
+            .iter()
+            .filter(|(name, _)| name == "POST assets");
+        all.map(|(_, body)| body.clone()).collect::<Vec<_>>()
+    };
+    let sent = uploads(&server);
+    let sent = image::load_from_memory(immich::fake::file(&sent[0])).unwrap();
+    assert_eq!((sent.width(), sent.height()), (60, 40));
+
+    // Without a connection, the rest is not even tried, but can be later.
+    let small = Options {
+        limit_size: true,
+        long_edge: 100,
+        use_album: false,
+        format: Format::Png,
+        ..options
+    };
+    server.state().refuse = Some(403);
+    let status = run(&small);
+    assert_eq!(status.offline.as_ref().unwrap().1, 2, "{status:?}");
+    assert_eq!((status.total, status.finished()), (2, 2));
+    assert_eq!(uploads(&server).len(), 2);
+    assert!(status.can_retry);
+    server.state().refuse = None;
+    let exporter = &h.state().exporter;
+    exporter.retry(&server.connection);
+    wait_for(exporter);
+    let status = exporter.status();
+    assert_eq!(
+        (status.exported, status.known, status.can_retry),
+        (1, 1, false)
+    );
+    assert_eq!(status.offline, None);
+
+    // Pictures of the dialogs, in target/.
+    open_photos(&mut h, &folder);
+    h.state_mut().settings.immich = server.connection.clone();
+    h.state_mut().export_dialog.options.immich = true;
+    h.run_steps(5);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (h.render().unwrap().save("target/immich-export.png")).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().settings.open_connections(&ctx);
+    h.run_steps(5);
+    h.get_by_label("Test").click();
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (h.render().unwrap().save("target/immich-settings.png")).unwrap();
 }
 
 #[test]
