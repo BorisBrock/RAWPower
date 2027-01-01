@@ -1,6 +1,7 @@
 # Concept: Auto adjust
 
 > **Step 1 is implemented:** the button "Auto adjust" above the photo, and the key A.
+> A possible successor that learns from experts is in [auto-adjust-learned.md](auto-adjust-learned.md).
 
 A button that gives a good starting point: it sets the tone and color sliders and the
 vignette, and the user goes on from there.

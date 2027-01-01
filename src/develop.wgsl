@@ -860,7 +860,7 @@ fn from_cones(cones: vec3f) -> vec3f {
 }
 
 // How many stops darker (or brighter) highlights make an area, which is this many stops
-// brighter than 1. The same as in auto.rs.
+// brighter than 1.
 fn highlight_change(area: f32) -> f32 {
     let full = 1.5 * value(HIGHLIGHTS);
     var change = full * smoothstep(0.5, 1.0, tone(vec3f(exp2(area))));

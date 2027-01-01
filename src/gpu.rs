@@ -94,7 +94,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// Size of the area whose average is the picked color. Its rows need no filling up.
 const PICKED: [u32; 2] = [16, 16];
 /// Size of the small copy for `Renderer::measure`. Its rows need no filling up either.
-const MEASURED: [u32; 2] = [64, 48];
+pub const MEASURED: [u32; 2] = [64, 48];
 
 /// What to draw. The numbers are also in `develop.wgsl`.
 #[derive(Clone, Copy, PartialEq, Debug)]

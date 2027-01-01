@@ -3,7 +3,8 @@
 use std::{
     f32::consts::TAU,
     fs,
-    path::PathBuf,
+    io::Write,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -20,7 +21,7 @@ use rayon::prelude::*;
 
 use crate::{
     App,
-    auto::{ADJUSTED, Adjustment},
+    auto::STYLES,
     brush::{Brush, Strokes},
     color_editor::{ColorEdit, MAX_EDITS},
     crop::Crop,
@@ -8483,47 +8484,98 @@ fn exposed_photo(stops: f32) -> Photo {
     }
 }
 
-fn auto_adjust(h: &mut Harness<'_, App>) {
-    press(h, Key::A);
-    for _ in 0..50 {
-        h.step();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+/// Opens the menu with the styles, and waits until they are known.
+fn open_styles(h: &mut Harness<'_, App>) {
+    h.key_press(Key::A);
+    wait_until(h, |app| app.styles.is_some());
+    h.run_steps(3);
+}
+
+fn auto_adjust(h: &mut Harness<'_, App>, style: usize) {
+    open_styles(h);
+    h.get_by_label(STYLES[style].name).click();
+    h.run_steps(3);
 }
 
 #[test]
 #[ignore]
 fn auto_adjust_corrects_the_exposure_in_one_step() {
-    for (stops, range) in [(-2.5, 1.0..2.6), (0.3, 0.0..0.3), (2.0, -2.5..-0.5)] {
+    for stops in [-2.5, 2.0] {
         let mut h = gpu_app(&exposed_photo(stops));
+        let original = pixel(&mut h, 0.5, 0.5)[0];
         // These are replaced, and all others stay.
-        h.state_mut().values[2] = 30.0;
+        h.state_mut().values[crate::tools::BRIGHTNESS] = 100.0;
         h.state_mut().values[CLARITY] = 10.0;
         h.run_steps(3);
         let before = h.state().values;
-        auto_adjust(&mut h);
-        let adjusted = h.state().values;
-        assert!(range.contains(&adjusted[0]), "{stops}: {}", adjusted[0]);
-        assert_eq!((adjusted[2], adjusted[CLARITY]), (0.0, 10.0));
+        for style in 0..STYLES.len() {
+            auto_adjust(&mut h, style);
+            let adjusted = h.state().values;
+            let shown = pixel(&mut h, 0.5, 0.5)[0];
+            match stops < 0.0 {
+                true => assert!(shown > original + 20, "{shown}, {original}"),
+                false => assert!(shown < original, "{shown}, {original}"),
+            }
+            assert!(adjusted[crate::tools::BRIGHTNESS] != 100.0);
+            assert_eq!(adjusted[CLARITY], 10.0);
 
-        // Always from the same start.
-        auto_adjust(&mut h);
-        assert_eq!(h.state().values, adjusted);
-        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-        h.run_steps(3);
-        assert_eq!(h.state().values, before);
-
-        h.get_by_label("Auto").click();
-        auto_adjust(&mut h);
-        assert_eq!(h.state().values, adjusted);
+            // Always from the same start.
+            auto_adjust(&mut h, style);
+            assert_eq!(h.state().values, adjusted);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run_steps(3);
+            assert_eq!(h.state().values, before);
+        }
     }
+}
+
+#[test]
+#[ignore]
+fn pointing_at_a_style_shows_it() {
+    let mut h = gpu_app(&exposed_photo(-2.5));
+    let original = pixel(&mut h, 0.5, 0.7);
+    h.get_by_label("Auto").click();
+    wait_until(&mut h, |app| app.styles.is_some());
+    h.run_steps(3);
+    assert_eq!(pixel(&mut h, 0.5, 0.7), original);
+
+    let mut seen = vec![original];
+    for style in &STYLES {
+        let at = h.get_by_label(style.name).rect().center();
+        h.hover_at(at);
+        h.run_steps(3);
+        let shown = pixel(&mut h, 0.5, 0.7);
+        assert!(shown[0] > original[0] + 20, "{shown:?}, {original:?}");
+        assert!(!seen.contains(&shown), "{shown:?}");
+        seen.push(shown);
+        assert_eq!(h.state().values, UNEDITED);
+    }
+    // Nothing stays when the pointer leaves, or after Esc.
+    let corner = canvas(&h).right_bottom() - vec2(20.0, 20.0);
+    h.hover_at(corner);
+    h.run_steps(3);
+    assert_eq!(pixel(&mut h, 0.5, 0.7), original);
+    press(&mut h, Key::Escape);
+    assert!(h.query_by_label(STYLES[0].name).is_none());
+    assert_eq!(h.state().values, UNEDITED);
+
+    // With the keyboard, and also while comparing.
+    h.state_mut().compare = true;
+    open_styles(&mut h);
+    assert_eq!(pixel(&mut h, 0.5, 0.7), seen[1]);
+    press(&mut h, Key::ArrowDown);
+    assert_eq!(pixel(&mut h, 0.5, 0.7), seen[2]);
+    press(&mut h, Key::Enter);
+    assert_eq!(pixel(&mut h, 0.5, 0.7), seen[2]);
+    assert!(h.state().values != UNEDITED && !h.state().compare);
+    assert!(h.query_by_label(STYLES[0].name).is_none());
 }
 
 #[test]
 #[ignore]
 fn auto_adjust_uses_the_crop_and_only_the_background() {
     let mut h = gpu_app(&exposed_photo(0.0));
-    auto_adjust(&mut h);
+    auto_adjust(&mut h, 0);
     let whole = h.state().values;
     // Only the dark side.
     let dark = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.3, 1.0));
@@ -8532,9 +8584,9 @@ fn auto_adjust_uses_the_crop_and_only_the_background() {
         ..Crop::WHOLE
     });
     h.run_steps(3);
-    auto_adjust(&mut h);
+    auto_adjust(&mut h, 0);
     let cropped = h.state().values;
-    assert!(cropped[0] > whole[0] + 0.5, "{} {}", cropped[0], whole[0]);
+    assert!(cropped[0] > whole[0] + 0.3, "{} {}", cropped[0], whole[0]);
 
     // It must not change something the user does not see.
     let shape = Shape::Linear {
@@ -8545,68 +8597,10 @@ fn auto_adjust_uses_the_crop_and_only_the_background() {
     h.state_mut().selected = layer;
     h.state_mut().values = UNEDITED;
     h.run_steps(3);
-    auto_adjust(&mut h);
+    press(&mut h, Key::A);
+    assert!(h.query_by_label(STYLES[0].name).is_none());
     assert_eq!(h.state().values, UNEDITED);
     assert_eq!(h.state().layers.get()[0].values, UNEDITED);
-}
-
-/// The formulas exist twice, as the shader cannot be asked for each step of the search.
-#[test]
-#[ignore]
-fn auto_adjust_has_the_formulas_of_the_shader() {
-    let renderer = renderer();
-    let photo = Photo {
-        width: 256,
-        height: 16,
-        pixels: (0..256 * 16)
-            .map(|i| [((i % 256) as f32 / 255.0).powf(2.2); 3])
-            .collect(),
-        ..test_photo(Orientation::Normal)
-    };
-    let gpu = renderer.upload(&photo).unwrap();
-    let tones = crate::auto::Tones {
-        curve: photo.curve,
-        white: gpu.white(),
-    };
-    for [exposure, highlights, shadows, whites, blacks] in [
-        [0.0; 5],
-        [1.0, 0.0, 0.0, 0.0, 0.0],
-        [0.0, -40.0, 25.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 50.0, -50.0],
-        [-1.5, -40.0, 25.0, 50.0, -50.0],
-        [2.5, -40.0, 25.0, 50.0, -50.0],
-        [0.0, -100.0, 100.0, 0.0, 0.0],
-        [1.0, 60.0, -60.0, 0.0, 0.0],
-    ] {
-        let adjustment = Adjustment {
-            exposure,
-            highlights,
-            shadows,
-            whites,
-            blacks,
-            ..Default::default()
-        };
-        let mut values = UNEDITED;
-        adjustment.apply(&mut values);
-        assert!(ADJUSTED.iter().any(|i| values[*i] != 0.0) || adjustment == Default::default());
-        let picture = renderer
-            .export(&gpu, [256, 16], uncropped, &values.into())
-            .unwrap();
-        for x in 0..256 {
-            let light = photo.pixels[x][0].max(1e-5);
-            let expected = photo.curve.apply(adjustment.light(light, tones));
-            let shown = picture.pixels[8 * 256 + x][0];
-            let shown = if shown <= 0.04045 {
-                shown / 12.92
-            } else {
-                ((shown + 0.055) / 1.055).powf(2.4)
-            };
-            assert!(
-                (shown - expected.min(1.0)).abs() < 0.004,
-                "{adjustment:?} at {x}: {shown} instead of {expected}"
-            );
-        }
-    }
 }
 
 /// `RAW_FILE=photo.arw cargo test --release auto_adjust_of -- --ignored --nocapture`
@@ -8618,13 +8612,111 @@ fn auto_adjust_of_a_real_photo() {
         return;
     };
     let mut h = gpu_app(&raw::load(path.as_ref()).unwrap());
-    auto_adjust(&mut h);
-    for (i, setting) in SETTINGS.iter().enumerate() {
-        if h.state().values[i] != 0.0 {
-            println!("{}: {}", setting.name, h.state().values[i]);
+    for (i, style) in STYLES.iter().enumerate() {
+        auto_adjust(&mut h, i);
+        println!("{}", style.name);
+        for (i, setting) in SETTINGS.iter().enumerate() {
+            if h.state().values[i] != 0.0 {
+                println!("  {}: {}", setting.name, h.state().values[i]);
+            }
         }
     }
+    open_styles(&mut h);
+    let at = h.get_by_label(STYLES[1].name).rect().center();
+    h.hover_at(at);
+    h.run_steps(3);
     h.render().unwrap().save("target/auto-adjust.png").unwrap();
+}
+
+/// Writes what Auto sees of many photos, to learn from it: for each one its name, the two numbers
+/// of its curve, `white`, and the pixels. See concepts/auto-adjust-learned.md.
+/// `PHOTOS=folder MEASURED=file cargo test --release auto_adjust_measures -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn auto_adjust_measures_photos() {
+    let (Some(folder), Some(file)) = (std::env::var_os("PHOTOS"), std::env::var_os("MEASURED"))
+    else {
+        println!("PHOTOS or MEASURED not set, skipped");
+        return;
+    };
+    let mut out = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
+    for_each_photo(Path::new(&folder), |renderer, name, gpu| {
+        let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)]
+            .map(|corner| Crop::WHOLE.to_shader(corner, gpu.size()));
+        let (readback, done) = renderer.measure(gpu, corners, &UNEDITED.into());
+        assert!(renderer.wait(&done));
+        let curve = gpu.curve();
+        out.write_all(&(name.len() as u32).to_le_bytes()).unwrap();
+        out.write_all(name.as_bytes()).unwrap();
+        for value in [curve.power, curve.middle, gpu.white()] {
+            out.write_all(&value.to_le_bytes()).unwrap();
+        }
+        out.write_all(&readback.pixels()).unwrap();
+    });
+}
+
+/// Writes what the styles make of many photos, to compare it with what the experts did: for
+/// each one its name, and for each style 128 × 96 pixels in sRGB.
+/// `PHOTOS=folder STYLED=file cargo test --release auto_adjust_styles -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn auto_adjust_styles_photos() {
+    let (Some(folder), Some(file)) = (std::env::var_os("PHOTOS"), std::env::var_os("STYLED"))
+    else {
+        println!("PHOTOS or STYLED not set, skipped");
+        return;
+    };
+    let mut out = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
+    for_each_photo(Path::new(&folder), |renderer, name, gpu| {
+        let to_photo = |place| Crop::WHOLE.to_shader(place, gpu.size());
+        let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)].map(to_photo);
+        let styles = crate::auto::find(renderer, gpu, corners, &UNEDITED).unwrap();
+        out.write_all(&(name.len() as u32).to_le_bytes()).unwrap();
+        out.write_all(name.as_bytes()).unwrap();
+        for style in styles {
+            let mut values = UNEDITED;
+            style.apply(&mut values);
+            let picture = renderer.export(gpu, [128, 96], to_photo, &values.into());
+            for value in picture.unwrap().pixels.as_flattened() {
+                out.write_all(&value.to_le_bytes()).unwrap();
+            }
+        }
+    });
+}
+
+/// Loads several photos at once, and hands them over one by one.
+fn for_each_photo(
+    folder: &Path,
+    mut use_photo: impl FnMut(&Renderer, &str, &crate::gpu::GpuPhoto),
+) {
+    let renderer = renderer();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (sender, loaded) = std::sync::mpsc::sync_channel(2);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            let (sender, next, files) = (sender.clone(), &next, &files);
+            scope.spawn(move || {
+                while let Some(file) =
+                    files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    sender.send((file, raw::load(file))).unwrap();
+                }
+            });
+        }
+        drop(sender);
+        for (file, photo) in loaded {
+            let name = file.file_stem().unwrap().to_string_lossy();
+            match photo.and_then(|photo| renderer.upload(&photo)) {
+                Ok(photo) => use_photo(&renderer, &name, &photo),
+                Err(error) => println!("{name}: {error}"),
+            }
+        }
+    });
 }
 
 /// Brighter towards the right and warmer towards the bottom, with some grain, and with dark
