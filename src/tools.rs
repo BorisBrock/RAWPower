@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     ops::{Index, IndexMut},
-    path::PathBuf,
+    path::{Path, PathBuf},
     slice::SliceIndex,
 };
 
@@ -31,6 +31,7 @@ use crate::{
     heal::Spots,
     histogram::{self, Clipping, Counts},
     info::{Info, Row},
+    jpeg,
     layers::{self, Added, BACKGROUND, Choice, LayerId, Layers, List, Stack},
     lens::Source,
     lut::{LutName, Luts},
@@ -328,11 +329,18 @@ impl Setting {
             Some(Track::Many(colors)) => Some(*colors),
             None => None,
         };
-        self.show_colored(ui, value, unit, colors);
+        self.show_colored(ui, value, unit, colors, 0.0);
     }
 
-    /// `colors` are those of the track.
-    fn show_colored(&self, ui: &mut Ui, value: &mut f64, unit: &str, colors: Option<&[Color32]>) {
+    /// `colors` are those of the track, and `start` is what resetting it returns to.
+    fn show_colored(
+        &self,
+        ui: &mut Ui,
+        value: &mut f64,
+        unit: &str,
+        colors: Option<&[Color32]>,
+        start: f64,
+    ) {
         if matches!(self.kind, Kind::Correction | Kind::Effect) {
             let on_at_zero = self.kind == Kind::Correction;
             let mut on = (*value == 0.0) == on_at_zero;
@@ -346,7 +354,8 @@ impl Setting {
             let mut slider = SettingSlider::new(value, self.lowest..=self.limit, self.name)
                 .unit(unit)
                 .step(self.step)
-                .decimals(self.decimals);
+                .decimals(self.decimals)
+                .default(start);
             if let Some(colors) = colors {
                 slider = slider.colors(colors);
             }
@@ -473,6 +482,9 @@ pub const TONE_DETAIL: usize = 75;
 pub const SMOOTHNESS: usize = 76;
 pub const SMOOTH_SIZE: usize = 77;
 pub const WRINKLES: usize = 78;
+/// What `SHARPENING` starts with for RAW photos, which are soft, as the sensor has a filter
+/// against moiré.
+pub const RAW_SHARPENING: f64 = 50.0;
 /// The size of a face without `SMOOTH_SIZE`, as a part of the long edge of the photo, and how many
 /// times larger it is at the end of the slider. Also in the shader.
 const FACE: f64 = 0.25;
@@ -723,6 +735,15 @@ pub const UNEDITED: Values = Values {
     version: NEWEST_VERSION,
 };
 
+/// What a photo starts with. Layers and JPEGs start with `UNEDITED`.
+pub fn unedited(photo: &Path) -> Values {
+    let mut values = UNEDITED;
+    if !jpeg::is_jpeg(photo) {
+        values[SHARPENING] = RAW_SHARPENING;
+    }
+    values
+}
+
 impl<I: SliceIndex<[f64]>> Index<I> for Values {
     type Output = I::Output;
 
@@ -954,7 +975,7 @@ impl Tool {
             Content::Retouch => !photo.retouch.is_empty(),
             // The other values are kept for when it is turned on again.
             Content::BlackWhite(_) => photo.values[BLACK_WHITE] != 0.0,
-            _ => !self.is_same(photo.values, &UNEDITED),
+            _ => !self.is_same(photo.values, &photo.start()),
         }
     }
 
@@ -973,7 +994,7 @@ impl Tool {
         if matches!(self.content, Content::Retouch) {
             *photo.retouch = Spots::default();
         }
-        self.clear(photo.values);
+        self.copy(&photo.start(), photo.values);
     }
 
     /// What a search shows of it; `None` if nothing.
@@ -1203,14 +1224,15 @@ const TOOLS: [Tool; 24] = [
     ),
 ];
 
-/// The names of all tools whose edits can be copied, and whether these values have any.
-pub fn copied_tools(values: &Values) -> Vec<(&'static str, bool)> {
+/// The names of all tools whose edits can be copied, and whether these values have any. `start` are
+/// those without edits.
+pub fn copied_tools(values: &Values, start: &Values) -> Vec<(&'static str, bool)> {
     let has_values = |tool: &&Tool| {
         matches!(tool.content, Content::Curve | Content::ColorEditor) || !tool.settings().is_empty()
     };
     let tools = TOOLS.iter().filter(has_values);
     tools
-        .map(|tool| (tool.name, !tool.is_same(values, &UNEDITED)))
+        .map(|tool| (tool.name, !tool.is_same(values, start)))
         .collect()
 }
 
@@ -1237,7 +1259,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 27] = [
+const AGENT_NOTES: [(&str, &str); 28] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1296,6 +1318,7 @@ const AGENT_NOTES: [(&str, &str); 27] = [
         "Brings very bright and very dark areas together. For merged HDR photos, 75 is usual",
     ),
     ("tone_mapping_detail", "Only with tone_mapping"),
+    ("sharpening", "RAW photos start with 50, all others with 0"),
 ];
 
 /// All settings by tool, for AI agents.
@@ -1335,6 +1358,8 @@ pub struct PanelPhoto<'a> {
     /// Whether the photo is shown with the mask of the selected layer.
     pub show_mask: &'a mut bool,
     pub brush: &'a mut Brush,
+    /// What the background has without edits, see `unedited`.
+    pub unedited: Values,
     /// All values the photo is shown with.
     pub shown: Stack,
     pub crop: &'a mut Option<Crop>,
@@ -1382,6 +1407,14 @@ impl PanelPhoto<'_> {
         self.swap_background();
         self.layer = layer;
         result
+    }
+
+    /// What `values` are without edits.
+    fn start(&self) -> Values {
+        match self.layer == BACKGROUND {
+            true => self.unedited,
+            false => UNEDITED,
+        }
     }
 
     /// For the whole photo, as layers build on the background.
@@ -2576,6 +2609,7 @@ fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
         .flatten()
         .any(|values| values[BLACK_WHITE] != 0.0);
     let unused = |i: usize| gray && matches!(i, VIBRANCE | SATURATION);
+    let start = photo.start();
     for &i in settings {
         if MIXER_SETTINGS.contains(&i) {
             show_mixer_slider(ui, photo.values, i);
@@ -2587,6 +2621,9 @@ fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
                 Some(light) if i == TEMPERATURE => {
                     let unit = kelvin(light, *value);
                     SETTINGS[i].show_with(ui, value, &unit);
+                }
+                _ if i == SHARPENING => {
+                    SETTINGS[i].show_colored(ui, value, "", None, start[i]);
                 }
                 _ => SETTINGS[i].show(ui, value),
             }
@@ -2708,7 +2745,7 @@ fn mixer_content(ui: &mut Ui, values: &mut Values, selected: &mut usize) {
 fn show_mixer_slider(ui: &mut Ui, values: &mut Values, i: usize) {
     let setting = &SETTINGS[i];
     match mixer_track(values, i) {
-        Some(colors) => setting.show_colored(ui, &mut values[i], setting.unit, Some(&colors)),
+        Some(colors) => setting.show_colored(ui, &mut values[i], setting.unit, Some(&colors), 0.0),
         None => setting.show(ui, &mut values[i]),
     }
 }

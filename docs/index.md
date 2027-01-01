@@ -26,7 +26,7 @@ Short answers, with pictures. Your originals are never changed, so just try ever
 
     ---
 
-    [Look of your camera](guide/light.md#the-look-of-your-camera) ·
+    [Look of RAW photos](guide/light.md#raw-look) ·
     [Auto adjust](guide/light.md#let-the-app-start) ·
     [Exposure](guide/light.md#exposure) ·
     [Contrast](guide/light.md#brightness-and-contrast) ·

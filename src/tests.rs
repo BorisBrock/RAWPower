@@ -51,9 +51,9 @@ use crate::{
     theme::{self, Accent, Look, Theme},
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GLOW, GRADING,
-        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, SETTINGS,
-        SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel,
-        UNEDITED, Values, WIDTH, WRINKLES,
+        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, RAW_SHARPENING,
+        SETTINGS, SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab,
+        ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
     },
     variants,
     workspace::{LIBRARY, TOOLS},
@@ -235,6 +235,43 @@ fn arrow_keys_nudge_track_and_field() {
     h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
     h.run();
     assert_eq!(h.state().values[2], 1.0);
+}
+
+/// What RAW photos start with.
+fn raw_start() -> Values {
+    let mut values = UNEDITED;
+    values[SHARPENING] = RAW_SHARPENING;
+    values
+}
+
+#[test]
+fn only_raw_photos_start_sharpened() {
+    let folder = Folder::new("start");
+    let (raw, jpeg) = (folder.0.join("a.ARW"), folder.0.join("b.jpg"));
+    fs::write(&raw, fake_raw([0; 3], 1)).unwrap();
+    image::RgbImage::new(60, 40).save(&jpeg).unwrap();
+    let load = |photo: &Path| crate::sidecar::load(photo).unwrap().values;
+    assert_eq!((load(&raw), load(&jpeg)), (raw_start(), UNEDITED));
+
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    assert_eq!(h.state().values, raw_start());
+    h.get_by_label("Detail").click();
+    h.run_steps(5);
+    // That is no edit, but turning it off is one.
+    assert!(h.query_by_label("Reset all of Sharpening").is_none());
+    h.state_mut().values[SHARPENING] = 0.0;
+    h.run_steps(5);
+    h.get_by_label("b.jpg").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, UNEDITED);
+    wait_until(&mut h, |_| load(&raw) == UNEDITED);
+    h.get_by_label("a.ARW").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, UNEDITED);
+    h.get_by_label("Reset all of Sharpening").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, raw_start());
 }
 
 #[test]
@@ -1119,7 +1156,7 @@ fn color_edits_are_listed_and_can_be_undone() {
     assert!(shown.color_edits.get().is_empty() && count(&h) == 2);
     h.get_by_label("Reset all of Color editor").click();
     h.run_steps(5);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     for _ in 0..MAX_EDITS + 2 {
         h.get_by_label("Add all colors").click();
         h.run_steps(5);
@@ -1223,14 +1260,14 @@ fn undo_takes_back_edits_and_ratings_in_order() {
 
     undo(&mut h);
     assert_eq!(current(&h), "b.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     undo(&mut h);
     assert_eq!(current(&h), "a.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     undo(&mut h);
     assert_eq!(h.state().values[2], contrast);
     undo(&mut h);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     undo(&mut h);
     assert_eq!(current(&h), "a.ARW");
 
@@ -1238,7 +1275,7 @@ fn undo_takes_back_edits_and_ratings_in_order() {
     drop(h);
     for name in ["a.ARW", "b.ARW"] {
         let file = folder.0.join(name);
-        assert_eq!(crate::sidecar::load(&file).unwrap().values, UNEDITED);
+        assert_eq!(crate::sidecar::load(&file).unwrap().values, raw_start());
         assert_eq!(crate::sidecar::load_mark(&file).stars, 0);
     }
 }
@@ -1267,7 +1304,7 @@ fn redo_does_again_what_was_taken_back() {
         undo(&mut h);
     }
     assert_eq!(current(&h), "a.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     assert_eq!(stars(&h), 0);
 
     redo(&mut h);
@@ -1358,7 +1395,7 @@ fn edits_are_pasted_to_several_photos() {
     assert_eq!(b.values[SHARPENING], 40.0);
     assert_eq!(b.crop, edits.crop);
     let c = edits_of(&h, "c.ARW").unwrap();
-    assert_eq!((c.values[0], c.values[SHARPENING]), (1.0, 0.0));
+    assert_eq!((c.values[0], c.values[SHARPENING]), (1.0, RAW_SHARPENING));
     assert!(edits_of(&h, "d.ARW").is_none());
     let status = h.state().paste_status.clone().unwrap();
     assert!(status.starts_with("Edits pasted to 2 photos. 1 photo could"));
@@ -1367,7 +1404,7 @@ fn edits_are_pasted_to_several_photos() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
     assert_eq!(edits_of(&h, "b.ARW").unwrap(), edits);
-    assert_eq!(edits_of(&h, "c.ARW").unwrap().values, UNEDITED);
+    assert_eq!(edits_of(&h, "c.ARW").unwrap().values, raw_start());
     assert_eq!(h.state().values[0], 1.0);
     h.key_press_modifiers(modifiers, Key::Z);
     h.run_steps(3);
@@ -1679,7 +1716,7 @@ fn folder_is_listed_and_only_nearby_thumbnails_are_loaded() {
             .unwrap()
             .ends_with("photo001.ARW")
     );
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     h.key_press(Key::ArrowLeft);
     h.run_steps(3);
     assert_eq!(h.state().values[0], 1.0);
@@ -1846,7 +1883,7 @@ fn edits_are_saved_next_to_the_photo_and_restored() {
     h.state_mut().values[0] = 1.5;
     h.get_by_label("b.ARW").click();
     h.run_steps(3);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     h.state_mut().values[7] = -20.0;
     eframe::App::on_exit(h.state_mut(), None);
     drop(h);
@@ -2166,7 +2203,7 @@ fn filter_and_context_menu() {
     h.run_steps(3);
     h.get_by_label("Reset all edits").click();
     h.run_steps(3);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     h.get_by_label("c.ARW").click_secondary();
     h.run_steps(3);
@@ -2366,7 +2403,7 @@ fn rejected_photos_are_moved_to_the_trash() {
     choose(&mut h, "Move to trash");
     wait_until(&mut h, |app| app.library.photo_count() == 2);
     assert_eq!(current(&h), "c.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     // Undo skips what is gone, and finds the right photo.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
@@ -2454,7 +2491,10 @@ fn variants_are_edited_rated_and_trashed_on_their_own() {
     assert_eq!(crate::sidecar::load(&path("b.ARW")).unwrap().values[0], 1.0);
     assert_eq!(crate::sidecar::load(&first).unwrap().values[0], 2.0);
     assert_eq!(crate::sidecar::load_mark(&first).stars, 4);
-    assert_eq!(crate::sidecar::load(&second).unwrap(), Default::default());
+    assert_eq!(
+        crate::sidecar::load(&second).unwrap(),
+        crate::sidecar::Edits::new(&second)
+    );
     assert_eq!(crate::sidecar::load_mark(&second).stars, 0);
 
     // The photo stays as long as one of its variants does.
@@ -2560,6 +2600,7 @@ fn test_photo(orientation: Orientation) -> Photo {
         orientation,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        is_raw: false,
         kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
@@ -2667,9 +2708,7 @@ fn previews_keep_the_look_of_the_camera() {
         let [r, g, b] = colors[(x / 300 + y / 200 * 2) as usize];
         image::Rgba([r, g, b, 255])
     });
-    let photo = renderer
-        .unwrap()
-        .upload_preview(&image, [6000, 4000], DEFAULT_CURVE);
+    let photo = renderer.unwrap().upload_preview(&preview(image));
     h.state_mut().loader.as_mut().unwrap().insert(file, photo);
     open_photos(&mut h, &folder);
     h.run();
@@ -2767,6 +2806,7 @@ fn exact_ramp(edit: impl Fn(&mut App)) -> Vec<f32> {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        is_raw: false,
         kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
@@ -3729,19 +3769,97 @@ fn sharpening_changes_only_edges() {
         }
     }
 
-    // Zoomed out, hardly anything of it is left.
-    let small = [75, 50];
+    // Zoomed out, it is for the pixels of the screen, so it is still visible.
+    let small = [150, 100];
     let (before, after) = (row(&photo, small, 0.0), row(&photo, small, 100.0));
-    for (a, b) in after.iter().flatten().zip(before.iter().flatten()) {
-        assert!((a - b).abs() < 0.03, "{a} {b}");
-    }
+    let most = after.iter().zip(&before).map(|(a, b)| (a[1] - b[1]).abs());
+    let most = most.fold(0.0, f32::max);
+    // The limit in the shader is for a slightly different curve than sRGB.
+    assert!((0.01..0.17).contains(&most), "{most}");
 
     // The preview of the camera is sharp already.
     let image = image::RgbaImage::from_fn(600, 400, |x, _| {
         image::Rgba([if x < 300 { 90 } else { 150 }, 90, 90, 255])
     });
-    let preview = renderer.upload_preview(&image, [6000, 4000], DEFAULT_CURVE);
+    let preview = renderer.upload_preview(&preview(image));
     assert_eq!(row(&preview, full, 100.0), row(&preview, full, 0.0));
+}
+
+#[test]
+#[ignore]
+fn raw_photos_start_with_more_contrast_than_the_camera_gives_them() {
+    let renderer = renderer();
+    let dark = |is_raw| Photo {
+        is_raw,
+        curve: crate::profile::tone_curve("Sony", "ILCE-7M3"),
+        ..grey_photo(|_, _| 0.05)
+    };
+    let shown = |photo: &Photo| {
+        let photo = renderer.upload(photo).unwrap();
+        let picture = renderer.export(&photo, [60, 40], uncropped, &UNEDITED.into());
+        picture.unwrap().pixels[60 * 20 + 30][1]
+    };
+    assert!(shown(&dark(true)) < shown(&dark(false)) - 0.01);
+}
+
+/// The preview of the camera and the RAW photo are shown in turns, so they have to match.
+#[test]
+#[ignore]
+fn previews_of_raw_photos_have_the_natural_look() {
+    let renderer = renderer();
+    let light = 0.1;
+    let raw = Photo {
+        is_raw: true,
+        ..grey_photo(|_, _| 0.1)
+    };
+    let value = (crate::resize::to_srgb(raw.curve.apply(light)) * 255.0).round() as u8;
+    let image = image::RgbaImage::from_pixel(600, 400, image::Rgba([value, value, value, 255]));
+    let shown = crate::preview::Large {
+        is_raw: true,
+        ..preview(image)
+    };
+    let center = |photo: &crate::gpu::GpuPhoto| {
+        let picture = renderer.export(photo, [60, 40], uncropped, &UNEDITED.into());
+        picture.unwrap().pixels[60 * 20 + 30][1]
+    };
+    let raw = center(&renderer.upload(&raw).unwrap());
+    let shown = center(&renderer.upload_preview(&shown));
+    assert!((raw - shown).abs() < 0.01, "{raw} {shown}");
+}
+
+/// Compared with the filter of the export, which is too slow for the screen.
+#[test]
+#[ignore]
+fn photos_stay_sharp_when_zoomed_out() {
+    let renderer = renderer();
+    // Lines that are 1.5 to 4 pixels wide on the screen.
+    let photo = grey_photo(|x, _| 0.2 + 0.15 * (x as f32 * (0.3 + x as f32 * 0.0008)).sin());
+    let loaded = renderer.upload(&photo).unwrap();
+    let draw = |size| renderer.export(&loaded, size, uncropped, &UNEDITED.into());
+    // Not exactly half of it, which would be easy.
+    let size = [250, 167];
+    let (best, shown) = (
+        draw([600, 400]).unwrap().shrink(250, 167),
+        draw(size).unwrap(),
+    );
+    let spread = |pixels: &[[f32; 3]]| {
+        let row = &pixels[250 * 80 + 120..][..100];
+        let mean = row.iter().map(|pixel| pixel[1]).sum::<f32>() / 100.0;
+        row.iter()
+            .map(|pixel| (pixel[1] - mean).powi(2))
+            .sum::<f32>()
+    };
+    let part = (spread(&shown.pixels) / spread(&best.pixels)).sqrt();
+    assert!((0.85..1.1).contains(&part), "{part}");
+}
+
+fn preview(image: image::RgbaImage) -> crate::preview::Large {
+    crate::preview::Large {
+        image,
+        size: [6000, 4000],
+        curve: DEFAULT_CURVE,
+        is_raw: false,
+    }
 }
 
 fn renderer() -> Renderer {
@@ -4219,6 +4337,7 @@ fn clarity_and_haze_look_the_same_at_all_sizes_and_for_jpegs() {
             .map(|pixel| pixel.map(|v| DEFAULT_CURVE.apply(v)))
             .collect(),
         has_curve: true,
+        is_raw: false,
         kelvin: None,
         ..hazy_photo()
     };
@@ -4607,7 +4726,7 @@ fn compare_shows_the_original() {
     // There is no space for the button in this window.
     h.state_mut().reset_edits();
     h.run();
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 }
 
 /// As if the photo had been denoised to a single colour.
@@ -4683,7 +4802,7 @@ fn denoising_asks_before_downloading() {
     h.get_by_label("Cancel").click();
     h.run();
     assert!(h.query_by_label("Download the denoise model?").is_none());
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     // Pasted edits can ask for it as well, but do not download on their own.
     h.state_mut().values[DENOISE] = 60.0;
@@ -5115,7 +5234,7 @@ fn perspective_is_corrected_with_guides_and_automatically() {
         })
     };
     wait_until(&mut h, |app| {
-        app.info.get().is_some() && app.photo_size().is_some()
+        app.info.get().is_some() && app.loader.as_ref().unwrap().is_complete(&file)
     });
     h.key_press(Key::R);
     h.run();
@@ -5542,6 +5661,7 @@ fn screenshot() {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        is_raw: false,
         kelvin: None,
         can_denoise: Ok(()),
         lens: Ok(Lens {
@@ -5850,7 +5970,7 @@ fn lens_tool_tells_what_it_does() {
     assert_eq!(h.state().values[12], 1.0);
     h.get_by_label("Reset all of Lens correction").click();
     h.run();
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     // Others explain why there is nothing.
     let photo = Photo {
         lens: Err("Unknown lens"),
@@ -8058,7 +8178,7 @@ fn tools_of_earlier_versions_can_be_updated() {
     h.state_mut().values.version = 1;
     h.state_mut().values[3] = 0.0;
     h.run();
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 }
 
 #[test]
@@ -9299,7 +9419,7 @@ fn pointing_at_a_style_shows_it() {
         assert!(shown[0] > original[0] + 20, "{shown:?}, {original:?}");
         assert!(!seen.contains(&shown), "{shown:?}");
         seen.push(shown);
-        assert_eq!(h.state().values, UNEDITED);
+        assert_eq!(h.state().values, raw_start());
     }
     // Nothing stays when the pointer leaves, or after Esc.
     let corner = canvas(&h).right_bottom() - vec2(20.0, 20.0);
@@ -9308,7 +9428,7 @@ fn pointing_at_a_style_shows_it() {
     assert_eq!(pixel(&mut h, 0.5, 0.7), original);
     press(&mut h, Key::Escape);
     assert!(h.query_by_label(STYLES[0].name).is_none());
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     // With the keyboard, and also while comparing.
     h.state_mut().compare = true;
@@ -10475,7 +10595,7 @@ fn luts_are_chosen_saved_and_removed() {
     h.hover_at(at);
     h.run_steps(3);
     assert_eq!(h.state().shown_stack().background.lut, film);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     h.hover_at(pos2(500.0, 500.0));
     h.run_steps(3);
     assert_eq!(h.state().shown_stack().background.lut, None);
@@ -10500,7 +10620,7 @@ fn luts_are_chosen_saved_and_removed() {
     assert!(h.query_by_label(missing).is_some());
     h.get_by_label("None").click();
     h.run_steps(5);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 }
 
 #[test]
@@ -10847,7 +10967,7 @@ fn a_focus_stack_is_sharp_everywhere() {
     wait_until(&mut h, |app| app.library.photo_count() == 4);
     h.run_steps(3);
     assert_eq!(current(&h), "a-Focus.rawpower");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     let path = folder.0.join("a-Focus.rawpower");
     let recipe = Recipe::read(&path).unwrap();
@@ -10966,7 +11086,7 @@ fn stars_are_merged_over_a_sharp_ground() {
     wait_until(&mut h, |app| app.library.photo_count() == 6);
     h.run_steps(3);
     assert_eq!(current(&h), "a-Stars.rawpower");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     let path = folder.0.join("a-Stars.rawpower");
     let recipe = Recipe::read(&path).unwrap();
@@ -11066,7 +11186,7 @@ fn photos_side_by_side_become_a_panorama() {
     wait_until(&mut h, |app| app.library.photo_count() == 4);
     h.run_steps(3);
     assert_eq!(current(&h), "a-Panorama.rawpower");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     let path = folder.0.join("a-Panorama.rawpower");
     let recipe = Recipe::read(&path).unwrap();

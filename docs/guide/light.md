@@ -9,17 +9,18 @@ Bright or dark, soft or full of contrast: these tools are in the tab "Light".
 
 Work from top to bottom: first the exposure, then the rest.
 
-## The look of your camera
+## The look of RAW photos { #raw-look }
 
-RAW photos start with the look of your camera. Almost every RAW file contains a JPEG made by the
-camera: the picture you saw on its screen. The app compares the photo with this JPEG, and matches its
-brightness, contrast and colors. This happens for each photo, so it also works with the picture style
-you had set. You still edit the full RAW data.
+RAW photos start with a natural look: clear contrast, deep shadows and
+[slightly sharpened](detail.md#sharpen) edges. The colors are those of your camera. Almost every RAW
+file contains a JPEG made by the camera. The app compares the photo with this JPEG, and matches its
+colors. You still edit the full RAW data.
 
-- If the camera was set to black and white, the app matches only the brightness and contrast. The photo
-  keeps its colors. To remove them, use [black and white](color.md#black-and-white).
-- Cameras can brighten only parts of a photo, such as the shadows. The app does not imitate that.
-- If there is no JPEG, or it looks too different, the photo starts with a natural standard look.
+- The contrast is the same for all photos, so those of a series fit together. Only if the camera has
+  made its JPEG much brighter, the app does the same.
+- The photo can look darker than on the screen of the camera. Cameras often brighten their JPEGs.
+- If the camera was set to black and white, the photo keeps its colors. To remove them, use
+  [black and white](color.md#black-and-white).
 
 ## Let the app start
 

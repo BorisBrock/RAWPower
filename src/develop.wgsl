@@ -22,7 +22,8 @@ struct Params {
     // What the place in the photo has to be divided by, in the same three parts. Always 1
     // unless the perspective is corrected. See perspective.rs.
     depths: vec4f,
-    // Width and height of the whole cropped photo, in pixels of the result.
+    // Width and height of the whole cropped photo, in pixels of the result. Then the power and
+    // middle of the curve that the camera has applied, if it has.
     frame_size: vec4f,
     // Between linear sRGB and the colours of the sensor. The rows are stored as
     // columns, so the colour has to come first when multiplying.
@@ -298,14 +299,58 @@ fn lens(distance: f32) -> vec4f {
     return select(correction, vec4f(1.0), off > vec4f(0.5));
 }
 
-// Colour of the photo at a place in it, without some or all of its noise.
-fn source(uv: vec2f) -> vec3f {
-    let original = textureSample(photo, photo_sampler, uv).rgb;
-    // The same for all pixels, as `textureSample` compares neighbours.
-    if params.layering.y < 0.5 {
+// How many pixels of the photo there are for one of the screen.
+var<private> zoom: f32 = 1.0;
+
+// The average of four places around `uv`, this many pixels of the screen away in both directions.
+fn around(image: texture_2d<f32>, uv: vec2f, distance: f32, level: f32) -> vec3f {
+    let a = distance * zoom / vec2f(textureDimensions(image));
+    let b = vec2f(a.x, -a.y);
+    return 0.25 * (
+        textureSampleLevel(image, photo_sampler, uv + a, level).rgb
+        + textureSampleLevel(image, photo_sampler, uv - a, level).rgb
+        + textureSampleLevel(image, photo_sampler, uv + b, level).rgb
+        + textureSampleLevel(image, photo_sampler, uv - b, level).rgb
+    );
+}
+
+// The colour at a place, scaled down if needed. Just one sample of the smaller copies would be
+// blurred: this takes more of a larger copy, and has negative weights further away, like the
+// Lanczos filter of the export. Both fade in when zooming out from 100%.
+fn scaled(image: texture_2d<f32>, uv: vec2f) -> vec3f {
+    if zoom <= 1.001 {
+        return textureSampleLevel(image, photo_sampler, uv, 0.0).rgb;
+    }
+    let level = max(log2(zoom) - 1.0, 0.0);
+    let reduced = 1.0 - 1.0 / (zoom * zoom);
+    let near = around(image, uv, 0.25 * sqrt(reduced), level);
+    let sharp = near + 0.25 * reduced * (near - around(image, uv, 0.75, level));
+    // No dark lines around lamps.
+    return clamp(sharp, min(0.5 * near, near), max(1.5 * near, near));
+}
+
+// For `level`, if the colour has to be as sharp as possible.
+const SHARP = -1.0;
+
+// Colour of the photo at a place in it, without some or all of its noise. `level` is the smaller
+// copy to take it from, which is quick, and enough for averages.
+fn source(uv: vec2f, level: f32) -> vec3f {
+    var original: vec3f;
+    if level == SHARP {
+        original = scaled(photo, uv);
+    } else {
+        original = textureSampleLevel(photo, photo_sampler, uv, level).rgb;
+    }
+    if params.layering.y < 0.5 || sums.denoise <= 0.0 {
         return original;
     }
-    return mix(original, textureSample(denoised, photo_sampler, uv).rgb, sums.denoise);
+    var clean: vec3f;
+    if level == SHARP {
+        clean = scaled(denoised, uv);
+    } else {
+        clean = textureSampleLevel(denoised, photo_sampler, uv, level).rgb;
+    }
+    return mix(original, clean, sums.denoise);
 }
 
 // The same limit as in resize.rs.
@@ -314,24 +359,23 @@ const MAX_SHARPENING = 0.15;
 // Colour of the photo with a corrected lens, and sharpened. `place` is relative to
 // the middle of the original, and `correction` what `lens` has for it.
 fn corrected(place: vec2f, correction: vec4f) -> vec3f {
-    let size = vec2f(textureDimensions(photo));
-    let color = color_at(place, correction);
+    let color = color_at(place, correction, SHARP);
     if params.layering.z < 0.5 {
         return color;
     }
 
-    // Not the finest pattern, from one pixel to the next: that is mostly noise and
-    // what is left of the sensor's colour filter, seen as dotted edges. Both
-    // averages are free of it. Zoomed out, they are nearly the same, so only what
-    // is really visible at that size gets sharper.
-    let detail = lightness_around(place, correction, 0.5 / size)
-        - lightness_around(place, correction, 1.5 / size);
-    let own = lightness(color);
+    // In pixels of the screen, so that it is visible at any size. Not the finest pattern, from
+    // one pixel to the next: that is mostly noise and what is left of the sensor's colour
+    // filter, seen as dotted edges. Both averages are free of it.
+    let pixel = max(zoom, 1.0) / vec2f(textureDimensions(photo));
+    let level = max(log2(zoom) - 1.0, 0.0);
+    let detail = lightness_around(place, correction, 0.5 * pixel, level)
+        - lightness_around(place, correction, 1.5 * pixel, level);
     // Tiny differences are mostly noise, and big ones would get bright seams.
     let wanted = 1.5 * sums.sharpening * detail * smoothstep(0.0, 0.01, abs(detail));
     let change = clamp(wanted, -MAX_SHARPENING, MAX_SHARPENING);
     // Changes only the brightness, and black pixels not by much.
-    return color * pow(clamp(1.0 + change / own, 0.5, 2.0), 2.2);
+    return color * pow(clamp(1.0 + change / lightness(color), 0.5, 2.0), 2.2);
 }
 
 // How bright a colour is to the eye, once it is exposed.
@@ -341,13 +385,13 @@ fn lightness(color: vec3f) -> f32 {
 
 // The average of four places between the pixels, where the sampler blends four
 // pixels each.
-fn lightness_around(place: vec2f, correction: vec4f, offset: vec2f) -> f32 {
+fn lightness_around(place: vec2f, correction: vec4f, offset: vec2f, level: f32) -> f32 {
     let mirrored = vec2f(offset.x, -offset.y);
     return 0.25 * (
-        lightness(color_at(place + offset, correction))
-        + lightness(color_at(place - offset, correction))
-        + lightness(color_at(place + mirrored, correction))
-        + lightness(color_at(place - mirrored, correction))
+        lightness(color_at(place + offset, correction, level))
+        + lightness(color_at(place - offset, correction, level))
+        + lightness(color_at(place + mirrored, correction, level))
+        + lightness(color_at(place - mirrored, correction, level))
     );
 }
 
@@ -564,11 +608,12 @@ fn beside_wrinkle(
     return vec3f(weight * brighter, brighter, log2(color.r / color.g));
 }
 
-// Linear light at a place relative to the middle, with what `lens` has for it.
-fn color_at(place: vec2f, correction: vec4f) -> vec3f {
-    let red = source(0.5 + place * correction.y);
-    let green = source(0.5 + place);
-    let blue = source(0.5 + place * correction.z);
+// Linear light at a place relative to the middle, with what `lens` has for it. `level` is for
+// `source`.
+fn color_at(place: vec2f, correction: vec4f, level: f32) -> vec3f {
+    let red = source(0.5 + place * correction.y, level);
+    let green = source(0.5 + place, level);
+    let blue = source(0.5 + place * correction.z, level);
     // The lens has shifted the colours of the sensor, not those of the screen.
     let camera = vec3f(
         dot(red, params.to_camera[0]),
@@ -634,10 +679,11 @@ fn apply_curves(color: vec3f) -> vec3f {
     return vec3f(curves_at(c.r).y, curves_at(c.g).z, curves_at(c.b).w);
 }
 
+// Removes the one that the camera has applied. The photo may be shown with another one.
 fn inverse_tone_curve(color: vec3f) -> vec3f {
-    let middle = params.down.w;
+    let middle = params.frame_size.w;
     let c = clamp(color, vec3f(0.0), vec3f(1.0));
-    return pow(middle * c / (1.0 + middle - c), vec3f(1.0 / params.down.z));
+    return pow(middle * c / (1.0 + middle - c), vec3f(1.0 / params.frame_size.z));
 }
 
 // Oklab (https://bottosson.github.io/posts/oklab/), where colours that differ only
@@ -1305,6 +1351,7 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let correction = lens(distance * distortion);
     let place = (uv - 0.5) * distortion;
     let step = max(length(dpdx(uv * size)), length(dpdy(uv * size)));
+    zoom = step;
 
     if params.extras.z == SPOTS {
         let shown = vec3f(spots(0.5 + place, step));

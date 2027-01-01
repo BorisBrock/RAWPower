@@ -267,7 +267,7 @@ fn load_previews(
         let Some(large) = preview::large(&path) else {
             continue;
         };
-        let photo = renderer.upload_preview(&large.image, large.size, large.curve);
+        let photo = renderer.upload_preview(&large);
         if sender.send(Loaded::Preview(path, photo)).is_err() {
             return;
         }

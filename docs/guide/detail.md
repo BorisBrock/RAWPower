@@ -98,7 +98,8 @@ adds haze.
 - It always considers the whole photo, so cropping does not change the effect.
 ## Sharpen
 
-RAW photos are a little soft, as the camera does not sharpen them like its JPEGs.
+RAW photos are a little soft, as the camera does not sharpen them like its JPEGs. So they start with
+a sharpening of 50. JPEGs start with 0.
 
 <figure class="rp-compare" markdown>
 ![The eye of a lizard, a little soft](../images/edit/sharpening-before.webp){ width="800" height="533" loading="lazy" }
@@ -106,8 +107,8 @@ RAW photos are a little soft, as the camera does not sharpen them like its JPEGs
 <figcaption>A part of a photo, enlarged. Left: original. Right: Sharpening 70.</figcaption>
 </figure>
 
-1.  Zoom to 100%, as sharpening is hardly visible when the whole photo is shown.
-2.  Drag "Amount" in the tool "Sharpening" to the right, until fine details such as
+1.  Zoom to 100% to judge the finest details.
+2.  Drag "Amount" in the tool "Sharpening", until fine details such as
     hair or leaves are clear.
 3.  Go back a little if edges get bright seams, or smooth areas look grainy.
 

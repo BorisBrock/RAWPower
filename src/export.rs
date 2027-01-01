@@ -55,8 +55,8 @@ impl Choice for Format {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Sharpening {
     Off,
-    #[default]
     Low,
+    #[default]
     Standard,
     High,
 }
@@ -526,7 +526,7 @@ fn run(shared: &Arc<Shared>, renderer: Option<&Renderer>, number: u64, job: Job)
         .into_iter()
         .map(|(photo, edits)| {
             let edits = match edits {
-                Some(edits) if edits != Edits::default() => Ok(edits),
+                Some(edits) if edits != Edits::new(&photo) => Ok(edits),
                 // None may also mean that the file with them is damaged.
                 Some(none) => sidecar::load(&photo).map(|_| none),
                 None => sidecar::load(&photo),

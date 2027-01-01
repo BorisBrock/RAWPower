@@ -15,7 +15,7 @@ use crate::{
     file_name,
     sidecar::{self, Edits},
     theme,
-    tools::{Values, card, copied_tools},
+    tools::{Values, card, copied_tools, unedited},
 };
 
 const WIDTH: f32 = 400.0;
@@ -47,7 +47,7 @@ impl PasteDialog {
             // The first one is the current photo, for which there is a faster way.
             scope: usize::from(scopes.len() > 1),
             scopes,
-            tools: copied_tools(values),
+            tools: copied_tools(values, &unedited(from)),
         }
     }
 

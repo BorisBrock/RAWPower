@@ -30,7 +30,7 @@ use crate::{
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
     lut::LutName,
     perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
-    tools::{NEWEST_VERSION, SETTINGS, UNEDITED, Values},
+    tools::{NEWEST_VERSION, SETTINGS, UNEDITED, Values, unedited},
     variants,
 };
 
@@ -45,6 +45,14 @@ pub struct Edits {
 }
 
 impl Edits {
+    /// Those of a photo that the user has not changed.
+    pub fn new(photo: &Path) -> Self {
+        Self {
+            values: unedited(photo),
+            ..Self::default()
+        }
+    }
+
     pub fn stack(&self) -> Stack {
         Stack {
             background: self.values,
@@ -53,6 +61,7 @@ impl Edits {
     }
 }
 
+/// Without any photo. `new` is for one.
 impl Default for Edits {
     fn default() -> Self {
         Self {
@@ -125,7 +134,7 @@ pub fn load(photo: &Path) -> Result<Edits, String> {
 fn parse(photo: &Path, existing: io::Result<Existing>) -> Result<Edits, String> {
     match existing {
         Ok(Existing::Valid(content)) => Ok(parse_edits(photo, content.get("edits"))),
-        Ok(Existing::Missing) => Ok(Edits::default()),
+        Ok(Existing::Missing) => Ok(Edits::new(photo)),
         Ok(Existing::Broken) => Err("The file with the saved edits is damaged".to_owned()),
         Ok(Existing::Newer) => Err(NEWER.to_owned()),
         Err(error) => Err(format!("Could not load the edits: {error}")),
@@ -165,7 +174,7 @@ fn parse_edits(photo: &Path, edits: Option<&Value>) -> Edits {
         false => Map::new(),
     };
     Edits {
-        values: parse_values(edits),
+        values: parse_values(edits, &unedited(photo)),
         crop: edits.and_then(|edits| parse_crop(edits.get("crop")?)),
         layers: edits
             .and_then(|edits| edits.get("layers"))
@@ -183,15 +192,15 @@ const TOOLS: &str = "tools";
 /// The name of the LUT.
 const LUT: &str = "lut";
 
-/// Without a value, or with one that makes no sense, a setting is neutral.
-fn parse_values(edits: Option<&Value>) -> Values {
+/// Without a value, or with one that makes no sense, a setting is as in `start`.
+fn parse_values(edits: Option<&Value>, start: &Values) -> Values {
     let tools = edits.and_then(|edits| edits.get(TOOLS)?.as_u64());
     let mut values = Values {
         version: tools.map_or(1, |tools| tools.clamp(1, NEWEST_VERSION.into()) as u8),
         settings: std::array::from_fn(|i| {
             edits
                 .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
-                .map_or(0.0, |value| SETTINGS[i].clamp(value))
+                .map_or(start[i], |value| SETTINGS[i].clamp(value))
         }),
         curves: CURVES.map(|name| {
             edits
@@ -207,10 +216,10 @@ fn parse_values(edits: Option<&Value>) -> Values {
     values
 }
 
-/// Replaces the values in `edits`, and keeps everything else.
-fn insert_values(edits: &mut Map<String, Value>, values: &Values) {
-    for (setting, value) in SETTINGS.iter().zip(&values.settings) {
-        if *value == 0.0 {
+/// Replaces the values in `edits`, and keeps everything else. Leaves out those as in `start`.
+fn insert_values(edits: &mut Map<String, Value>, values: &Values, start: &Values) {
+    for (i, (setting, value)) in SETTINGS.iter().zip(&values.settings).enumerate() {
+        if *value == start[i] {
             edits.remove(setting.key);
         } else {
             edits.insert(setting.key.to_owned(), json!(value));
@@ -265,7 +274,7 @@ fn parse_layers(value: &Value) -> Layers {
                 shape,
                 inverted: switch(value["mask"].get("inverted")).unwrap_or(false),
             },
-            values: parse_values(value.get("edits")),
+            values: parse_values(value.get("edits"), &UNEDITED),
         };
         if layers.push(layer).is_none() {
             break;
@@ -516,7 +525,7 @@ fn layer_to_json(layer: &Layer) -> Value {
         }),
     };
     let mut edits = Map::new();
-    insert_values(&mut edits, &layer.values);
+    insert_values(&mut edits, &layer.values, &UNEDITED);
     json!({
         "name": layer.name,
         "visible": layer.visible,
@@ -698,18 +707,18 @@ fn save(photo: &Path, new: &Edits) -> Result<Value, String> {
     add_objects(photo, &new.retouch)?;
     let mut text = Value::Null;
     update(photo, |content| {
-        insert_edits(content, new);
+        insert_edits(photo, content, new);
         text = content.get("edits").cloned().unwrap_or(Value::Null);
     })?;
     Ok(text)
 }
 
-fn insert_edits(content: &mut Map<String, Value>, new: &Edits) {
+fn insert_edits(photo: &Path, content: &mut Map<String, Value>, new: &Edits) {
     let mut edits = match content.remove("edits") {
         Some(Value::Object(edits)) => edits,
         _ => Map::new(),
     };
-    insert_values(&mut edits, &new.values);
+    insert_values(&mut edits, &new.values, &unedited(photo));
     if new.layers.is_empty() {
         edits.remove("layers");
     } else {
@@ -861,7 +870,7 @@ pub fn authors(photo: &Path) -> [Author; 2] {
 pub fn save_from_agent(photo: &Path, new: &Edits) -> Result<(), String> {
     add_objects(photo, &new.retouch)?;
     update(photo, |content| {
-        Part::Edits.change(content, |content| insert_edits(content, new));
+        Part::Edits.change(content, |content| insert_edits(photo, content, new));
     })
 }
 
@@ -1277,7 +1286,7 @@ mod tests {
     }
 
     fn values(exposure: f64, contrast: f64) -> Edits {
-        let mut values = UNEDITED;
+        let mut values = unedited(Path::new("a.ARW"));
         values[0] = exposure;
         values[2] = contrast;
         Edits {
@@ -1294,9 +1303,9 @@ mod tests {
             let expected = json!({"version": 1, "edits": {"exposure": 0.4, "contrast": -25.0}});
             assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
             assert_eq!(load(photo).unwrap(), values(0.4, -25.0));
-            save(photo, &Edits::default()).unwrap();
+            save(photo, &Edits::new(photo)).unwrap();
             assert_eq!(fs::read_dir(photo.parent().unwrap()).unwrap().count(), 0);
-            assert_eq!(load(photo).unwrap(), Edits::default());
+            assert_eq!(load(photo).unwrap(), Edits::new(photo));
         });
     }
 
@@ -1311,7 +1320,7 @@ mod tests {
                 thread::yield_now();
             };
             // Without having loaded it, nothing is known.
-            assert_eq!(saver.load(photo).unwrap(), Edits::default());
+            assert_eq!(saver.load(photo).unwrap(), Edits::new(photo));
             saver.save(photo.to_owned(), values(0.1, 0.0));
             assert!(matches!(next(&saver), Done::Saved(path, Ok(())) if path == photo));
             // A rating is no reason for a conflict.
@@ -1414,7 +1423,7 @@ mod tests {
             assert_eq!(load(photo).unwrap(), values(1.0, 0.0));
             assert_eq!(load_mark(photo), Mark::default());
             save_mark(photo, mark).unwrap();
-            save(photo, &Edits::default()).unwrap();
+            save(photo, &Edits::new(photo)).unwrap();
             assert_eq!(load_mark(photo), mark);
             save_mark(photo, Mark::default()).unwrap();
             assert!(!sidecar(photo).exists());
@@ -1451,7 +1460,7 @@ mod tests {
             ] {
                 let text = format!(r#"{{"version": 1, "edits": {{"crop": {bad}}}}}"#);
                 fs::write(sidecar(photo), text).unwrap();
-                assert_eq!(load(photo).unwrap(), Edits::default());
+                assert_eq!(load(photo).unwrap(), Edits::new(photo));
             }
         });
     }
@@ -1504,7 +1513,7 @@ mod tests {
     #[test]
     fn curves_are_saved_and_nonsense_ignored() {
         with_photo("curve", |photo| {
-            let mut edits = Edits::default();
+            let mut edits = Edits::new(photo);
             let points = [[0.0, 0.0], [30.5, 20.1], [100.0, 90.0]];
             edits.values.curves[0] = Curve::from_points(&points).unwrap();
             edits.values.curves[3] = Curve::from_points(&points[1..]).unwrap();
@@ -1517,7 +1526,7 @@ mod tests {
             for bad in ["7", "[]", "[[0, 0], [1]]", r#"[[0, 0], ["1", 1]]"#] {
                 let text = format!(r#"{{"version": 1, "edits": {{"curve": {bad}}}}}"#);
                 fs::write(sidecar(photo), text).unwrap();
-                assert_eq!(load(photo).unwrap(), Edits::default());
+                assert_eq!(load(photo).unwrap(), Edits::new(photo));
             }
         });
     }
@@ -1525,7 +1534,7 @@ mod tests {
     #[test]
     fn color_edits_are_saved_and_nonsense_ignored() {
         with_photo("color-edits", |photo| {
-            let mut edits = Edits::default();
+            let mut edits = Edits::new(photo);
             let edit = ColorEdit {
                 hue_shift: -12.0,
                 inverted: true,
@@ -1554,9 +1563,9 @@ mod tests {
             for bad in ["7", "{}", "[[]]"] {
                 let text = format!(r#"{{"version": 1, "edits": {{"color_edits": {bad}}}}}"#);
                 fs::write(sidecar(photo), text).unwrap();
-                assert_eq!(load(photo).unwrap(), Edits::default());
+                assert_eq!(load(photo).unwrap(), Edits::new(photo));
             }
-            save(photo, &Edits::default()).unwrap();
+            save(photo, &Edits::new(photo)).unwrap();
             assert!(!sidecar(photo).exists());
         });
     }
@@ -1636,7 +1645,7 @@ mod tests {
             };
             let expected = Stroke::parse("10 20", 0.3, 0.0, 100.0, false).unwrap();
             assert_eq!(strokes.iter().collect::<Vec<_>>(), [&expected]);
-            save(photo, &Edits::default()).unwrap();
+            save(photo, &Edits::new(photo)).unwrap();
             assert!(!sidecar(photo).exists());
         });
     }
@@ -1654,7 +1663,7 @@ mod tests {
                 found: None,
                 fill: None,
             };
-            let mut edits = Edits::default();
+            let mut edits = Edits::new(photo);
             edits.retouch.push(spot.clone());
             edits.retouch.push(Spot {
                 found: Some(Finding::Blemish),
@@ -1678,7 +1687,7 @@ mod tests {
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded.get()[0].points, [[1, 2], [200_000, 2], [200_000, 2]]);
             assert_eq!(loaded.get()[0].radius, crate::heal::RADII[1]);
-            save(photo, &Edits::default()).unwrap();
+            save(photo, &Edits::new(photo)).unwrap();
             assert!(!sidecar(photo).exists());
         });
     }
@@ -1726,7 +1735,7 @@ mod tests {
                 "edits": {"exposure": 99, "contrast": "?", "mask": [1, 2]}}"#;
             fs::write(sidecar(photo), text).unwrap();
             assert_eq!(load(photo).unwrap(), values(5.0, 0.0));
-            save(photo, &Edits::default()).unwrap();
+            save(photo, &Edits::new(photo)).unwrap();
             let text = fs::read_to_string(sidecar(photo)).unwrap();
             let expected = json!({"version": 1, "note": "x", "edits": {"mask": [1, 2]}});
             assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);

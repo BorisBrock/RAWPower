@@ -1099,6 +1099,7 @@ impl App {
         let smart_problem = self.smart_problem();
         let size = self.photo_size();
         let shown = self.shown_stack();
+        let unedited = self.unedited();
         let layer = self.selected;
         // The panel can also change the list of layers.
         let mut layer_values = self.layers.find(layer).map(|layer| layer.values);
@@ -1108,6 +1109,7 @@ impl App {
         };
         let mut photo = PanelPhoto {
             size,
+            unedited,
             values,
             background,
             layers: &mut self.layers,
@@ -1988,7 +1990,7 @@ impl App {
     /// The edits the photo is shown with at the moment.
     fn shown_stack(&self) -> Stack {
         if self.compare && self.pointed_style.is_none() {
-            return UNEDITED.into();
+            return self.unedited().into();
         }
         let mut stack = self.hidden.apply(&self.stack());
         if let Some(style) = self.pointed_style {
@@ -2237,7 +2239,7 @@ impl App {
         self.merge_status = match outcome {
             Merged::Created(created) => {
                 let path = created.path.clone();
-                let mut edits = Edits::default();
+                let mut edits = Edits::new(&path);
                 if matches!(created.kind, Kind::Hdr(_)) {
                     // Otherwise, it would look like its main photo.
                     edits.values[TONE_MAPPING] = NEW_HDR;
@@ -2318,8 +2320,13 @@ impl App {
         }
     }
 
+    /// What the current photo starts with.
+    fn unedited(&self) -> Values {
+        self.current.as_deref().map_or(UNEDITED, tools::unedited)
+    }
+
     fn reset_edits(&mut self) {
-        self.values = UNEDITED;
+        self.values = self.unedited();
         self.crop = None;
         self.layers = Layers::default();
         self.retouch = Spots::default();
@@ -2824,7 +2831,7 @@ impl App {
         self.save();
         self.warning = None;
         self.keep_warning = false;
-        let mut edits = Edits::default();
+        let mut edits = selected.as_deref().map_or_else(Edits::default, Edits::new);
         if let Some(path) = &selected {
             if let Some(known) = self.edits.get(path) {
                 edits = known.clone();
@@ -3171,7 +3178,7 @@ impl App {
                 (can_edit && self.copied.is_some(), hint)
             }
             EditButton::ResetAll => (
-                can_edit && self.current_edits() != Edits::default(),
+                can_edit && self.current.as_deref().map(Edits::new) != Some(self.current_edits()),
                 "Reset all: remove all edits of this photo".to_owned(),
             ),
         };

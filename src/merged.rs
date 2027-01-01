@@ -1589,6 +1589,7 @@ fn to_bytes(photo: &Photo) -> Vec<u8> {
     let header = json!({
         "orientation": photo.orientation.to_u16(),
         "curve": [photo.curve.power, photo.curve.middle],
+        "is_raw": photo.is_raw,
         "kelvin": photo.kelvin,
         "lens": lens,
     });
@@ -1637,6 +1638,7 @@ fn from_bytes(bytes: &[u8]) -> Option<Photo> {
             _ => DEFAULT_CURVE,
         },
         has_curve: false,
+        is_raw: header["is_raw"] != false,
         kelvin: header["kelvin"].as_f64().map(|kelvin| kelvin as f32),
         lens,
         can_denoise: NO_DENOISING,
@@ -1767,6 +1769,7 @@ mod tests {
                 middle: 0.2,
             },
             has_curve: false,
+            is_raw: true,
             kelvin: Some(5200.0),
             lens: Ok(lens),
             can_denoise: Ok(()),
@@ -1778,6 +1781,9 @@ mod tests {
         assert_eq!((read.curve, read.kelvin), (photo.curve, photo.kelvin));
         let lenses = [&read, &photo].map(|photo| format!("{:?}", photo.lens));
         assert_eq!(lenses[0], lenses[1]);
+        assert!(read.is_raw);
+        photo.is_raw = false;
+        assert!(!from_bytes(&to_bytes(&photo)).unwrap().is_raw);
         photo.lens = Err("");
         assert!(from_bytes(&to_bytes(&photo)).unwrap().lens.is_err());
         assert!(from_bytes(&to_bytes(&photo)[..40]).is_none());

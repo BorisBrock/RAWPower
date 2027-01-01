@@ -40,7 +40,7 @@ use crate::{
     resize::limited,
     sidecar::{self, Author, Edits, MAX_STARS, Mark},
     thumbnails,
-    tools::{self, DENOISE, SETTINGS, UNEDITED},
+    tools::{self, DENOISE, SETTINGS},
     variants,
 };
 
@@ -435,7 +435,7 @@ impl Agent {
             let mut name = format!("{}: {}", i + 1, self.name(path));
             let picture = sidecar::load(path).and_then(|edits| {
                 let photo = match preview {
-                    Some(large) => renderer.upload_preview(&large.image, large.size, large.curve),
+                    Some(large) => renderer.upload_preview(&large),
                     None => self.load(path, &edits.retouch)?,
                 };
                 develop(&renderer, &photo, &edits, SHEET_CELL)
@@ -458,7 +458,7 @@ impl Agent {
     fn view_photo(&mut self, arguments: &Arguments) -> Content {
         let path = self.photo(arguments, "file")?;
         let edits = if flag(arguments, "original") {
-            Edits::default()
+            Edits::new(&path)
         } else {
             sidecar::load(&path)?
         };
@@ -527,7 +527,7 @@ impl Agent {
         let mut edits = self.own_edits(&path, arguments)?;
         if flag(arguments, "reset") {
             // Agents cannot make these, so they are the user's.
-            edits.values = UNEDITED;
+            edits.values = tools::unedited(&path);
             edits.crop = None;
         }
         for (key, value) in object(arguments, "settings")? {
@@ -536,7 +536,7 @@ impl Agent {
                 format!("There is no setting “{key}”. describe_settings lists all of them")
             })?;
             let value = match value {
-                Value::Null => 0.0,
+                Value::Null => tools::unedited(&path)[index],
                 value => value.as_f64().ok_or(format!("“{key}” must be a number"))?,
             };
             if let Some(problem) = SETTINGS[index].problem(value) {
@@ -1401,7 +1401,7 @@ mod tests {
     }
 
     fn with_exposure(exposure: f64) -> Edits {
-        let mut edits = Edits::default();
+        let mut edits = Edits::new(Path::new("a.ARW"));
         edits.values[tools::EXPOSURE] = exposure;
         edits
     }

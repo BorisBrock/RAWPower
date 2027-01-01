@@ -18,13 +18,14 @@ use std::{
 };
 
 use eframe::egui::{ColorImage, Context};
-use image::{ImageReader, RgbImage, RgbaImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
+use image::{ImageReader, RgbImage, buffer::ConvertBuffer, codecs::jpeg::JpegEncoder};
 
 use crate::{
     agent::develop,
     gpu::Renderer,
     groups::{Groups, Traits},
-    preview::{self, THUMBNAIL_SIZE},
+    jpeg,
+    preview::{self, Large, THUMBNAIL_SIZE},
     sidecar::Look,
     tools::LUT_STRENGTH,
     variants::original,
@@ -34,7 +35,7 @@ const JPEG_QUALITY: u8 = 85;
 /// Increase when thumbnails are made differently.
 const CACHE_VERSION: u32 = 3;
 /// Increase when edited thumbnails are made differently, or edits look different.
-const EDITED_VERSION: u32 = 1;
+const EDITED_VERSION: u32 = 2;
 /// A crop with fewer pixels of the thumbnail is made from a larger preview instead.
 const MIN_CROPPED: u32 = 240;
 /// Longest side of that preview.
@@ -327,8 +328,12 @@ fn load_edited(
         }
     }
     let size = [image.width(), image.height()].map(|side| side * PHOTO_SCALE);
-    let pixels: RgbaImage = image.convert();
-    let uploaded = renderer.upload_preview(&pixels, size, preview::curve(photo));
+    let uploaded = renderer.upload_preview(&Large {
+        image: image.convert(),
+        size,
+        curve: preview::curve(photo),
+        is_raw: !jpeg::is_jpeg(photo),
+    });
     let Ok(developed) = develop(renderer, &uploaded, &edits, THUMBNAIL_SIZE) else {
         return Some(image);
     };

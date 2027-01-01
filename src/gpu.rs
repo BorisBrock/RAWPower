@@ -9,7 +9,6 @@ use eframe::{
     wgpu,
 };
 use half::f16;
-use image::RgbaImage;
 use rawler::imgop::matrix::pseudo_inverse;
 use rayon::prelude::*;
 
@@ -34,6 +33,7 @@ use crate::{
     local::{self, GAINS, Haze, Surroundings},
     lut::{LutName, Luts},
     picker::Area,
+    preview::Large,
     profile::ToneCurve,
     raw::Photo,
     resize::{Picture, to_linear},
@@ -51,8 +51,8 @@ const MAX_SETTINGS: usize = 80;
 /// Tells the shader about `Values::version`.
 const VERSION: usize = 79;
 const _: () = assert!(SETTINGS.len() <= VERSION && VERSION < MAX_SETTINGS);
-/// Orientation, visible part, background, frame, haze, what else there is to draw, and the
-/// size of the frame.
+/// Orientation, visible part, background, frame, haze, what else there is to draw, the size of
+/// the frame, and the curve of the camera.
 const PLACE: usize = 36;
 /// Where that size is in `Input::params`.
 const FRAME_SIZE: usize = MAX_SETTINGS + 32;
@@ -410,7 +410,7 @@ impl Renderer {
 
         let texture = self.upload_pixels(&photo.pixels, photo.width);
         let size = vec2(width as f32, height as f32);
-        let curve = (photo.curve, photo.has_curve);
+        let curve = (photo.curve, photo.has_curve, photo.is_raw);
         let flips = photo.orientation.to_flips();
         let lens = photo.lens.clone();
         let light = Light {
@@ -624,7 +624,9 @@ impl Renderer {
 
     /// Prepares an upright preview, which is shown as if it had the `size` of
     /// the photo.
-    pub fn upload_preview(&self, image: &RgbaImage, size: [u32; 2], curve: ToneCurve) -> GpuPhoto {
+    pub fn upload_preview(&self, preview: &Large) -> GpuPhoto {
+        let Large { image, curve, .. } = preview;
+        let size = preview.size;
         let texture = self.texture(image.width(), image.height(), PREVIEW_FORMAT);
         self.write_rows(&texture, 0, image.as_raw());
         let size = vec2(size[0] as f32, size[1] as f32);
@@ -647,7 +649,14 @@ impl Renderer {
         };
         let around = local::measure(pixels, average, None);
         let textures = (&texture, &around);
-        let photo = self.finish(textures, flips, size, (curve, true), lens, Ok(()));
+        let photo = self.finish(
+            textures,
+            flips,
+            size,
+            (*curve, true, preview.is_raw),
+            lens,
+            Ok(()),
+        );
         GpuPhoto {
             is_preview: true,
             ..photo
@@ -926,13 +935,13 @@ impl Renderer {
     }
 
     /// `size` is the one before rotation. The curve comes with whether the camera
-    /// has already applied it.
+    /// has already applied it, and whether this is a RAW photo.
     fn finish(
         &self,
         (texture, around): (&wgpu::Texture, &Surroundings),
         flips: (bool, bool, bool),
         size: Vec2,
-        (curve, has_curve): (ToneCurve, bool),
+        (curve, has_curve, is_raw): (ToneCurve, bool, bool),
         lens: Result<Lens, &'static str>,
         can_denoise: Result<(), &'static str>,
     ) -> GpuPhoto {
@@ -969,6 +978,7 @@ impl Renderer {
             flips: [transpose, flip_x, flip_y],
             curve,
             has_curve,
+            is_raw,
             is_preview: false,
             kelvin: None,
             lens_params: Arc::new(lens_params(lens.as_ref().ok())),
@@ -1494,9 +1504,11 @@ pub struct GpuPhoto {
     can_denoise: Result<(), &'static str>,
     id: u64,
     flips: [bool; 3],
+    /// That of the camera.
     curve: ToneCurve,
     /// The camera has already applied the curve.
     has_curve: bool,
+    is_raw: bool,
     is_preview: bool,
     kelvin: Option<f32>,
     lens: Result<Arc<Lens>, &'static str>,
@@ -1546,8 +1558,12 @@ impl GpuPhoto {
         self.can_denoise
     }
 
+    /// What the photo is shown with.
     pub fn curve(&self) -> ToneCurve {
-        self.curve
+        match self.is_raw {
+            true => self.curve.natural(),
+            false => self.curve,
+        }
     }
 
     /// See `Surroundings`.
@@ -1737,12 +1753,15 @@ impl GpuPhoto {
         if lut.is_none() {
             params[LUT_STRENGTH] = 0.0;
         }
-        params[FRAME_SIZE..][..2].copy_from_slice(&[in_frame.size.x, in_frame.size.y]);
+        let [width, height] = in_frame.size.into();
+        let own = [width, height, self.curve.power, self.curve.middle];
+        params[FRAME_SIZE..][..4].copy_from_slice(&own);
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);
         rest[4..10].copy_from_slice(&[corner[0], corner[1], right[0], right[1], down[0], down[1]]);
-        rest[10..12].copy_from_slice(&[self.curve.power, self.curve.middle]);
+        let curve = self.curve();
+        rest[10..12].copy_from_slice(&[curve.power, curve.middle]);
         let background = theme::canvas().to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
         let (min, size) = (in_frame.part.min, in_frame.part.size());
