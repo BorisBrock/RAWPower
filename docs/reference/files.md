@@ -58,8 +58,8 @@ in the same way. To remove a variant, delete its file while the app is closed.
 ## Merged photos
 
 A [merged photo](../guide/merge.md) is a small file with the ending `.rawpower`, such as
-`DSC00412-HDR.rawpower`, `DSC00412-Focus.rawpower`, `DSC00412-Stars.rawpower` or
-`DSC00412-Panorama.rawpower`. Keep
+`DSC00412-HDR.rawpower`, `DSC00412-Focus.rawpower`, `DSC00412-Stars.rawpower`,
+`DSC00412-Panorama.rawpower`, `DSC00412-Empty.rawpower` or `DSC00412-Lights.rawpower`. Keep
 it in the same folder as the photos it was made of, and do not rename those. It has its own file with
 edits, such as `DSC00412-HDR.rawpower.rawpower.json`.
 

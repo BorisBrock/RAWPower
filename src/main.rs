@@ -43,6 +43,7 @@ mod looks;
 mod lut;
 mod mcp;
 mod merge_dialog;
+mod merge_preview;
 mod merged;
 mod navigator;
 mod network;

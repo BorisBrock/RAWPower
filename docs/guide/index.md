@@ -78,6 +78,7 @@ You can also type the problem into the search above the tools, such as "too dark
 | Straight lines look bent | [Lens correction](lens.md) |
 | There is dust or a pimple | [Healing](retouch.md) |
 | A person or a cable is in the way | [AI object removal](retouch.md#remove-objects) |
+| There are people everywhere in front of a building | Take several photos, and merge them to an [empty scene](merge.md#empty-scene) |
 | Only a part of the photo needs a change | [Layers](layers.md) |
 
 </div>

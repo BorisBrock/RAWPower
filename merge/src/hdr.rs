@@ -116,19 +116,20 @@ impl Summary {
         if !(x >= 0.0 && y >= 0.0 && x < width && y < height) {
             return None;
         }
-        let near = Near::new([x, y], self.columns, self.rows());
+        let near = Near::new([x, y], CELL, self.columns, self.rows());
         let color = [0, 1, 2].map(|c| near.mix(|i| self.cells[i][c]));
         Some((color, near.mix(|i| self.lost[i])))
     }
 }
 
 /// The four areas around a place, and how much each of them counts.
-struct Near([(usize, f32); 4]);
+pub(crate) struct Near([(usize, f32); 4]);
 
 impl Near {
-    fn new([x, y]: [f64; 2], columns: usize, rows: usize) -> Self {
+    /// `cell` is how many pixels per side the areas have.
+    pub fn new([x, y]: [f64; 2], cell: usize, columns: usize, rows: usize) -> Self {
         let place = |at: f64, count: usize| {
-            let at = (at / CELL as f64 - 0.5).clamp(0.0, (count - 1) as f64);
+            let at = (at / cell as f64 - 0.5).clamp(0.0, (count - 1) as f64);
             let first = at as usize;
             (first, (first + 1).min(count - 1), at.fract() as f32)
         };
@@ -141,7 +142,7 @@ impl Near {
         ])
     }
 
-    fn mix(&self, value: impl Fn(usize) -> f32) -> f32 {
+    pub fn mix(&self, value: impl Fn(usize) -> f32) -> f32 {
         self.0.iter().map(|(i, part)| part * value(*i)).sum()
     }
 }
@@ -165,7 +166,7 @@ pub(crate) fn highest(values: &[f32], width: usize, reach: usize) -> Vec<f32> {
 }
 
 /// Makes high values reach `reach` areas further, and then fade out.
-fn spread(values: &[f32], width: usize, reach: usize) -> Vec<f32> {
+pub(crate) fn spread(values: &[f32], width: usize, reach: usize) -> Vec<f32> {
     let high = highest(values, width, reach);
     let mut smooth: Vec<[f32; 1]> = high.into_iter().map(|value| [value]).collect();
     // Together not further than before, so that the highest places stay as they are.
@@ -185,7 +186,7 @@ pub fn stops_between(first: &Summary, second: &Summary, matrix: &Matrix) -> Opti
             let place = middle(i, first.columns);
             let place = apply(matrix, place);
             let (other, _) = second.cell(place)?;
-            let lost = Near::new(place, second.columns, second.rows()).mix(|i| second.exact[i]);
+            let lost = Near::new(place, CELL, second.columns, second.rows()).mix(|i| second.exact[i]);
             let (own, other) = (bright(first.cells[i]), bright(other));
             let is_good = first.exact[i] + lost <= 0.0 && own.min(other) > 0.01;
             is_good.then(|| (other / own).log2())
@@ -321,7 +322,7 @@ impl Merger {
                     part *= (inside / BORDER).clamp(0.0, 1.0) as f32;
                 }
                 if part > 0.0 && !used.is_empty() {
-                    let near = Near::new(own, summary.columns, summary.rows());
+                    let near = Near::new(own, CELL, summary.columns, summary.rows());
                     part *= near.mix(|i| used[i]);
                 }
                 let weight = (part * time).max(least);

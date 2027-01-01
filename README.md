@@ -56,7 +56,7 @@ Edits are always next to the photos, so no catalog can break or get lost.
 - [Light](https://borisbrock.github.io/RawPower/guide/light/): exposure, highlights, shadows, tone curves and tone mapping
 - [Detail](https://borisbrock.github.io/RawPower/guide/detail/): noise reduction for RAW photos, texture, clarity and haze removal
 - [Shape](https://borisbrock.github.io/RawPower/guide/crop/): crop, straighten and perspective, and [lens correction](https://borisbrock.github.io/RawPower/guide/lens/)
-- [Merging](https://borisbrock.github.io/RawPower/guide/merge/): HDR, focus stacks, stars and panoramas
+- [Merging](https://borisbrock.github.io/RawPower/guide/merge/): HDR, focus stacks, stars, panoramas, fireworks, and places without the people in front of them
 - [Sorting](https://borisbrock.github.io/RawPower/guide/rate/): stars, filters and groups of similar photos
 - [Variants](https://borisbrock.github.io/RawPower/guide/variants/): several edits of one photo, without copying the file
 - [Export](https://borisbrock.github.io/RawPower/guide/export/): JPEG, JPEG XL, AVIF, TIFF and PNG, one photo or all of them, also to your own [Immich](https://immich.app) server

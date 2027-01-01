@@ -79,6 +79,11 @@ This works well for animals, people and things in front of a blurred or simple b
 fails in dense, sharp patterns, such as straw or a field of flowers, and very large areas become a bit
 soft. What you see there is invented, so do not use it where a photo has to be a proof.
 
+!!! tip "Many people in front of a building"
+
+    Take several photos of it, and merge them to an [empty scene](merge.md#empty-scene). It shows what is
+    really behind them.
+
 ### The first time
 
 The app asks before it downloads the networks:

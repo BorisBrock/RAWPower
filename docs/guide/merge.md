@@ -8,19 +8,21 @@ Some scenes do not fit into one photo. Take several, and merge them:
 | **Focus stack** | Have a different focus | Is sharp from front to back |
 | **Stars** | Show the same night sky, one after the other | Has much less noise, and sharp stars |
 | **Panorama** | Are side by side, and overlap | Shows a wide view |
+| **Empty scene** | Show the same place, with people or cars that move | Shows the place without them |
+| **Light trails** | Show the same view at night, such as fireworks | Shows the lights of all photos |
 
 ## Merge them
 
 1.  Click the first photo in the list. Hold ++shift++ and click the last one. To add or remove
     a single photo, hold ++ctrl++ and click it.
 2.  Press ++ctrl+m++, or right-click one of them and choose "Merge photos…".
-3.  Choose "HDR", "Focus stack", "Stars" or "Panorama". The app suggests one: a panorama if the
-    photos show different parts of a scene, HDR if the exposures differ, and stars if they are as
-    long as at night.
+3.  Choose what to make of them. The app suggests one, depending on what the photos show and how
+    they were exposed.
 4.  Click the button "Create…".
 
 You can go on working in the meantime. The list shows the progress, and the new photo appears
-next to the others. It has a small symbol with "HDR", "Focus", "Stars" or "Panorama" in its corner.
+next to the others. It has a small symbol with "HDR", "Focus", "Stars", "Panorama",
+"Empty" or "Lights" in its corner.
 
 !!! tip "Similar photos"
 
@@ -131,6 +133,58 @@ and masks may need to be moved, as the picture has another shape.
 The [lens correction](lens.md) is part of the panorama, so you cannot change it afterwards. A panorama
 has at most 16,000 pixels per side and 100 megapixels. Larger ones are made smaller. 6 photos with 24
 megapixels took less than half a minute on a laptop.
+
+## Empty scene
+
+There are always people in front of a famous building. Take several photos of it, and the app removes
+everybody who moves. For each part of the picture, it uses what most of the photos agree on.
+
+- Take at least 3 photos, better 5 to 10. The more people there are, the more photos you need.
+- Wait a few seconds between the photos, so that people have time to move on.
+- A tripod is best. The app also aligns photos that were taken by hand.
+- Use the same exposure and focus for all photos, and do not wait too long, as shadows move as well.
+
+A preview shows the result before you create it. In the orange places, hardly any photos agree, so
+something may still be visible there. Point at the preview to hide the color and have a look.
+
+Somebody who sits still in all photos stays. So does what hides a place in most of them. Remove it from
+the new photo with the [AI object removal](retouch.md#remove-objects).
+
+The new photo also has less noise, as it is an average.
+
+## Light trails
+
+Every firework is somewhere else, and only some photos show a good one. This brings them together in one
+picture. It also works for lightning, and for the lights of cars at night.
+
+- Use a tripod, and do not touch the camera between the photos. The app does not align them.
+- Use the same exposure for all photos. For fireworks, 2 to 8 seconds, f/8 to f/11 and ISO 100 to 200 are
+  a good start.
+- Two photos are enough, but more give you a choice.
+
+The preview shows all of them together. Too many fireworks in the same place quickly look messy, so
+[leave some photos out](#choose-the-photos).
+
+| Where lights meet | What it does |
+|---|---|
+| **Keep the brightest** | Each light stays clear, and there is less smoke |
+| **Add up** | Like one long exposure. Can become very bright; drag [Highlights](light.md#highlights) to the left then |
+
+The sky and the ground do not get brighter, and have less noise than in a single photo. 5 photos with 24
+megapixels took about 5 seconds on a laptop.
+
+## Choose the photos
+
+For an empty scene and for light trails, all photos are in a strip below the preview.
+
+- **Point at a photo** to see it alone.
+- **Click it** to leave it out. Click it again to bring it back.
+
+To change your choice later, select the merged photo, and press ++ctrl+m++ again. The photos that you
+have left out are still there. Your edits stay.
+
+The preview is made from the small pictures inside of the photos, so the colors of the new photo can
+differ a bit.
 
 ## Keep the original photos
 

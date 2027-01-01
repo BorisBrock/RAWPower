@@ -56,6 +56,18 @@ pub enum Symbol {
     Info,
     /// A frame inside of a photo.
     Navigator,
+    /// Two halves of a circle, one of them filled.
+    Hdr,
+    /// Sheets on top of each other.
+    Focus,
+    /// Stars with four points.
+    Stars,
+    /// A wide picture that is bent.
+    Panorama,
+    /// A person who is hardly there.
+    Empty,
+    /// Fireworks.
+    Lights,
 }
 
 /// A button of the toolbar with an icon.
@@ -133,6 +145,50 @@ impl Symbol {
             stroke: Stroke::new(rect.width() * 1.8 / GRID, color),
         };
         match self {
+            Self::Hdr => {
+                pen.closed(arc((12.0, 12.0), 8.5, 0.0, 2.0 * PI));
+                // Lines, as only convex shapes can be filled.
+                for y in 0..7 {
+                    let y = 6.0 + 2.0 * y as f32;
+                    let half = (8.0_f32.powi(2) - (y - 12.0).powi(2)).sqrt();
+                    pen.line(&[(12.0, y), (12.0 + half, y)]);
+                }
+            }
+            Self::Focus => {
+                pen.closed([(12.0, 3.0), (21.5, 8.0), (12.0, 13.0), (2.5, 8.0)]);
+                pen.line(&[(2.5, 12.3), (12.0, 17.3), (21.5, 12.3)]);
+                pen.line(&[(2.5, 16.5), (12.0, 21.5), (21.5, 16.5)]);
+            }
+            Self::Stars => {
+                pen.sparkle((9.5, 13.5), 8.5);
+                pen.sparkle((19.0, 5.5), 4.5);
+            }
+            Self::Panorama => {
+                let bent = |x: f32, y: f32| (x, y - (x - 12.0).powi(2) * (y - 12.0) / -260.0);
+                let across = || (0..=10).map(|i| 1.5 + 2.1 * i as f32);
+                let top = across().map(|x| bent(x, 7.5));
+                pen.closed(top.chain(across().rev().map(|x| bent(x, 16.5))));
+            }
+            Self::Empty => {
+                // Dashes.
+                for i in 0..5 {
+                    let from = 2.0 * PI * i as f32 / 5.0;
+                    pen.line(&arc((12.0, 7.0), 4.3, from, from + 0.8));
+                }
+                for i in 0..4 {
+                    let from = PI + PI * i as f32 / 4.0;
+                    pen.line(&arc((12.0, 22.0), 8.0, from + 0.08, from + 0.58));
+                }
+            }
+            Self::Lights => {
+                for i in 0..8 {
+                    let (sin, cos) = (PI * i as f32 / 4.0).sin_cos();
+                    let at = |far: f32| (12.0 + far * cos, 10.5 + far * sin);
+                    // The one below is where it came from.
+                    let end = if i == 2 { 12.0 } else { 8.5 };
+                    pen.line(&[at(3.5), at(end)]);
+                }
+            }
             Self::Fit => {
                 // The corners of a frame.
                 for (x, y) in [(3.0, 3.0), (21.0, 3.0), (21.0, 21.0), (3.0, 21.0)] {

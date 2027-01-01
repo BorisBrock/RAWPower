@@ -1,5 +1,5 @@
 //! Photos merged from others: HDR photos from different exposures, focus stacks, stars with less
-//! noise, and panoramas.
+//! noise, panoramas, scenes without what moves, and the lights of several photos.
 //!
 //! A merged photo is a small file next to its photos. It tells which ones were used and how
 //! they fit, so its pixels can be made again at any time. They are kept in a cache.
@@ -16,10 +16,11 @@ use std::{
 };
 
 use raw_power_merge::{
-    Alignment, Camera, Canvas, Exposure, FocusMerger, Glass, HotPixels, Matrix, Merger, Movement,
-    Outline, Points, Projection, Sharpness, Sky, Small, SmallCopy, StarMerger, Stitcher, Summary,
-    View, align, apply, faults, find_seams, find_stars, find_turns, follow_stars, ghosts, inverse,
-    multiply, prepare, repair, sharpest, stops_between,
+    Alignment, Background, Camera, Canvas, Exposure, FocusMerger, Glass, HotPixels, Matrix, Merger,
+    Movement, Outline, Overlap, Patches, Points, Projection, SceneMerger, Sharpness, Sky, Small,
+    SmallCopy, StarMerger, Stitcher, Summary, View, align, apply, faults, find_background,
+    find_lights, find_seams, find_stars, find_turns, follow_stars, ghosts, inverse, multiply,
+    prepare, repair, sharpest, stands_still, stops_between,
 };
 use rawler::Orientation;
 use serde_json::{Value, json};
@@ -143,6 +144,10 @@ pub enum Kind {
     Stars(Stars),
     /// Side by side, for a wide view.
     Panorama(Panorama),
+    /// The same scene several times, to remove people and everything else that moves.
+    Empty,
+    /// The same scene at night, for the lights of all photos, such as fireworks.
+    Lights(Overlap),
 }
 
 impl Kind {
@@ -153,9 +158,35 @@ impl Kind {
             Self::Focus => "Focus",
             Self::Stars(_) => "Stars",
             Self::Panorama(_) => "Panorama",
+            Self::Empty => "Empty",
+            Self::Lights(_) => "Lights",
+        }
+    }
+
+    /// Whether the user can leave out photos and bring them back later.
+    pub fn has_choice(self) -> bool {
+        matches!(self, Self::Empty | Self::Lights(_))
+    }
+
+    /// What happens where lights meet.
+    pub fn overlap(self) -> Overlap {
+        match self {
+            Self::Lights(overlap) => overlap,
+            _ => Overlap::default(),
+        }
+    }
+
+    /// How many photos are needed.
+    pub fn least(self) -> usize {
+        match self {
+            // With two, nobody knows which one shows the background.
+            Self::Empty => 3,
+            _ => 2,
         }
     }
 }
+
+const OVERLAPS: [(Overlap, &str); 2] = [(Overlap::Brightest, "brightest"), (Overlap::Sum, "sum")];
 
 /// What the file of a merged photo contains.
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +211,8 @@ pub struct Part {
     pub name: String,
     /// For panoramas, the matrix is how the camera was turned.
     exposure: Exposure,
+    /// Whether it is visible, and not left out by the user.
+    pub is_used: bool,
 }
 
 /// The folder for the pixels. Without it, they are made each time.
@@ -206,8 +239,10 @@ pub fn is_merged(path: &Path) -> bool {
 pub fn label(path: &Path) -> &'static str {
     let name = file_name(path);
     match () {
+        () if name.contains("-Empty") => "Empty",
         () if name.contains("-Focus") => "Focus",
         () if name.contains("-HDR") => "HDR",
+        () if name.contains("-Lights") => "Lights",
         () if name.contains("-Panorama") => "Panorama",
         () if name.contains("-Stars") => "Stars",
         // The user has renamed it.
@@ -226,7 +261,7 @@ impl Recipe {
 
     fn parse(text: &str) -> Result<Self, String> {
         let json: Value = serde_json::from_str(text).map_err(|_| DAMAGED)?;
-        let is_known = ["hdr", "focus", "stars", "panorama"]
+        let is_known = ["hdr", "focus", "stars", "panorama", "empty", "lights"]
             .iter()
             .any(|kind| json["kind"] == *kind);
         if json["version"].as_u64().is_some_and(|v| v > VERSION) || !is_known {
@@ -255,10 +290,16 @@ impl Recipe {
             Some(Part {
                 name: name.to_owned(),
                 exposure: Exposure { matrix, stops },
+                is_used: part["used"].as_bool().unwrap_or(true),
             })
         });
         let kind = match json["kind"].as_str()? {
             "focus" => Kind::Focus,
+            "empty" => Kind::Empty,
+            "lights" => Kind::Lights(
+                (OVERLAPS.iter())
+                    .find_map(|(overlap, name)| (json["overlap"] == *name).then_some(*overlap))?,
+            ),
             "stars" => Kind::Stars(Stars {
                 sharp_ground: json["sharp_ground"].as_bool()?,
                 remove_satellites: json["remove_satellites"].as_bool()?,
@@ -280,17 +321,25 @@ impl Recipe {
             photos: photos.collect::<Option<_>>()?,
         };
         let has_focal = recipe.focal > 0.0 || !matches!(kind, Kind::Panorama(_));
-        (is_plain && has_focal && recipe.main < recipe.photos.len()).then_some(recipe)
+        let has_main = recipe
+            .photos
+            .get(recipe.main)
+            .is_some_and(|main| main.is_used);
+        (is_plain && has_focal && has_main).then_some(recipe)
     }
 
     fn to_json(&self) -> Value {
         let photos: Vec<Value> = (self.photos.iter())
             .map(|part| {
-                json!({
+                let mut json = json!({
                     "file": part.name,
                     "stops": part.exposure.stops,
                     "placement": part.exposure.matrix.as_flattened(),
-                })
+                });
+                if !part.is_used {
+                    json["used"] = json!(false);
+                }
+                json
             })
             .collect();
         let mut json = json!({
@@ -304,7 +353,11 @@ impl Recipe {
         });
         match self.kind {
             Kind::Hdr(ghosts) => json["ghosts"] = json!(ghosts.name()),
-            Kind::Focus => {}
+            Kind::Focus | Kind::Empty => {}
+            Kind::Lights(overlap) => {
+                let name = OVERLAPS.iter().find(|(own, _)| *own == overlap);
+                json["overlap"] = json!(name.map(|(_, name)| name));
+            }
             Kind::Stars(stars) => {
                 json["sharp_ground"] = json!(stars.sharp_ground);
                 json["remove_satellites"] = json!(stars.remove_satellites);
@@ -329,6 +382,19 @@ impl Recipe {
         (self.photos.iter())
             .map(|part| path.with_file_name(&part.name))
             .collect()
+    }
+
+    /// How many photos are visible.
+    pub fn count(&self) -> usize {
+        self.photos.iter().filter(|part| part.is_used).count()
+    }
+
+    /// Without the photos that the user has left out.
+    fn only_used(mut self) -> Self {
+        let before = &self.photos[..self.main];
+        self.main = before.iter().filter(|part| part.is_used).count();
+        self.photos.retain(|part| part.is_used);
+        self
     }
 
     fn cached(&self) -> Option<PathBuf> {
@@ -365,6 +431,7 @@ pub fn load(path: &Path) -> Result<Photo, String> {
     if let Some(photo) = restore() {
         return Ok(photo);
     }
+    let recipe = recipe.only_used();
     let photo = Series::new(recipe.paths(path)).merge(&recipe, &|_| true)?;
     keep(&recipe, &photo);
     Ok(photo)
@@ -444,6 +511,23 @@ impl Series {
             // They came in this order.
             looks.rotate_right(recipe.main);
             return self.stitch(recipe, panorama, looks, &|done| progress(0.4 + 0.6 * done));
+        }
+        if recipe.kind.has_choice() {
+            let mut patches: Vec<Option<Patches>> = (0..count).map(|_| None).collect();
+            for done in 0..count {
+                // The main one decides about the colours.
+                let i = (recipe.main + done) % count;
+                if !progress(0.5 * done as f32 / count as f32) {
+                    return Err(CANCELLED.to_owned());
+                }
+                let photo = &self.load(i)?.photo;
+                if [photo.width, photo.height] != recipe.size {
+                    return Err("The photos do not have the same size any more.".to_owned());
+                }
+                patches[i] = Some(Patches::new(&photo.pixels, photo.width, Patches::CELL));
+            }
+            let patches: Vec<Patches> = patches.into_iter().flatten().collect();
+            return self.bring_together(recipe, patches, &|done| progress(0.5 + 0.5 * done));
         }
         let mut seen = Vec::new();
         let [width, height] = recipe.size;
@@ -550,6 +634,26 @@ impl Series {
         Ok(photo)
     }
 
+    /// Loads each photo once, starting with the main one, and makes sure that all have one size.
+    fn same_size(
+        &mut self,
+        main: usize,
+        look: &mut dyn FnMut(usize, &Photo),
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<[usize; 2], String> {
+        let mut size = None;
+        self.look_around(main, progress, &mut |i, photo, _| {
+            let own = [photo.width, photo.height];
+            // Otherwise, one is upright.
+            if *size.get_or_insert(Some(own)) != Some(own) {
+                size = Some(None);
+            }
+            look(i, photo);
+        })?;
+        let different = "All photos need to have the same size.";
+        size.flatten().ok_or_else(|| different.to_owned())
+    }
+
     /// Loads each photo once, starting with the main one, which decides about the colours.
     fn look_around(
         &mut self,
@@ -627,6 +731,39 @@ impl Series {
             lens: Err(CORRECTED),
             ..main.without_pixels()
         })
+    }
+
+    /// For an empty scene, and for lights.
+    fn bring_together(
+        &mut self,
+        recipe: &Recipe,
+        patches: Vec<Patches>,
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Photo, String> {
+        let photos: Vec<_> = (patches.iter().zip(&recipe.photos))
+            .map(|(patches, part)| (patches, part.exposure))
+            .collect();
+        let background = background(recipe.kind, &photos, recipe.main);
+        drop(patches);
+        let mut merger = SceneMerger::new(background, recipe.kind.overlap());
+        // The main one first, as it decides about the colours.
+        let mut order: Vec<usize> = (0..recipe.photos.len()).collect();
+        order.sort_by_key(|i| *i != recipe.main);
+        let mut main = None;
+        for (done, i) in order.iter().enumerate() {
+            if !progress(done as f32 / order.len() as f32) {
+                return Err(CANCELLED.to_owned());
+            }
+            let photo = &self.load(*i)?.photo;
+            merger.add(&photo.pixels, *i, &recipe.photos[*i].exposure);
+            if *i == recipe.main {
+                main = Some(photo.without_pixels());
+            }
+        }
+        self.loaded = None;
+        let mut photo = main.ok_or(DAMAGED)?;
+        photo.pixels = merger.finish();
+        Ok(photo)
     }
 
     /// For a focus stack.
@@ -711,6 +848,17 @@ impl Series {
         let mut photo = main.ok_or(DAMAGED)?;
         photo.pixels = merger.finish();
         Ok(photo)
+    }
+}
+
+/// What all photos have in common. `main` only matters for an empty scene.
+pub fn background(kind: Kind, photos: &[(&Patches, Exposure)], main: usize) -> Background {
+    match kind {
+        Kind::Lights(_) => {
+            let photos = photos.iter().map(|(patches, e)| (*patches, e.stops));
+            find_lights(&photos.collect::<Vec<_>>())
+        }
+        _ => find_background(photos, main),
     }
 }
 
@@ -868,15 +1016,9 @@ pub fn create(
     kind: Kind,
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<Created, String> {
-    if photos.iter().any(|photo| is_merged(photo)) {
-        return Err("Merged photos cannot be merged again.".to_owned());
-    }
-    let jpegs = photos.iter().filter(|photo| jpeg::is_jpeg(photo)).count();
-    if jpegs > 0 && jpegs < photos.len() {
-        return Err("RAW photos and JPEGs cannot be merged with each other.".to_owned());
-    }
-    if photos.len() < 2 {
-        return Err(TOO_FEW.to_owned());
+    check(photos)?;
+    if kind.has_choice() {
+        return create_chosen(photos, &[], kind, progress);
     }
     if let Kind::Stars(stars) = kind {
         return create_stars(photos, stars, progress);
@@ -925,7 +1067,11 @@ pub fn create(
         if i == middle {
             main = parts.len();
         }
-        parts.push(Part { name, exposure });
+        parts.push(Part {
+            name,
+            exposure,
+            is_used: true,
+        });
         summaries.push(summary);
         used.push(i);
     }
@@ -970,6 +1116,187 @@ pub fn create(
         return Err(CANCELLED.to_owned());
     }
     finish(&series, &recipe, &photo, left_out)
+}
+
+/// Whether these photos can be merged with each other at all.
+pub fn check(photos: &[PathBuf]) -> Result<(), String> {
+    if photos.iter().any(|photo| is_merged(photo)) {
+        return Err("Merged photos cannot be merged again.".to_owned());
+    }
+    let jpegs = photos.iter().filter(|photo| jpeg::is_jpeg(photo)).count();
+    if jpegs > 0 && jpegs < photos.len() {
+        return Err("RAW photos and JPEGs cannot be merged with each other.".to_owned());
+    }
+    if photos.len() < 2 {
+        return Err(TOO_FEW.to_owned());
+    }
+    Ok(())
+}
+
+/// The same as `create` for the kinds where the user can leave out some of the photos.
+pub fn create_chosen(
+    photos: &[PathBuf],
+    unused: &[PathBuf],
+    kind: Kind,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Created, String> {
+    check(photos)?;
+    let (recipe, photo, left_out) = merge_chosen(photos, unused, kind, progress)?;
+    keep(&recipe, &photo);
+    let first = photos.iter().filter(|photo| !unused.contains(photo)).min();
+    Ok(Created {
+        path: write_new(first.ok_or(TOO_FEW)?, &recipe)?,
+        kind,
+        left_out,
+    })
+}
+
+/// Makes a photo of `create_chosen` again, with other photos or settings.
+pub fn change_chosen(
+    path: &Path,
+    unused: &[PathBuf],
+    kind: Kind,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<(), String> {
+    let old = Recipe::read(path)?;
+    let (recipe, photo, left_out) = merge_chosen(&old.paths(path), unused, kind, progress)?;
+    if let Some(name) = left_out.first() {
+        return Err(format!("{name} does not fit to the others."));
+    }
+    replace(path, &old, &recipe, &photo)
+}
+
+/// The stops of photos, if all are known. Otherwise, they are treated as if they were the same.
+pub fn exposures(photos: &[PathBuf]) -> Vec<f32> {
+    let stops: Option<Vec<f32>> = photos.iter().map(|path| exposure(path)).collect();
+    stops.unwrap_or_else(|| vec![0.0; photos.len()])
+}
+
+/// How a photo fits, without errors that are smaller than what is visible. Moving the pixels
+/// would only make them softer.
+pub fn steady(exposure: Exposure, size: [usize; 2]) -> Exposure {
+    const VISIBLE: f64 = 0.3;
+    let [width, height] = size.map(|size| size as f64);
+    let corners = [[0.0, 0.0], [width, 0.0], [0.0, height], [width, height]];
+    let is_still = corners.iter().all(|corner| {
+        let [x, y] = apply(&exposure.matrix, *corner);
+        (x - corner[0]).hypot(y - corner[1]) < VISIBLE
+    });
+    match is_still {
+        true => Exposure {
+            stops: exposure.stops,
+            ..Exposure::MAIN
+        },
+        false => exposure,
+    }
+}
+
+/// Returns the recipe with all photos that the user can choose from, the pixels, and the names of
+/// photos that do not fit.
+fn merge_chosen(
+    photos: &[PathBuf],
+    unused: &[PathBuf],
+    kind: Kind,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<(Recipe, Photo, Vec<String>), String> {
+    let too_few = || match kind {
+        Kind::Empty => "At least three photos are needed.".to_owned(),
+        _ => TOO_FEW.to_owned(),
+    };
+    let is_used = |path: &&PathBuf| !unused.contains(path);
+    let mut paths: Vec<PathBuf> = photos.iter().filter(is_used).cloned().collect();
+    if paths.len() < kind.least() {
+        return Err(too_few());
+    }
+    // Neighbours are the most similar, also in their light.
+    paths.sort();
+    let stops = exposures(&paths);
+    let middle = paths.len() / 2;
+
+    let _lock = MERGING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut series = Series::new(paths.clone());
+    let mut patches: Vec<Option<Patches>> = paths.iter().map(|_| None).collect();
+    let mut look = |i: usize, photo: &Photo| {
+        patches[i] = Some(Patches::new(&photo.pixels, photo.width, Patches::CELL));
+    };
+    let first_half = |done: f32| progress(0.5 * done);
+    let (found, size) = match kind {
+        Kind::Empty => {
+            let (found, size) =
+                find_exposures(&mut series, &stops, middle, false, &mut look, &first_half)?;
+            let found = found.into_iter().enumerate().map(|(i, found)| {
+                if let Some((exposure, _)) = found {
+                    return Some(steady(exposure, size));
+                }
+                let brighter = stops[i] - stops[middle];
+                let (first, own) = (patches[middle].as_ref()?, patches[i].as_ref()?);
+                stands_still(first, own, brighter).then_some(Exposure {
+                    stops: brighter,
+                    ..Exposure::MAIN
+                })
+            });
+            (found.collect(), size)
+        }
+        _ => {
+            // Fireworks would mislead the alignment, and the rest is too dark for it.
+            let size = series.same_size(middle, &mut look, &first_half)?;
+            let exposures = stops.iter().map(|own| {
+                Some(Exposure {
+                    stops: own - stops[middle],
+                    ..Exposure::MAIN
+                })
+            });
+            (exposures.collect::<Vec<_>>(), size)
+        }
+    };
+    let (mut parts, mut kept, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut used, mut main) = (Vec::new(), 0);
+    for (i, (found, patches)) in found.into_iter().zip(patches).enumerate() {
+        let name = file_name(&paths[i]);
+        let Some((exposure, patches)) = found.zip(patches) else {
+            left_out.push(name);
+            continue;
+        };
+        if i == middle {
+            main = parts.len();
+        }
+        parts.push(Part {
+            name,
+            exposure,
+            is_used: true,
+        });
+        kept.push(patches);
+        used.push(i);
+    }
+    if parts.len() < kind.least() {
+        return Err(match left_out.is_empty() {
+            true => too_few(),
+            false => "These photos do not show the same.".to_owned(),
+        });
+    }
+    series.paths = used.iter().map(|i| paths[*i].clone()).collect();
+    series.loaded = (series.loaded.take())
+        .and_then(|(i, photo)| Some((used.iter().position(|used| *used == i)?, photo)));
+    let mut recipe = Recipe {
+        id: new_id(&paths),
+        size,
+        kind,
+        main,
+        bend: 0.0,
+        focal: 0.0,
+        photos: parts,
+    };
+    let photo = series.bring_together(&recipe, kept, &|done| progress(0.5 + 0.45 * done))?;
+    if !progress(0.95) {
+        return Err(CANCELLED.to_owned());
+    }
+    let rest = photos.iter().filter(|path| unused.contains(path));
+    recipe.photos.extend(rest.map(|path| Part {
+        name: file_name(path),
+        exposure: Exposure::MAIN,
+        is_used: false,
+    }));
+    Ok((recipe, photo, left_out))
 }
 
 fn finish(
@@ -1041,6 +1368,7 @@ fn create_stars(
                 matrix: movement.matrix,
                 stops: difference.unwrap_or(0.0),
             },
+            is_used: true,
         });
         small.push(own);
         used.push(paths[i].clone());
@@ -1116,6 +1444,7 @@ fn create_panorama(
         parts.push(Part {
             name,
             exposure: Exposure { matrix, stops },
+            is_used: true,
         });
         own_looks.push(look);
         used.push(i);
@@ -1179,9 +1508,14 @@ pub fn change(path: &Path, kind: Kind, progress: &dyn Fn(f32) -> bool) -> Result
     }
     // Panoramas can get another one.
     new.size = [photo.width, photo.height];
-    keep(&new, &photo);
+    replace(path, &old, &new, &photo)
+}
+
+/// Writes another recipe to the same file.
+fn replace(path: &Path, old: &Recipe, new: &Recipe, photo: &Photo) -> Result<(), String> {
+    keep(new, photo);
     let temporary = path.with_extension(format!("{}.tmp", process::id()));
-    let written = fs::write(&temporary, text(&new)).and_then(|()| fs::rename(&temporary, path));
+    let written = fs::write(&temporary, text(new)).and_then(|()| fs::rename(&temporary, path));
     if let Err(error) = written {
         let _ = fs::remove_file(&temporary);
         return Err(format!("Could not write the file: {error}"));
@@ -1320,6 +1654,7 @@ mod tests {
                 matrix: [[1.0, 0.001, 3.5], [0.0, 0.999, -2.25], [1e-7, 0.0, 1.0]],
                 stops,
             },
+            is_used: true,
         };
         Recipe {
             id: "00ff".to_owned(),
@@ -1364,6 +1699,27 @@ mod tests {
         assert_eq!(Recipe::parse(&text(&panorama)).unwrap_err(), DAMAGED);
         let main = recipe.main("/photos/a-HDR.rawpower".as_ref());
         assert_eq!(main, Path::new("/photos/a.ARW"));
+    }
+
+    #[test]
+    fn photos_that_were_left_out_stay_in_the_recipe() {
+        for kind in [
+            Kind::Empty,
+            Kind::Lights(Overlap::Brightest),
+            Kind::Lights(Overlap::Sum),
+        ] {
+            let mut recipe = Recipe { kind, ..recipe() };
+            recipe.photos[0].is_used = false;
+            assert_eq!(Recipe::parse(&text(&recipe)), Ok(recipe.clone()));
+            let path = Path::new("/photos/a-Empty.rawpower");
+            assert_eq!((recipe.count(), recipe.paths(path).len()), (1, 2));
+            let used = recipe.clone().only_used();
+            assert_eq!(used.photos, recipe.photos[1..]);
+            assert_eq!(used.main(path), recipe.main(path));
+            // The main one has to be there.
+            recipe.photos.swap(0, 1);
+            assert_eq!(Recipe::parse(&text(&recipe)).unwrap_err(), DAMAGED);
+        }
     }
 
     #[test]

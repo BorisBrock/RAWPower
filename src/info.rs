@@ -177,8 +177,10 @@ fn read_merged(path: &Path) -> Info {
             Kind::Focus => "Focus stack",
             Kind::Stars(_) => "Stars",
             Kind::Panorama(_) => "Panorama",
+            Kind::Empty => "Empty scene",
+            Kind::Lights(_) => "Light trails",
         };
-        let text = format!("{kind} from {} photos", recipe.photos.len());
+        let text = format!("{kind} from {} photos", recipe.count());
         rows.push(("Merged", text));
         info = read(&recipe.main(path));
         let own = ["Name", "Size", "Bit depth"];

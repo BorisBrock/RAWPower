@@ -10116,6 +10116,253 @@ fn tone_mapping_brings_bright_and_dark_areas_together() {
     assert_eq!(at(&[(TONE_DETAIL, 100.0)]), before);
 }
 
+/// JPEGs with the time of their exposure, named from a to e. `light` gets the column, the row and the
+/// number of the photo.
+fn series_folder(
+    name: &str,
+    seconds: [u32; 2],
+    light: impl Fn(f32, f32, usize) -> [f32; 3],
+) -> Folder {
+    let folder = Folder::new(name);
+    for (i, name) in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]
+        .into_iter()
+        .enumerate()
+    {
+        let pixels = (0..600 * 400).map(|at| {
+            light((at % 600) as f32, (at / 600) as f32, i).map(|v| {
+                let shown = DEFAULT_CURVE.apply(v.min(1.0));
+                1.055 * shown.max(0.0031308).powf(1.0 / 2.4) - 0.055
+            })
+        });
+        let picture = crate::resize::Picture {
+            width: 600,
+            height: 400,
+            pixels: pixels.collect(),
+        };
+        let ratio = |[n, d]: [u32; 2]| Some(rawler::formats::tiff::Rational { n, d });
+        let metadata = rawler::decoders::RawMetadata {
+            exif: rawler::exif::Exif {
+                exposure_time: ratio(seconds),
+                fnumber: ratio([8, 1]),
+                iso_speed_ratings: Some(100),
+                ..Default::default()
+            },
+            make: "Test".to_owned(),
+            model: "Test".to_owned(),
+            lens: None,
+            unique_image_id: None,
+            rating: None,
+        };
+        let bytes = crate::encode::encode(&picture, Format::Jpeg, 98, false, Some(&metadata));
+        fs::write(folder.0.join(name), bytes.unwrap()).unwrap();
+    }
+    folder
+}
+
+/// A wall, and somebody in front of it who is somewhere else in each photo.
+fn street_folder(name: &str) -> Folder {
+    series_folder(name, [1, 100], |x, y, photo| {
+        let left = 40.0 + 110.0 * photo as f32;
+        match (left..left + 60.0).contains(&x) && (150.0..330.0).contains(&y) {
+            true => [0.5, 0.02, 0.02],
+            false => [street_light(x, y); 3],
+        }
+    })
+}
+
+fn street_light(x: f32, y: f32) -> f32 {
+    0.12 + 0.03 * ((x / 9.0).sin() * (y / 11.0).cos() + ((x + 2.0 * y) / 37.0).sin())
+}
+
+/// A burst of light at night, somewhere else in each photo.
+fn fireworks_folder(name: &str) -> Folder {
+    series_folder(name, [4, 1], |x, y, photo| {
+        let far = (x - firework(photo)).hypot(y - 120.0);
+        let mut color = [0.004, 0.004, 0.006];
+        color[photo % 3] += 0.6 * (1.0 - far / 45.0).max(0.0);
+        color
+    })
+}
+
+fn firework(photo: usize) -> f32 {
+    80.0 + 110.0 * photo as f32
+}
+
+/// The linear light of a photo of `series_folder`.
+fn light_at(photo: &raw::Photo, x: f32, y: f32) -> [f32; 3] {
+    assert!(!photo.has_curve);
+    photo.pixels[y as usize * photo.width + x as usize]
+}
+
+fn open_merge_dialog(h: &mut Harness<'_, App>, button: &str) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    let start = Instant::now();
+    while h.query_by_label(button).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "no {button}");
+        h.step();
+    }
+    wait_until(h, |app| {
+        let dialog = app.merge_dialog.as_ref().unwrap();
+        dialog.is_preview_complete()
+    });
+    // The window gets its size.
+    h.run_steps(3);
+}
+
+fn choose_photo(h: &mut Harness<'_, App>, name: &str) {
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::CheckBox, name)
+        .click();
+    h.run_steps(2);
+}
+
+#[test]
+fn people_are_removed_from_a_scene() {
+    let folder = street_folder("empty-scene");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    click_with(&mut h, "e.jpg", Modifiers::SHIFT);
+    // This is suggested.
+    open_merge_dialog(&mut h, "Create empty scene");
+    h.get_by_label_contains("5 of 5 photos used");
+    choose_photo(&mut h, "b.jpg");
+    h.get_by_label_contains("4 of 5 photos used");
+    h.get_by_label("Create empty scene").click();
+    wait_until(&mut h, |app| app.library.photo_count() == 6);
+    h.run_steps(3);
+    assert_eq!(current(&h), "a-Empty.rawpower");
+
+    let path = folder.0.join("a-Empty.rawpower");
+    let recipe = Recipe::read(&path).unwrap();
+    assert_eq!((recipe.count(), recipe.photos.len()), (4, 5));
+    let is_empty = || {
+        let photo = raw::load(&path).unwrap();
+        for i in 0..5 {
+            let (x, y) = (70.0 + 110.0 * i as f32, 240.0);
+            let [r, g, _] = light_at(&photo, x, y);
+            let wanted = street_light(x, y);
+            assert!(
+                (r - wanted).abs() < 0.01 && (g - wanted).abs() < 0.01,
+                "{i}: {r} {g}"
+            );
+        }
+    };
+    is_empty();
+
+    // Bring the photo back, and leave out others. Two are not enough.
+    open_merge_dialog(&mut h, "Merge again");
+    h.get_by_label_contains("4 of 5 photos used");
+    for name in ["b.jpg", "a.jpg", "c.jpg", "d.jpg"] {
+        choose_photo(&mut h, name);
+    }
+    h.get_by_label_contains("2 of 5 photos used");
+    press(&mut h, Key::Enter);
+    assert!(h.state().merge_dialog.is_some());
+    choose_photo(&mut h, "a.jpg");
+    h.get_by_label("Merge again").click();
+    h.run_steps(3);
+    wait_until(&mut h, |app| app.merging.is_none());
+    let recipe = Recipe::read(&path).unwrap();
+    let used = recipe.photos.iter().filter(|part| part.is_used);
+    let mut used: Vec<_> = used.map(|part| part.name.as_str()).collect();
+    used.sort();
+    assert_eq!(used, ["a.jpg", "b.jpg", "e.jpg"]);
+    is_empty();
+    // All of them are needed to change it again.
+    let removed = [folder.0.join("c.jpg")].into_iter().collect();
+    assert_eq!(merged::still_needed(&[path], &removed).len(), 1);
+}
+
+#[test]
+fn fireworks_are_brought_together() {
+    let folder = fireworks_folder("fireworks");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    click_with(&mut h, "e.jpg", Modifiers::SHIFT);
+    open_merge_dialog(&mut h, "Create light trails");
+    choose_photo(&mut h, "d.jpg");
+    h.get_by_label("Add up").click();
+    h.run_steps(2);
+    h.get_by_label("Create light trails").click();
+    wait_until(&mut h, |app| app.library.photo_count() == 6);
+    h.run_steps(3);
+    assert_eq!(current(&h), "a-Lights.rawpower");
+    let path = folder.0.join("a-Lights.rawpower");
+    let recipe = Recipe::read(&path).unwrap();
+    let kind = merged::Kind::Lights(raw_power_merge::Overlap::Sum);
+    assert_eq!((recipe.kind, recipe.count()), (kind, 4));
+    let photo = raw::load(&path).unwrap();
+    for i in 0..5 {
+        let light = light_at(&photo, firework(i), 120.0)[i % 3];
+        match i {
+            3 => assert!(light < 0.02, "{light}"),
+            _ => assert!((light - 0.6).abs() < 0.05, "{i}: {light}"),
+        }
+    }
+    let [_, sky, _] = light_at(&photo, 300.0, 350.0);
+    assert!((sky - 0.004).abs() < 0.002, "{sky}");
+}
+
+/// Writes pictures of the dialog with photos that change to target, and the merged photo.
+/// `MERGE_FOLDER=photos cargo test merge_preview_screenshot -- --ignored`
+#[test]
+#[ignore]
+fn merge_preview_screenshot() {
+    merged::set_cache(Some("target/merged-cache".into()));
+    let mut h = gpu_harness(None);
+    let own = fireworks_folder("preview-screenshot");
+    // Copies, as the new photo will be next to them.
+    if let Some(folder) = std::env::var_os("MERGE_FOLDER") {
+        for file in fs::read_dir(&own.0).unwrap().flatten() {
+            fs::remove_file(file.path()).unwrap();
+        }
+        for file in fs::read_dir(folder).unwrap().flatten() {
+            if crate::library::is_raw(&file.path()) {
+                fs::copy(file.path(), own.0.join(file.file_name())).unwrap();
+            }
+        }
+    }
+    open_photos(&mut h, &own);
+    let count = h.state().library.photo_count();
+    let files = fs::read_dir(&own.0).unwrap().flatten();
+    let last = files
+        .map(|file| file.file_name().into_string().unwrap())
+        .max();
+    click_with(&mut h, &last.unwrap(), Modifiers::SHIFT);
+    let start = Instant::now();
+    open_merge_dialog(&mut h, "Create light trails");
+    println!("preview after {:.1?}", start.elapsed());
+    h.run_steps(20);
+    h.render()
+        .unwrap()
+        .save("target/merge-preview-lights.png")
+        .unwrap();
+    h.get_by_label("Empty scene").click();
+    h.run_steps(2);
+    wait_until(&mut h, |app| {
+        app.merge_dialog.as_ref().unwrap().is_preview_complete()
+    });
+    h.run_steps(20);
+    h.render()
+        .unwrap()
+        .save("target/merge-preview-empty.png")
+        .unwrap();
+    h.get_by_label("Light trails").click();
+    h.run_steps(5);
+    let start = Instant::now();
+    h.get_by_label("Create light trails").click();
+    wait_until(&mut h, |app| app.library.photo_count() == count + 1);
+    println!("merged after {:.1?}", start.elapsed());
+    wait_until(&mut h, |app| {
+        let loader = app.loader.as_ref().unwrap();
+        loader.is_complete(app.current.as_ref().unwrap())
+    });
+    h.run_steps(20);
+    h.render()
+        .unwrap()
+        .save("target/merged-lights.png")
+        .unwrap();
+}
+
 /// Writes a merged photo with more and more tone mapping to target.
 /// `MERGED_FILE=photo.rawpower cargo test tone_mapping_of_a_real_photo -- --ignored`
 #[test]

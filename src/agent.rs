@@ -58,7 +58,7 @@ const MOST_BYTES: usize = 600_000;
 const PATIENCE: Duration = Duration::from_secs(35);
 
 const INSTRUCTIONS: &str = "\
-Raw Power develops RAW photos and JPEGs, and HDR photos, focus stacks and star photos \
+Raw Power develops RAW photos and JPEGs, and HDR photos, focus stacks, star photos and others \
 that the user has merged from them (.rawpower). Edits are saved next to each photo; the \
 photos themselves never change. Name photos as list_photos does. An entry with `variant` is the same \
 photo as the one before, which the user edits in another way.
