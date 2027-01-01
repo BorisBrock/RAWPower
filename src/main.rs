@@ -1719,6 +1719,11 @@ impl App {
         let Some(smart) = self.confirm_smart else {
             return;
         };
+        if let Err(error) = network::check_processor() {
+            self.warning = Some(error);
+            self.confirm_smart = None;
+            return;
+        }
         let network = smart.network();
         let mut text = format!(
             "{} needs the network {}. It is downloaded once from huggingface.co ({} MB). After \
@@ -1750,6 +1755,11 @@ impl App {
 
     fn show_download_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_download {
+            return;
+        }
+        if let Err(error) = network::check_processor() {
+            self.warning = Some(error);
+            self.confirm_download = false;
             return;
         }
         let text = "Removing noise needs the model Okeinla 1.0. It is downloaded once from \

@@ -218,6 +218,20 @@ fn fetch(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result
     output.sync_all().map_err(|e| e.to_string())
 }
 
+/// Whether the processor can run networks. Without this check, the app would crash, as ONNX Runtime
+/// uses these instructions without asking, unless somebody has built it on their own.
+pub fn check_processor() -> Result<(), String> {
+    #[cfg(target_arch = "x86_64")]
+    if ort::sys::USING_PYKE_BINARIES
+        && !(is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("bmi2")
+            && is_x86_feature_detected!("fma"))
+    {
+        return Err("AI features need a newer processor, with AVX2".to_owned());
+    }
+    Ok(())
+}
+
 /// What all networks share. Copies are the same one.
 #[derive(Clone, Default)]
 pub struct Engine {
@@ -288,6 +302,7 @@ impl Runner {
         model: &Path,
         run: impl Fn(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
+        check_processor()?;
         if !self.slow {
             match self.try_run(model, &run) {
                 Ok(result) => return Ok(result),

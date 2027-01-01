@@ -610,6 +610,7 @@ impl Agent {
         if !library::is_raw(path) {
             return Err("“denoise” only works with RAW photos".to_owned());
         }
+        crate::network::check_processor()?;
         match self.denoiser()?.status(path, false) {
             Status::NoModel(_) => Err(
                 "“denoise” needs a network that the user has to download first: in Raw Power, in \

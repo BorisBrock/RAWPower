@@ -32,6 +32,9 @@ Get the newest version from the
     [`rawpower`](https://aur.archlinux.org/packages/rawpower) builds the app on your
     computer instead.
 
+AI noise reduction, automatic masks and AI object removal need a processor with AVX2. Most
+processors since about 2013 have it. Without it, the rest of the app still works.
+
 The lens database is not included. Without it, most lenses
 [cannot be corrected](../guide/lens.md).
 
