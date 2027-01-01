@@ -77,8 +77,9 @@ This is a small test: seven photos for masks, six areas to fill, judged by eye.
 MobileSAM for clicks, BiRefNet for the background and MI-GAN for small areas.
 
 - **It confirms the approach:** small, local, specialized networks instead of generative AI.
-- **We should not copy its code.** It is under the GPL 3.0, ours under MIT. Its library
-  [vision.cpp](https://github.com/Acly/vision.cpp) is under MIT and would be allowed.
+- **We did not copy its code.** It is under the GPL 3.0, and ours was under MIT. Since January 2027, ours
+  is under the AGPL 3.0, which would allow it. Its library
+  [vision.cpp](https://github.com/Acly/vision.cpp) is under MIT.
 - **We do not need vision.cpp.** It would be a second engine next to ONNX Runtime, in C++ and with
   Vulkan. It is an alternative if WebGPU causes trouble.
 - **Newer networks are available** for two of the three jobs: SAM 2.1 and BiRefNet-V2.

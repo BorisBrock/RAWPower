@@ -180,7 +180,7 @@ const ENTRIES: [Entry; 14] = [
     },
     Entry {
         name: "Raw Power",
-        keywords: "version copyright license mit author",
+        keywords: "version copyright license agpl author",
         group: Group::About,
         content: Content::Version,
     },
@@ -673,7 +673,7 @@ impl SettingsDialog {
                     ui.vertical(|ui| {
                         ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
                         ui.label(dim("Copyright © 2026 Boris Brock"));
-                        ui.label(dim("Free software, under the MIT License"));
+                        ui.label(dim("Free software, under the GNU AGPL 3.0"));
                     });
                 });
             }

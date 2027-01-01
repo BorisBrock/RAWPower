@@ -14,6 +14,13 @@ cargo test -- --ignored     # the tests that need a GPU
 For every pull request that changes the code, GitHub Actions runs the tests that do
 not need a GPU, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
 
+## License
+
+Raw Power is under the [GNU AGPL 3.0](LICENSE), and the crates in `demosaic`, `jxl` and `merge` are
+under the [MIT license](licenses/RawPower-crates-MIT.txt). By contributing, you agree that your
+changes are under the license of the part they belong to. Do not copy code under the GPL or AGPL into
+the three crates.
+
 ## Releases
 
 Push a tag such as `v1.2.0`. See [`packaging`](packaging/README.md).

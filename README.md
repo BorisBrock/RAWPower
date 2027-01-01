@@ -98,13 +98,19 @@ or [report it](https://github.com/BorisBrock/RawPower/issues).
 
 ## License
 
-[MIT](LICENSE). The lens correction, clarity, haze removal and the search for dust are partly based on
-[LightCraft](licenses/LightCraft-MIT.txt), which is also licensed under the MIT
-license. The rawler library is licensed under the LGPL 2.1, which has
+Raw Power is free software under the [GNU AGPL 3.0](LICENSE): you may use, change and share it, but if
+you share a changed version, or let others use it over a network, you must offer them its source under the
+same license. The crates in `demosaic`, `jxl` and `merge` are under the
+[MIT license](licenses/RawPower-crates-MIT.txt), so that other projects can use them more freely. Versions up to
+0.6.0 were released under the MIT license.
+
+The lens correction, clarity, haze removal and the search for dust are partly based on
+[LightCraft](licenses/LightCraft-MIT.txt), which is licensed under the MIT license.
+The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written
 by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The neural networks
 are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise reduction, MIT and
 Meta's DINOv3 License for finding the subject, Apache 2.0 for selecting objects, and the CreativeML
 Open RAIL++-M for removing them.
 
-The photos on this page are by Boris Brock, and are not under the MIT license.
+The photos on this page are by Boris Brock, and are not under the license of Raw Power.

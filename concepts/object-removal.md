@@ -26,7 +26,7 @@ LaMa, understands what is behind an object, and also removes shadows. The price 
 | In the cloud | Adobe Firefly in Lightroom | Needs an account and the internet |
 
 - **RapidRAW has it since 20 December 2026:** OSOR as an optional download, LaMa for small things.
-  It runs on the computer itself. Its code is under the AGPL, so we must not copy it.
+  It runs on the computer itself. Its code is under the AGPL, as ours is since January 2027.
 - **BlazeEdit** (Google, 195 million parameters, 0.3 s on a phone) would be ideal, but I found no
   download.
 

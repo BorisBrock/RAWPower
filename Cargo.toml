@@ -4,7 +4,7 @@ version = "0.0.0" # Releases take it from the tag, see packaging/README.md.
 edition = "2024"
 rust-version = "1.92"
 description = "Powerful RAW development, lightning fast"
-license = "MIT"
+license = "AGPL-3.0-only"
 repository = "https://github.com/BorisBrock/RawPower"
 
 [dependencies]

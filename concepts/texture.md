@@ -35,8 +35,8 @@ with more of the large shapes, such as hills and clouds.
 "Clarity" the one for larger ones. RapidRAW's "Structure" is for *larger* shapes than its
 "Clarity". Still, its import of presets turns Lightroom's "Texture" into "Structure".
 
-**Its code cannot be used.** It is under the AGPL 3.0, and Raw Power is under the MIT license. This
-concept only builds on code that the app already has.
+**Its code was not used.** It is under the AGPL 3.0, and Raw Power was under the MIT license until
+January 2027. This concept only builds on code that the app already has.
 
 ## 2. What Raw Power has
 
