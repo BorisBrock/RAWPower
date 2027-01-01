@@ -32,6 +32,10 @@ If the build fails on Linux with a message about OpenSSL, install its
 :   All photos are in the new folder. But somebody changed files in the old one meanwhile, so it was not
     removed. Compare both, and delete the old one yourself.
 
+"The rejected photos are still in the old folder"
+:   All other photos are in the new folder. Network folders have no trash, so the app did not delete the
+    rejected ones. Delete the old folder yourself if you do not need them.
+
 "The copy of … is damaged"
 :   The old folder is unchanged. Check the disk or the connection, and try again.
 

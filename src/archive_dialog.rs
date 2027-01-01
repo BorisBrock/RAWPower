@@ -44,6 +44,7 @@ struct Question {
     /// Or back to this computer.
     to_archive: bool,
     name: String,
+    with_rejected: bool,
     contents: Option<Result<Contents, String>>,
     measured: mpsc::Receiver<Result<Contents, String>>,
     /// The last target that was looked at, and what is wrong with it or how much space it has.
@@ -97,6 +98,7 @@ impl ArchiveDialog {
         self.question = Some(Question {
             to_archive: !places.is_archived(&from),
             name: share::name(&from),
+            with_rejected: false,
             contents: None,
             measured: start(ctx, move || archive::measure(&folder)),
             checked: None,
@@ -153,6 +155,7 @@ impl Question {
             from: self.from.clone(),
             to: root.join(inside),
             root,
+            with_rejected: self.with_rejected || !self.to_archive,
             is_removing: false,
         }))
     }
@@ -215,6 +218,17 @@ impl Question {
         if self.to_archive {
             row(ui, "Place", |ui| pattern(ui, places, error));
         }
+        let rejected = match &self.contents {
+            Some(Ok(contents)) if self.to_archive => contents.rejected,
+            _ => 0,
+        };
+        if rejected > 0 {
+            row(ui, "", |ui| {
+                let text = format!("Also move rejected photos ({rejected})");
+                ui.checkbox(&mut self.with_rejected, text);
+            });
+        }
+        let leaves_rejected = rejected > 0 && !self.with_rejected;
         let job = self.job(places);
         if let Some(Ok(job)) = &job {
             row(ui, "To", |ui| {
@@ -238,6 +252,7 @@ impl Question {
             _ => None,
         };
         let bytes = match &self.contents {
+            Some(Ok(contents)) if leaves_rejected => Some(contents.bytes - contents.rejected_bytes),
             Some(Ok(contents)) => Some(contents.bytes),
             _ => None,
         };
@@ -259,9 +274,14 @@ impl Question {
         if let Some(problem) = &problem {
             ui.label(RichText::new(problem).color(theme::accent()));
         }
-        let text = match share::is_remote(&self.from) {
+        let is_remote = share::is_remote(&self.from);
+        let text = match is_remote {
             _ if matches!(checked, Some(Ok(space)) if space.is_same_disk) => {
                 "Both are on the same disk, so this only takes a moment."
+            }
+            true if leaves_rejected => {
+                "The other files are copied and compared first, and then deleted from the network for \
+                 good. Rejected photos stay in the old folder, as the network has no trash."
             }
             true => {
                 "All files are copied and compared first. Then, the folder in the network is deleted \
@@ -273,6 +293,9 @@ impl Question {
             }
         };
         ui.label(dim(text).size(12.0));
+        if leaves_rejected && !is_remote {
+            ui.label(dim("Rejected photos go to the trash.").size(12.0));
+        }
         let is_ready = problem.is_none() && bytes.is_some() && matches!(checked, Some(Ok(_)));
         let (start, close) = buttons(ui, is_ready);
         if start && let Some(Ok(job)) = job {

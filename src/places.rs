@@ -118,6 +118,11 @@ impl Places {
                 from: folder(json, "from")?,
                 to: folder(json, "to")?,
                 root: folder(json, "root")?,
+                // Older versions always moved them.
+                with_rejected: json
+                    .get("with_rejected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
                 is_removing: json.get("is_removing")?.as_bool()?,
             })
         };
@@ -160,6 +165,7 @@ impl Places {
                 "from": text(&job.from),
                 "to": text(&job.to),
                 "root": text(&job.root),
+                "with_rejected": job.with_rejected,
                 "is_removing": job.is_removing,
             })
         });

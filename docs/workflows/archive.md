@@ -18,7 +18,14 @@ The archive is part of your [library](library.md). The folder for new photos can
 3.  Check the name, and click "Move".
 
 You can go on working meanwhile, also in this folder. Edits, ratings, exports and all other files in it
-move along, also rejected photos. If you do not want to keep these, delete them first.
+move along.
+
+**Rejected photos** do not move along. They go to the trash, with their edits and the JPEG copies of the camera.
+To keep them, turn on "Also move rejected photos" before you click "Move". You only see it if there are any.
+
+- A rejected photo still moves along if you keep a [variant](../guide/variants.md) of it, or a
+  [merged photo](../guide/merge.md) that needs it.
+- Network folders have no trash. If you move a folder from there, its rejected photos stay in the old folder.
 
 !!! note "There is no box?"
 
@@ -28,7 +35,7 @@ move along, also rejected photos. If you do not want to keep these, delete them 
 
 ## Your photos are safe
 
-1.  All files are copied to the archive, and read again to compare them.
+1.  All files that move along are copied to the archive, and read again to compare them.
 2.  Only when all are the same does the folder appear in the archive.
 3.  Only then does the old folder go to the trash. You free the space by emptying the trash.
 
@@ -69,7 +76,7 @@ Do this if you need a folder without the archive, such as on a trip, or if you w
 1.  Open the list with ++l++, and find the folder in the archive.
 2.  Click the box next to it, and then "Move".
 
-It moves to your folder for new photos, with all edits. The files are copied and compared in the same way.
+It moves to your folder for new photos, with all edits and rejected photos. The files are copied and compared in the same way.
 When you are done, move it to the archive again.
 
 !!! warning "The folder is then only on this computer"

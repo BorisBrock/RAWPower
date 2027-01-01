@@ -6,7 +6,7 @@
 //! folder is as it was. The dialog is in `archive_dialog`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::{self, File},
     io::{self, Read, Write},
@@ -30,8 +30,8 @@ use crate::{
     info, jpeg,
     library::is_raw,
     merged, share,
-    sidecar::{move_to_trash, sync},
-    thumbnails,
+    sidecar::{load_mark, move_to_trash, objects_file, sidecar, sync},
+    thumbnails, variants,
 };
 
 /// Where a folder goes in the archive, with the names for the user.
@@ -133,6 +133,9 @@ pub struct Contents {
     pub bytes: u64,
     /// Of the first photo.
     pub date: Option<Date>,
+    /// How many photos can be left out, and the size of their files.
+    pub rejected: usize,
+    pub rejected_bytes: u64,
 }
 
 /// Looks at everything in a folder. Can take long.
@@ -157,11 +160,73 @@ pub fn measure(folder: &Path) -> Result<Contents, String> {
             })
         })
     });
+    let rejected = rejected(folder, &files);
     Ok(Contents {
         photos: photos.len(),
         bytes: files.values().map(|state| state.size).sum(),
         date,
+        rejected: rejected.photos,
+        rejected_bytes: (rejected.files.iter())
+            .filter_map(|inside| files.get(inside))
+            .map(|state| state.size)
+            .sum(),
     })
+}
+
+/// What stays behind if rejected photos do not move along.
+#[derive(Default)]
+struct Rejected {
+    photos: usize,
+    /// Also those with the edits, and the JPEG copies of cameras, which would show up otherwise.
+    files: HashSet<PathBuf>,
+}
+
+/// Looks for rejected photos that nothing else in the folder needs. Paths are inside of `folder`.
+fn rejected(folder: &Path, files: &HashMap<PathBuf, State>) -> Rejected {
+    let mut photos: Vec<PathBuf> = (files.keys())
+        .filter(|inside| is_photo(inside))
+        .cloned()
+        .collect();
+    photos.extend(files.keys().filter_map(|file| variants::from_sidecar(file)));
+    let is_rejected = |photo: &PathBuf| {
+        files.contains_key(&sidecar(photo)) && load_mark(&folder.join(photo)).rejected
+    };
+    let mut gone: HashSet<PathBuf> = photos.iter().filter(|p| is_rejected(p)).cloned().collect();
+    let staying: Vec<_> = (photos.iter())
+        .filter(|photo| !gone.contains(*photo))
+        .collect();
+    for photo in staying {
+        gone.remove(variants::original(photo).as_ref());
+    }
+    // A merged photo that stays for another one needs its own photos as well.
+    let all: Vec<PathBuf> = photos.iter().map(|photo| folder.join(photo)).collect();
+    while !gone.is_empty() {
+        let removed = gone.iter().map(|photo| folder.join(photo)).collect();
+        let needed = merged::still_needed(&all, &removed);
+        if needed.is_empty() {
+            break;
+        }
+        gone.retain(|photo| !needed.contains(&folder.join(photo)));
+    }
+    let stem = |photo: &PathBuf| photo.with_extension("");
+    let raws = || (files.keys()).filter(|file| is_raw(file));
+    let gone_raws: HashSet<_> = raws().filter(|raw| gone.contains(*raw)).map(stem).collect();
+    let other_raws: HashSet<_> = raws()
+        .filter(|raw| !gone.contains(*raw))
+        .map(stem)
+        .collect();
+    let copies = files.keys().filter(|file| {
+        let stem = stem(file);
+        jpeg::is_jpeg(file) && gone_raws.contains(&stem) && !other_raws.contains(&stem)
+    });
+    let own = (gone.iter()).flat_map(|photo| [photo.clone(), sidecar(photo), objects_file(photo)]);
+    Rejected {
+        photos: gone.len(),
+        files: own
+            .filter(|file| files.contains_key(file))
+            .chain(copies.cloned())
+            .collect(),
+    }
 }
 
 /// What is known about the place for a folder.
@@ -272,11 +337,24 @@ pub struct Job {
     pub to: PathBuf,
     /// The archive or folder that `to` is in. It has to be there, or its disk is not connected.
     pub root: PathBuf,
+    /// Otherwise, they go to the trash, or stay in the old folder if that has none.
+    pub with_rejected: bool,
     /// Whether the old folder may already be half removed.
     pub is_removing: bool,
 }
 
 impl Job {
+    /// Takes the rejected photos off a list of files in `folder`, if they do not move along.
+    /// Returns their files.
+    fn leave_out(&self, folder: &Path, scan: &mut Scan) -> HashSet<PathBuf> {
+        if self.with_rejected {
+            return HashSet::new();
+        }
+        let gone = rejected(folder, &scan.files).files;
+        scan.files.retain(|inside, _| !gone.contains(inside));
+        gone
+    }
+
     fn staging(&self) -> PathBuf {
         let mut name = OsString::from(STAGING);
         name.push(self.to.file_name().unwrap_or_default());
@@ -484,6 +562,7 @@ fn run(
     overlap(job)?;
     let is_quick = !is_there && !exists(&staging) && is_same_disk(job);
     let mut copied = Copied::new();
+    let mut left_out = HashSet::new();
     if !is_there && !is_quick {
         copy_all(shared, job, &staging, &mut copied)?;
     }
@@ -507,7 +586,9 @@ fn run(
         let writing = |error| format!("Could not create the folder: {error}");
         let source = if is_quick {
             // Its thumbnails have the old path in their name.
-            copied = scan(&job.from)?.files;
+            let mut source = scan(&job.from)?;
+            left_out = job.leave_out(&job.from, &mut source);
+            copied = source.files;
             let parent = job.to.parent().unwrap_or(&job.root);
             fs::create_dir_all(parent).map_err(writing)?;
             &job.from
@@ -523,10 +604,20 @@ fn run(
         }
         if is_quick {
             sync_folder(job.from.parent());
-            return Ok(None);
+            return Ok(trash_rejected(&job.to, &left_out).err());
         }
     }
     Ok(remove(job, &copied).err())
+}
+
+/// For folders that only got a new name, so the rejected photos are in the new place.
+fn trash_rejected(folder: &Path, files: &HashSet<PathBuf>) -> Result<(), String> {
+    for inside in files {
+        move_to_trash(&folder.join(inside)).map_err(|error| {
+            format!("Rejected photos could not be moved to the trash, so some moved along: {error}")
+        })?;
+    }
+    Ok(())
 }
 
 fn is_photo(path: &Path) -> bool {
@@ -583,8 +674,9 @@ fn copy_all(
 ) -> Result<(), Problem> {
     fs::create_dir_all(staging).map_err(|error| writing(&error))?;
     for _ in 0..MAX_ROUNDS {
-        let source = scan(&job.from)?;
-        // Files that are gone, or were renamed, must not come back.
+        let mut source = scan(&job.from)?;
+        job.leave_out(&job.from, &mut source);
+        // Files that are gone, renamed or rejected by now must not come back.
         let target = scan(staging)?;
         for inside in target.files.keys() {
             if !source.files.contains_key(inside) {
@@ -736,13 +828,15 @@ fn same_files(shared: &Shared, job: &Job) -> Result<Copied, Problem> {
     Ok(same)
 }
 
-/// Removes the old folder. Fails if something in it is not in the new one.
+/// Removes the old folder. Fails if something in it is not in the new one, except for rejected
+/// photos that were left out on purpose.
 fn remove(job: &Job, copied: &Copied) -> Result<(), String> {
     let from = share::display(&job.from);
     let failed = |error: String| {
         format!("All photos are in the new folder, but the old one could not be removed: {error}")
     };
-    let source = scan(&job.from).map_err(failed)?;
+    let mut source = scan(&job.from).map_err(failed)?;
+    let left_out = job.leave_out(&job.from, &mut source);
     if !share::is_remote(&job.from) {
         if (source.files.iter()).any(|(inside, state)| copied.get(inside) != Some(state)) {
             return Err(format!(
@@ -755,7 +849,13 @@ fn remove(job: &Job, copied: &Copied) -> Result<(), String> {
         .map_err(|error| failed(error.to_string()))?
         .then_some(())
         .ok_or_else(|| {
-            format!("Files have changed in the old folder. They are still there: {from}")
+            let is_same = |(inside, state)| copied.get(inside) == Some(state);
+            match !left_out.is_empty() && source.files.iter().all(is_same) {
+                true => format!("The rejected photos are still in the old folder: {from}"),
+                false => {
+                    format!("Files have changed in the old folder. They are still there: {from}")
+                }
+            }
         })
 }
 
@@ -815,6 +915,7 @@ mod tests {
                 from: self.0.join("Pictures/Coast"),
                 to: self.0.join("NAS/2025/2025 - Coast"),
                 root: self.0.join("NAS"),
+                with_rejected: true,
                 is_removing: false,
             }
         }
@@ -945,6 +1046,85 @@ mod tests {
         assert!(folders.0.join("Pictures/trash/Coast/a.ARW").exists());
     }
 
+    /// Adds photos to the folder, and returns the names of those that should be left out.
+    fn reject(job: &Job) -> [&'static str; 4] {
+        let write = |name: &str, text: &str| fs::write(job.from.join(name), text).unwrap();
+        let rejected = r#"{"version": 1, "rejected": true}"#;
+        for name in ["bad.ARW", "varied.ARW", "part.ARW"] {
+            write(name, name);
+            write(&format!("{name}.rawpower.json"), rejected);
+        }
+        write("bad.JPG", "copy of the camera");
+        write("bad.ARW.rawpower.objects.json", "{}");
+        write("varied.ARW.variant-1.rawpower.json", r#"{"version": 1}"#);
+        let part = r#"{"file": "part.ARW", "placement": [1,0,0,0,1,0,0,0,1], "stops": 0}"#;
+        let recipe = format!(
+            r#"{{"version": 1, "kind": "focus", "id": "1", "width": 6, "height": 4, "main": 0, "photos": [{part}, {part}]}}"#
+        );
+        write("a-HDR.rawpower", &recipe);
+        assert!(merged::Recipe::read(&job.from.join("a-HDR.rawpower")).is_ok());
+        [
+            "bad.ARW",
+            "bad.ARW.rawpower.json",
+            "bad.ARW.rawpower.objects.json",
+            "bad.JPG",
+        ]
+    }
+
+    #[test]
+    fn rejected_photos_can_be_left_out() {
+        for is_same_disk in [true, false] {
+            let folders = Folders::new(&format!("rejected-{is_same_disk}"));
+            let job = Job {
+                with_rejected: false,
+                ..folders.job()
+            };
+            let bad = reject(&job);
+            let contents = measure(&job.from).unwrap();
+            assert_eq!(contents.rejected, 1);
+            let trash = if is_same_disk {
+                // Stands in for the trash of files in the new folder.
+                fs::create_dir(job.from.join("trash")).unwrap();
+                job.to.join("trash")
+            } else {
+                // Goes on with copies from before, so it does not only rename. One was rejected
+                // since.
+                fs::create_dir_all(job.staging()).unwrap();
+                fs::write(job.staging().join("bad.ARW"), "bad.ARW").unwrap();
+                folders.0.join("Pictures/trash/Coast")
+            };
+            let mover = Mover::new(&Context::default(), job.clone(), None);
+            wait(&mover, Phase::Ready);
+            mover.finish();
+            assert_eq!(wait(&mover, Phase::Done).problem, None);
+            assert!(!job.from.exists());
+            for name in bad {
+                assert!(!job.to.join(name).exists(), "{name}");
+                assert!(trash.join(name).exists(), "{name}");
+            }
+            // Something that stays needs the others.
+            for name in ["a.ARW", "varied.ARW", "part.ARW", "a-HDR.rawpower"] {
+                assert!(job.to.join(name).exists(), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_photos_are_never_deleted_from_shares() {
+        let folders = Folders::new("rejected-share");
+        let job = Job {
+            with_rejected: false,
+            ..folders.job()
+        };
+        let bad = reject(&job);
+        let copied = copy_staged(&job);
+        let mut source = scan(&job.from).unwrap();
+        assert_eq!(job.leave_out(&job.from, &mut source).len(), bad.len());
+        assert!(!remove_files(&job.from, &source, &copied).unwrap());
+        assert_eq!(fs::read_dir(&job.from).unwrap().count(), bad.len());
+        assert!(bad.iter().all(|name| job.from.join(name).exists()));
+    }
+
     #[test]
     fn cancelling_leaves_no_trace() {
         let folders = Folders::new("cancel");
@@ -1033,6 +1213,7 @@ mod tests {
             from: there.to.clone(),
             to: folders.0.join("NAS/Coast"),
             root: folders.0.join("NAS"),
+            with_rejected: true,
             is_removing: false,
         };
         for job in [&there, &back] {

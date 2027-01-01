@@ -113,13 +113,14 @@ The box next to a folder in the list, then **"Move to archive…"**:
  212 photos, 9.8 GB       /home/me/Pictures/Thailand
  To                       /mnt/nas/Photos/2026 - Thailand   [Change…]
 
- [ ] Leave out 31 rejected photos
+ [ ] Also move rejected photos (31)
 
                                     [Cancel]  [Move]
 ```
 
 - Everything is **copied, compared, and only then** moved to the trash here. If anything fails, all stays as it is.
-- **All files** go along, also edits, exports and videos, so that nothing is lost unnoticed.
+- **All files** go along, also edits, exports and videos, so that nothing is lost unnoticed. Only rejected photos go to the
+  trash instead, unless the user wants to keep them.
 - Albums still work, as the app knows the new place.
 - The first time, it asks for the archive and remembers it.
 - **To edit it again**, open it in the archive. "Move back to this computer…" is the exact reverse.
@@ -391,7 +392,6 @@ on the start screen shows exactly this text. Albums of Capture One stay behind, 
 
 **Steps 1 to 4 are built, without 3b, and except for:**
 
-- Rejected photos always go along to the archive, so that nothing is lost by accident.
 - Exports to a fixed folder have no pattern for names yet.
 - The archive has no identifier yet. A disk that is not connected is noticed, but not one that was mixed up.
 - Only photos in the network are copied to this computer (step 4), not those on USB disks.

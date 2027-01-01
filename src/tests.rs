@@ -6657,6 +6657,48 @@ fn folders_move_to_the_archive_and_back_with_their_edits() {
 }
 
 #[test]
+fn rejected_photos_only_move_to_the_archive_if_wanted() {
+    for is_wanted in [false, true] {
+        let folder = Folder::new(&format!("wanted-rejected-{is_wanted}"));
+        let root = library_folders(&folder);
+        let nas = folder.0.join("NAS");
+        fs::create_dir(&nas).unwrap();
+        let old = root.join("2026 - Coast");
+        // Stands in for the trash of the system.
+        fs::create_dir(old.join("trash")).unwrap();
+        let rejected = r#"{"version": 1, "rejected": true}"#;
+        fs::write(sidecar::sidecar(&old.join("b.ARW")), rejected).unwrap();
+        let mut h = app(0.0);
+        let ctx = h.ctx.clone();
+        h.state_mut().import_dialog.set_target(&ctx, root);
+        let places = &mut h.state_mut().library.places;
+        places.set_archive(Some(nas.clone())).unwrap();
+        h.state_mut().open(&ctx, old.join("a.ARW"));
+        wait_for_folder(&mut h, &old);
+        ask_to_move(&mut h, "Move to archive…: 2026 - Coast");
+        let name = "Also move rejected photos (1)";
+        for _ in 0..500 {
+            if h.query_by_label(name).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        h.get_by_label("Rejected photos go to the trash.");
+        if is_wanted {
+            h.get_by_label(name).click();
+            h.run_steps(3);
+            assert!(h.query_by_label_contains("go to the trash").is_none());
+        }
+        move_folder(&mut h);
+        let new = nas.join("2026 - Coast");
+        assert!(new.join("a.ARW").exists() && !old.exists());
+        assert_eq!(new.join("b.ARW").exists(), is_wanted);
+        assert_eq!(new.join("trash/b.ARW").exists(), !is_wanted);
+    }
+}
+
+#[test]
 fn a_move_goes_on_after_a_restart() {
     let folder = Folder::new("archive-restart");
     let root = library_folders(&folder);
@@ -6666,6 +6708,7 @@ fn a_move_goes_on_after_a_restart() {
         from: root.join("2026 - Coast"),
         to: nas.join("2026 - Coast"),
         root: nas.clone(),
+        with_rejected: false,
         is_removing: false,
     };
     let file = folder.0.join("places.json");
