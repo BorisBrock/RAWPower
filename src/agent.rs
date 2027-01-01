@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     analysis::{self, Facts},
-    auto,
+    auto::{self, STYLES},
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
     denoise::{Denoiser, Status},
@@ -624,8 +624,14 @@ impl Agent {
         let mut edits = self.own_edits(path, arguments)?;
         let photo = self.load(path, &edits.retouch)?;
         let corners = corners(edits.crop.unwrap_or(Crop::WHOLE), photo.size());
-        let adjustment = auto::find(&self.renderer()?, &photo, corners, &edits.values)?;
-        adjustment.apply(&mut edits.values);
+        let wanted = arguments.get("style").and_then(Value::as_str);
+        let style = match wanted {
+            None => 0,
+            Some(name) => (STYLES.iter().position(|style| style.name == name))
+                .ok_or_else(|| format!("There is no style “{name}”"))?,
+        };
+        let styles = auto::find(&self.renderer()?, &photo, corners, &edits.values)?;
+        styles[style].apply(&mut edits.values);
         self.save(path, &edits)?;
         Ok(json!({"edits": edits_to_json(&edits)}))
     }
@@ -914,11 +920,15 @@ impl Tools for Agent {
                 "auto_adjust",
                 "Auto adjust",
                 false,
-                "Finds a good start for exposure, highlights, shadows, whites, blacks, vibrance, \
-                 saturation and the vignette, and replaces them. Crop first, as it only looks at that part. \
-                 Takes about half a second per photo.",
+                "Finds a good start for exposure, brightness, contrast, highlights, shadows, whites, \
+                 blacks, vibrance and saturation, and replaces them. Crop first, as it only looks at \
+                 that part. Takes about half a second per photo.",
                 schema(
-                    json!({"files": files(None), "overwrite_user_edits": overwrite}),
+                    json!({
+                        "files": files(None),
+                        "style": choice(STYLES.iter().map(|style| style.name).collect()),
+                        "overwrite_user_edits": overwrite,
+                    }),
                     &["files"],
                 ),
             ),

@@ -78,10 +78,11 @@ is free and open source.
 
 ## AI is optional
 
-You can edit a photo from start to finish without AI. Light, color, crop, healing, gradients, brushes
-and even "Auto adjust" are normal algorithms.
+You can edit a photo from start to finish without AI. Light, color, crop, healing, gradients and brushes
+are normal algorithms.
 
-Four tools use neural networks: noise reduction, automatic masks, object selection and object removal.
+Five tools use neural networks: "Auto adjust", noise reduction, automatic masks, object selection and object
+removal. The one for "Auto adjust" is tiny and part of the app. It only sets the normal sliders.
 
 - **Nothing without your consent:** the app asks before it downloads a network
 - **On your computer:** the networks run locally, and you need no account or subscription
@@ -151,7 +152,7 @@ The lens correction, clarity, haze removal and the search for dust are partly ba
 [LightCraft](licenses/LightCraft-MIT.txt), which is licensed under the MIT license.
 The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written
-by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The neural networks
+by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The downloaded neural networks
 are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise reduction, MIT and
 Meta's DINOv3 License for finding the subject, Apache 2.0 and Meta's SAM License for finding the sky,
 Apache 2.0 for selecting objects, and the CreativeML Open RAIL++-M for removing them.
