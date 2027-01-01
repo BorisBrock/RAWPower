@@ -49,7 +49,7 @@ narrower. The app remembers their widths and the size of the window.
 | :lucide-square-split-horizontal: | Compare | [Shows the photo without your edits](../guide/view.md#compare-with-the-original) |
 | :lucide-crop: | Crop | [Crops and straightens](../guide/crop.md) the photo, and corrects its perspective |
 | :lucide-bandage: | Retouch | [Removes dust, pimples, scratches and whole objects](../guide/retouch.md) |
-| :lucide-wand-sparkles: | Auto | [Finds a good starting point](../guide/light.md#let-the-app-start) |
+| :lucide-wand-sparkles: | Auto | [Offers five styles as a starting point](../guide/light.md#let-the-app-start) |
 | :lucide-arrow-big-up: | Copy | [Copies the edits](../guide/copy-and-undo.md) of this photo |
 | :lucide-arrow-big-down: | Paste | Uses the copied edits for this photo |
 | :lucide-rotate-ccw: | Reset all | Removes all edits of this photo |

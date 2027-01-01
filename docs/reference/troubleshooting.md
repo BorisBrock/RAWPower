@@ -102,6 +102,12 @@ It takes very long
 :   If the graphics card cannot be used, the processor does the work. Updating the
     driver of your graphics card may help.
 
+## AI features need a newer processor
+
+"AI features need a newer processor, with AVX2"
+:   Noise reduction, automatic masks and object removal use instructions that your processor does
+    not have, such as an Intel Core of the third generation or older. Everything else works.
+
 ## The app does not find a mask
 
 "No subject was found in this photo"

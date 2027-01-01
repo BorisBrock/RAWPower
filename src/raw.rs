@@ -8,7 +8,7 @@ use std::{
 use rawler::{
     Orientation,
     decoders::RawDecodeParams,
-    formats::tiff::{IFD, Value},
+    formats::tiff::{IFD, Rational, Value},
     imgop::{
         Point, Rect,
         develop::{Intermediate, ProcessingStep, RawDevelop},
@@ -163,6 +163,7 @@ pub fn denoised(
         .raw_image(&source, &RawDecodeParams::default(), false)
         .map_err(|e| e.to_string())?;
     can_denoise(&raw)?;
+    add_black(&mut raw, black_of_lines(&source));
     let mosaic = mosaic(&raw)?;
     raw.apply_scaling().map_err(|e| e.to_string())?;
     let gains = gains(&raw);
@@ -406,6 +407,31 @@ fn reference(path: &Path, source: &RawSource) -> Option<Reference> {
     catch_unwind(|| preview::reference(path)).ok().flatten()
 }
 
+/// DNG files can have a black level for each row and column, which rawler does not know. Those
+/// that Adobe made from older Canon cameras have nothing else, and would look like haze. The
+/// average is enough, as the lines hardly differ.
+fn black_of_lines(source: &RawSource) -> f32 {
+    let Ok(root) = IFD::new_root(&mut source.reader(), 0) else {
+        return 0.0;
+    };
+    let average = |tag: DngTag| {
+        let value = &root.find_first_ifd_with_tag(tag)?.get_entry(tag)?.value;
+        let lines = (0..value.count()).filter_map(|i| value.get_f32(i).ok().flatten());
+        Some(lines.sum::<f32>() / value.count().max(1) as f32)
+    };
+    let tags = [DngTag::BlackLevelDeltaH, DngTag::BlackLevelDeltaV];
+    let black: f32 = tags.into_iter().filter_map(average).sum();
+    if black.is_finite() { black } else { 0.0 }
+}
+
+fn add_black(raw: &mut RawImage, more: f32) {
+    if more != 0.0 {
+        for level in &mut raw.blacklevel.levels {
+            *level = Rational::new_f32((level.as_f32() + more).max(0.0), 256);
+        }
+    }
+}
+
 /// How many stops brighter a DNG file wants to be shown.
 fn brighter(source: &RawSource) -> f32 {
     let stops = |root: &IFD| {
@@ -480,6 +506,7 @@ fn decode(path: &Path, colors: Option<SameColors>, find_lost: bool) -> Result<Ex
 
     let is_mosaic = matches!(raw.photometric, RawPhotometricInterpretation::Cfa(_));
     let can_denoise = can_denoise(&raw);
+    add_black(&mut raw, black_of_lines(&source));
     raw.apply_scaling().map_err(|e| e.to_string())?;
     if let Some(colors) = colors {
         raw.wb_coeffs = colors.white_balance;
@@ -556,16 +583,26 @@ mod tests {
 
     use super::*;
 
+    /// A little-endian TIFF file with one tag: signed fractions, which are behind it.
+    fn tagged(tag: u16, values: &[[i32; 2]]) -> RawSource {
+        let mut bytes = b"II\x2a\0\x08\0\0\0\x01\0".to_vec();
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend([10, 0, values.len() as u8, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+        let values = values.as_flattened().iter();
+        bytes.extend(values.flat_map(|value| value.to_le_bytes()));
+        RawSource::new_from_slice(&bytes)
+    }
+
+    #[test]
+    fn rows_of_dng_files_can_have_a_black_level() {
+        assert_eq!(black_of_lines(&tagged(50716, &[[256, 2], [126, 1]])), 127.0);
+        assert_eq!(black_of_lines(&tagged(50715, &[[1, 2], [-1, 2]])), 0.0);
+        assert_eq!(black_of_lines(&tagged(50730, &[[3, 4]])), 0.0);
+    }
+
     #[test]
     fn dng_files_tell_how_bright_they_should_be() {
-        // A little-endian TIFF file with one tag: a signed fraction, which is behind it.
-        let file = |tag: u16, [top, bottom]: [i32; 2]| {
-            let mut bytes = b"II\x2a\0\x08\0\0\0\x01\0".to_vec();
-            bytes.extend(tag.to_le_bytes());
-            bytes.extend([10, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
-            bytes.extend([top, bottom].map(i32::to_le_bytes).as_flattened());
-            RawSource::new_from_slice(&bytes)
-        };
+        let file = |tag, value| tagged(tag, &[value]);
         assert_eq!(brighter(&file(50730, [3, 4])), 0.75);
         assert_eq!(brighter(&file(51109, [-1, 2])), -0.5);
         assert_eq!(brighter(&file(50730, [100, 1])), 4.0);

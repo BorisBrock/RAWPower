@@ -89,7 +89,7 @@ use std::{
 
 use archive::{Mover, Phase};
 use archive_dialog::ArchiveDialog;
-use auto::Auto;
+use auto::{Adjustment, Auto, STYLES};
 use brush::{Brush, Stroke, Strokes};
 use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
@@ -158,6 +158,7 @@ const CROP: Key = Key::R;
 const GUIDES: Key = Key::G;
 const RETOUCH: Key = Key::H;
 const AUTO: Key = Key::A;
+const STYLE_MENU: &str = "styles";
 /// Picks a color for the color editor.
 const PICK: Key = Key::P;
 /// Pick a gray area for the white balance.
@@ -235,6 +236,12 @@ struct App {
     histogram: Option<Histogram>,
     /// `None` without a GPU.
     auto: Option<Auto>,
+    /// What the styles of Auto do with a photo, while their menu is open.
+    styles: Option<(PathBuf, [Adjustment; STYLES.len()])>,
+    /// The style that the user points at, to see it in the photo.
+    pointed_style: Option<Adjustment>,
+    /// Whether the menu was opened with the keyboard, which needs a place to start.
+    focus_styles: bool,
     /// `None` without a GPU.
     renderer: Option<Renderer>,
     /// Those of the renderer, if there is one.
@@ -378,6 +385,9 @@ impl App {
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
             histogram: renderer.clone().map(Histogram::new),
             auto: renderer.clone().map(Auto::new),
+            styles: None,
+            pointed_style: None,
+            focus_styles: false,
             exporter: Exporter::new(ctx, renderer.clone()),
             export_dialog: ExportDialog::new(None),
             import_dialog: ImportDialog::new(None),
@@ -874,6 +884,7 @@ impl App {
         let (selected, show_mask) = (self.selected, self.show_mask);
         let mut clipping = self.clipping;
         let pointed_lut = self.tools.pointed_lut.take();
+        let pointed_style = self.pointed_style.take();
         // The buttons of the toolbar need some space, too.
         let room = ctx.available_rect().width() - MIN_VIEW;
         let max_width = max_width.min(room);
@@ -929,6 +940,7 @@ impl App {
             || self.show_mask != show_mask
             || self.view != view
             || self.tools.pointed_lut != pointed_lut
+            || self.pointed_style != pointed_style
         {
             ctx.request_repaint();
         }
@@ -1207,11 +1219,8 @@ impl App {
         }
     }
 
-    /// Measures the photo; `finish_auto` does the rest.
+    /// Measures the photo for the menu with the styles; `finish_auto` does the rest.
     fn start_auto(&mut self) {
-        if self.auto_problem().is_some() {
-            return;
-        }
         if let (Some(auto), Some(path), Some(loader)) =
             (&mut self.auto, &self.current, &self.loader)
             && let Some(Ok(photo)) = loader.get(path)
@@ -1253,13 +1262,80 @@ impl App {
     }
 
     fn finish_auto(&mut self, ctx: &egui::Context) {
-        let Some((path, adjustment)) = self.auto.as_mut().and_then(|auto| auto.result(ctx)) else {
-            return;
-        };
-        // The user may have gone on to another photo.
-        if self.current.as_ref() != Some(&path) {
-            return;
+        if let Some(found) = self.auto.as_mut().and_then(|auto| auto.result(ctx)) {
+            self.styles = Some(found);
         }
+    }
+
+    /// The styles of Auto. Pointing at one shows it in the photo.
+    fn style_menu(&mut self, button: &egui::Response) {
+        let ctx = &button.ctx;
+        let id = STYLE_MENU.into();
+        if self.auto_problem().is_some() {
+            egui::Popup::close_id(ctx, id);
+        }
+        let styles = (self.styles.as_ref())
+            .filter(|(path, _)| self.current.as_ref() == Some(path))
+            .map(|(_, styles)| *styles);
+        let mut focus = self.focus_styles;
+        let mut chosen = None;
+        let mut pointed = None;
+        let menu = egui::Popup::menu(button).id(id).show(|ui| {
+            ui.spacing_mut().button_padding = vec2(8.0, 4.0);
+            for (i, style) in STYLES.iter().enumerate() {
+                let adjustment = styles.map(|styles| styles[i]);
+                let is_used = adjustment.is_some_and(|style| style.is_used(&self.values));
+                let text = format!("{}\n", style.name);
+                let mut text = egui::text::LayoutJob::simple_singleline(
+                    text,
+                    egui::TextStyle::Button.resolve(ui.style()),
+                    theme::text(),
+                );
+                text.break_on_newline = true;
+                let format =
+                    egui::TextFormat::simple(egui::FontId::proportional(11.0), theme::text_dim());
+                text.append(style.hint, 0.0, format);
+                let choice = egui::Button::selectable(is_used, text);
+                let choice = ui.add_enabled(adjustment.is_some(), choice);
+                choice.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Button,
+                        adjustment.is_some(),
+                        is_used,
+                        style.name,
+                    )
+                });
+                if adjustment.is_some() && std::mem::take(&mut focus) {
+                    choice.request_focus();
+                }
+                // The mouse wins against the keyboard.
+                if choice.hovered() || (pointed.is_none() && choice.has_focus()) {
+                    pointed = adjustment;
+                }
+                if choice.clicked() {
+                    chosen = adjustment;
+                    // By itself, it would only do that for the mouse.
+                    ui.close();
+                }
+            }
+        });
+        self.focus_styles = focus;
+        if let Some(adjustment) = chosen {
+            self.use_style(adjustment);
+        } else if menu.is_some() {
+            self.pointed_style = pointed;
+            if styles.is_none() && self.auto.as_ref().is_some_and(|auto| !auto.is_busy()) {
+                self.start_auto();
+                // The result is only looked for before the toolbar.
+                ctx.request_repaint();
+            }
+        } else {
+            // The crop or the lens may be another one next time.
+            self.styles = None;
+        }
+    }
+
+    fn use_style(&mut self, adjustment: Adjustment) {
         // Keeps earlier changes a separate step for `undo`.
         self.record_changes();
         adjustment.apply(&mut self.values);
@@ -1845,6 +1921,11 @@ impl App {
         let Some(smart) = self.confirm_smart else {
             return;
         };
+        if let Err(error) = network::check_processor() {
+            self.warning = Some(error);
+            self.confirm_smart = None;
+            return;
+        }
         let network = smart.network();
         let mut text = format!(
             "{} needs the network {}. It is downloaded once from huggingface.co ({} MB). After \
@@ -1878,6 +1959,11 @@ impl App {
         if !self.confirm_download {
             return;
         }
+        if let Err(error) = network::check_processor() {
+            self.warning = Some(error);
+            self.confirm_download = false;
+            return;
+        }
         let text = "Removing noise needs the model Okeinla 1.0. It is downloaded once from \
             huggingface.co (117 MB). After that, everything happens on your computer; your \
             photos are never uploaded.";
@@ -1901,10 +1987,13 @@ impl App {
 
     /// The edits the photo is shown with at the moment.
     fn shown_stack(&self) -> Stack {
-        if self.compare {
+        if self.compare && self.pointed_style.is_none() {
             return UNEDITED.into();
         }
         let mut stack = self.hidden.apply(&self.stack());
+        if let Some(style) = self.pointed_style {
+            style.apply(&mut stack.background);
+        }
         if let Some(lut) = self.tools.pointed_lut {
             stack.background.set_lut(lut);
         }
@@ -2557,8 +2646,9 @@ impl App {
                     }
                 }
             }
-            if key(AUTO) {
-                self.start_auto();
+            if key(AUTO) && self.auto_problem().is_none() {
+                egui::Popup::toggle_id(ctx, STYLE_MENU.into());
+                self.focus_styles = egui::Popup::is_id_open(ctx, STYLE_MENU.into());
             }
             for (wanted, picking) in [(PICK, Picking::Color), (PICK_GRAY, Picking::Gray)] {
                 if key(wanted) {
@@ -3049,7 +3139,7 @@ impl App {
             EditButton::AutoAdjust => {
                 let problem = self.auto_problem();
                 let hint = format!(
-                    "Auto: find a good starting point for the tone and color of this photo ({})",
+                    "Auto: choose one of five styles for the tone and color of this photo ({})",
                     AUTO.name()
                 );
                 (
@@ -3089,28 +3179,28 @@ impl App {
             EditButton::Crop => self.crop_tool.is_some(),
             EditButton::Retouch => self.retouch_tool.is_open,
             EditButton::Compare => self.compare,
+            EditButton::AutoAdjust => egui::Popup::is_id_open(ui.ctx(), STYLE_MENU.into()),
             _ => false,
         };
-        let clicked = ui
+        let response = ui
             .add_enabled(
                 enabled,
                 SymbolButton::new(button.symbol(), button.name()).selected(selected),
             )
             .on_hover_text(&hint)
-            .on_disabled_hover_text(&hint)
-            .clicked();
-        if !clicked {
+            .on_disabled_hover_text(&hint);
+        if button == EditButton::AutoAdjust {
+            self.style_menu(&response);
+        }
+        if !response.clicked() {
             return;
         }
         match button {
             EditButton::Crop => self.toggle_crop(),
             EditButton::Retouch => self.toggle_retouch(),
             EditButton::Compare => self.compare = !self.compare,
-            EditButton::AutoAdjust => {
-                self.start_auto();
-                // The result is only looked for before the toolbar.
-                ui.ctx().request_repaint();
-            }
+            // The menu has noticed it.
+            EditButton::AutoAdjust => {}
             EditButton::Copy => self.copy_edits(ui.ctx()),
             EditButton::Paste => self.paste_edits(),
             EditButton::ResetAll => self.reset_edits(),
