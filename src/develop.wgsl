@@ -49,7 +49,8 @@ struct Layer {
     values: array<vec4f, 20>,
     // The place in the photo becomes a distance from the middle, which is 1 at the end
     // of the mask: factors for x and y for both parts of it, and what to add. For a
-    // painted mask, the first one is its place in `brushes`.
+    // painted mask, the first one is its place in `brushes`, and then come the middle of the
+    // face, and how far it reaches to the right and down, which is 0 if there is none.
     factors: vec4f,
     // The last two are where the mask starts to fade out, and its kind: 0 for a radial
     // one, 1 for a linear one, which only has the first part, and 2 for a painted one.
@@ -63,10 +64,15 @@ struct ColorEdit {
     // In degrees: the middle of the hues, and how far they reach from there. Then the
     // lowest and highest saturation.
     range: vec4f,
-    // How far the hues and the saturation fade out, and 1 to change all other colours.
+    // How far the hues and the saturation fade out, and 1 to change all other colours. Then
+    // the picked hue in degrees.
     feather: vec4f,
-    // Turn of the hue in radians, saturation and lightness.
+    // Turn of the hue in radians, saturation and lightness. Then how strong the picked colour
+    // is, compared with its brightness in Oklab.
     change: vec4f,
+    // How much the hue, the saturation and the lightness become like the picked colour. Then
+    // how bright that is, in stops from middle grey.
+    even: vec4f,
 }
 
 const LENS_KNOTS = 61u;
@@ -138,6 +144,9 @@ const GLOW = 73u;
 // balance and vibrance were improved in version 2, highlights and shadows in 2 and 3.
 const TONE_MAPPING = 74u;
 const TONE_DETAIL = 75u;
+const SMOOTHNESS = 76u;
+const SMOOTH_SIZE = 77u;
+const WRINKLES = 78u;
 const VERSION = 79u;
 
 // How much more visible structures become for each stop that shadows are brightened.
@@ -365,6 +374,194 @@ fn smooth_light(place: vec2f, correction: vec4f, step: f32) -> f32 {
         sum += 0.25 * luminance(select(light, inverse_tone_curve(light), params.flips.w > 0.5));
     }
     return sum;
+}
+
+// The size of a face without `SMOOTH_SIZE`, as a part of the long edge, and how many times
+// larger it is at the end of the slider. Also in tools.rs.
+const FACE = 0.25;
+const FACE_RANGE = 8.0;
+// Sizes of what is smoothed, as parts of a face: from just above the pores to small shadows.
+const SKIN_SIZES = array<f32, 4>(0.004, 0.009, 0.02, 0.045);
+// How strong shapes of these sizes are, in stops, if they are wrinkles or folds, which stay.
+// The first one is for pores.
+const SKIN_FOLDS = array<f32, 4>(0.8, 0.45, 0.4, 0.35);
+// The same for colours.
+const SKIN_COLORS = 0.5;
+const PORES_REMOVED = 0.35;
+const COLORS_EVENED = 0.6;
+const SKIN_PLACES = 12u;
+
+// Factors for the colour of a pixel in the current layer, which make blotches weaker but keep
+// pores, wrinkles and the form of a face.
+fn smooth_skin(
+    color: vec3f,
+    amount: f32,
+    place: vec2f,
+    position: vec2f,
+    correction: vec4f,
+    step: f32,
+) -> vec3f {
+    let size = vec2f(textureDimensions(photo));
+    let face = FACE * pow(FACE_RANGE, full_value(SMOOTH_SIZE)) * max(size.x, size.y);
+    var sizes = SKIN_SIZES;
+    var folds = SKIN_FOLDS;
+    var finer = log2(luminance(color));
+    var first = vec3f(0.0);
+    var last = vec3f(0.0);
+    var change = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        last = skin_around(color, sizes[i] * face, place, position, correction, step);
+        let light = log2(luminance(last));
+        let shape = (finer - light) / folds[i];
+        let strength = select(amount, PORES_REMOVED * amount * amount, i == 0u);
+        change -= strength * (finer - light) * exp(-shape * shape);
+        finer = light;
+        if i == 0u {
+            first = last;
+        }
+    }
+    let darkest = vec3f(1e-5);
+    let tint = log2(max(last, darkest) / luminance(last))
+        - log2(max(first, darkest) / luminance(first));
+    let blotch = tint / SKIN_COLORS;
+    let factors = exp2(COLORS_EVENED * amount * tint * exp(-blotch * blotch));
+    // The colours do not change the brightness.
+    return factors * exp2(change) * luminance(color) / luminance(color * factors);
+}
+
+// The average colour around a pixel, like a Gaussian blur with a standard deviation of `reach`
+// pixels of the photo. Only from what the layer covers, so that hair and eyes do not shine in.
+fn skin_around(
+    color: vec3f,
+    reach: f32,
+    place: vec2f,
+    position: vec2f,
+    correction: vec4f,
+    step: f32,
+) -> vec3f {
+    let size = vec2f(textureDimensions(photo));
+    let level = max(log2(max(0.7 * reach, step)), 0.0);
+    // A little of the pixel itself, in case that nothing else is covered.
+    var sum = 0.001 * vec4f(color, 1.0);
+    for (var i = 0u; i < SKIN_PLACES; i++) {
+        // A spiral whose places are closer together in the middle.
+        let away = sqrt(-2.0 * log(1.0 - (f32(i) + 0.5) / f32(SKIN_PLACES)));
+        let angle = 2.39996 * f32(i);
+        let toward = reach * vec2f(cos(angle), sin(angle)) / size;
+        let way = away * toward;
+        let flipped = select(toward, -toward, params.flips.yz > vec2f(0.5));
+        let upright = select(flipped, flipped.yx, params.flips.x > 0.5);
+        var weight = 1.0;
+        if LAYERED && current > 0u {
+            // Also a bit further away, as each place is already an average of what is around it.
+            weight = mask(current, position + away * upright)
+                * mask(current, position + (away + 0.7) * upright);
+        }
+        sum += weight * vec4f(skin_at(0.5 + place + way, level, correction), 1.0);
+    }
+    return sum.rgb / sum.w;
+}
+
+// The linear colour at a place in a smaller copy of the photo.
+fn skin_at(at: vec2f, level: f32, correction: vec4f) -> vec3f {
+    var color = textureSampleLevel(photo, photo_sampler, at, level).rgb;
+    if params.layering.y > 0.5 {
+        let clean = textureSampleLevel(denoised, photo_sampler, at, level).rgb;
+        color = mix(color, clean, sums.denoise);
+    }
+    let light = max(color, vec3f(0.0)) * correction.w;
+    return select(light, inverse_tone_curve(light), params.flips.w > 0.5);
+}
+
+// How wide wrinkles are, as parts of a face.
+const WRINKLE_SIZES = array<f32, 3>(0.005, 0.011, 0.024);
+const WRINKLE_WAYS = 6u;
+// Shallower lines are the texture of the skin, in stops.
+const WRINKLE_LEAST = vec2f(0.03, 0.1);
+// If something close is darker than the skin by more than this, it is hair, a nostril or the frame
+// of glasses, and would get a bright edge.
+const WRINKLE_MOST = vec2f(0.9, 1.5);
+// The same if its colour differs: how much red there is compared with green, in stops. Folds are
+// as red as the skin around them.
+const WRINKLE_COLORS = vec2f(0.4, 0.8);
+// Some of each wrinkle always stays, or the face would look like a mask.
+const WRINKLES_FILLED = 0.95;
+
+// How much a place belongs to the face, if the layer knows where it is.
+fn in_face(position: vec2f) -> f32 {
+    if !LAYERED || current == 0u {
+        return 1.0;
+    }
+    let factors = params.layers[current - 1u].factors;
+    let offsets = params.layers[current - 1u].offsets;
+    let reach = vec2f(factors.w, offsets.x);
+    if offsets.w < 1.5 || reach.x <= 0.0 || reach.y <= 0.0 {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(0.95, 1.1, length((position - factors.yz) / reach));
+}
+
+// How much brighter a pixel in the current layer gets, in stops, to make wrinkles less deep. A
+// wrinkle is a dark line: both sides of it are brighter, but it goes on along its way. So moles and
+// pores are none, which are dark in all directions, and edges neither, with only one bright side.
+fn soften_wrinkles(place: vec2f, position: vec2f, correction: vec4f, step: f32) -> f32 {
+    let size = vec2f(textureDimensions(photo));
+    let face = FACE * pow(FACE_RANGE, full_value(SMOOTH_SIZE)) * max(size.x, size.y);
+    var sizes = WRINKLE_SIZES;
+    var deepest = 0.0;
+    var darkest = 100.0;
+    var reddest = -100.0;
+    var palest = 100.0;
+    var skin = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        let reach = sizes[i] * face;
+        let level = max(log2(max(0.8 * reach, step)), 0.0);
+        let middle = max(skin_at(0.5 + place, level, correction), vec3f(1e-5));
+        let own = log2(luminance(middle));
+        var across = -10.0;
+        var along = 10.0;
+        for (var way = 0u; way < WRINKLE_WAYS; way++) {
+            let angle = 3.14159265 * f32(way) / f32(WRINKLE_WAYS);
+            let toward = 2.0 * reach * vec2f(cos(angle), sin(angle)) / size;
+            let a = beside_wrinkle(own, toward, level, place, position, correction);
+            let b = beside_wrinkle(own, -toward, level, place, position, correction);
+            across = max(across, min(a.x, b.x));
+            along = min(along, max(a.x, b.x));
+            if i < 2u {
+                darkest = min(darkest, own + min(0.0, min(a.y, b.y)));
+                let red = log2(middle.r / middle.g);
+                reddest = max(reddest, max(red, max(a.z, b.z)));
+                palest = min(palest, min(red, min(a.z, b.z)));
+            }
+        }
+        skin = own + max(across, 0.0);
+        deepest = max(deepest, across - max(along, 0.0));
+    }
+    return WRINKLES_FILLED * deepest
+        * smoothstep(WRINKLE_LEAST.x, WRINKLE_LEAST.y, deepest)
+        * (1.0 - smoothstep(WRINKLE_MOST.x, WRINKLE_MOST.y, skin - darkest))
+        * (1.0 - smoothstep(WRINKLE_COLORS.x, WRINKLE_COLORS.y, reddest - palest));
+}
+
+// How much brighter than `own` it is there, in stops: first only what the layer covers, then all.
+// The last one is how much red there is compared with green.
+fn beside_wrinkle(
+    own: f32,
+    toward: vec2f,
+    level: f32,
+    place: vec2f,
+    position: vec2f,
+    correction: vec4f,
+) -> vec3f {
+    var weight = 1.0;
+    if LAYERED && current > 0u {
+        let flipped = select(toward, -toward, params.flips.yz > vec2f(0.5));
+        let upright = select(flipped, flipped.yx, params.flips.x > 0.5);
+        weight = mask(current, position + upright) * mask(current, position + 1.5 * upright);
+    }
+    let color = max(skin_at(0.5 + place + toward, level, correction), vec3f(1e-5));
+    let brighter = log2(luminance(color)) - own;
+    return vec3f(weight * brighter, brighter, log2(color.r / color.g));
 }
 
 // Linear light at a place relative to the middle, with what `lens` has for it.
@@ -630,11 +827,12 @@ fn color_edit_count() -> u32 {
 
 fn color_edit(i: u32) -> ColorEdit {
     if LAYERED && current > 0u {
-        let at = vec2u(CURVE_STEPS + 3u * i, current - 1u);
+        let at = vec2u(CURVE_STEPS + 4u * i, current - 1u);
         return ColorEdit(
             textureLoad(tables, at, 0),
             textureLoad(tables, at + vec2u(1u, 0u), 0),
             textureLoad(tables, at + vec2u(2u, 0u), 0),
+            textureLoad(tables, at + vec2u(3u, 0u), 0),
         );
     }
     return params.color_edits[i];
@@ -659,6 +857,9 @@ fn edit_colors(color: vec3f) -> vec4f {
     var saturation = 0.0;
     var light = 0.0;
     var shown = 0.0;
+    // How much stronger the colour gets, compared with its brightness in Oklab.
+    var stronger = 0.0;
+    let own_light = log2(max(luminance(color), 1e-5) / 0.18);
     for (var i = 0u; i < color_edit_count(); i++) {
         let edit = color_edit(i);
         let half = edit.range.y;
@@ -680,17 +881,25 @@ fn edit_colors(color: vec3f) -> vec4f {
         paler *= sqrt(max(1.0 - 2.0 * part * (1.0 - part) * (1.0 - cos(edit.change.x)), 0.0));
         saturation += part * edit.change.y;
         light += light_part * edit.change.z;
+        // Towards the picked colour. The opposite hue could go either way, so it stays.
+        let to_hue = (fract((edit.feather.w - hue) / 360.0 + 0.5) - 0.5) * 360.0;
+        turn += part * edit.even.x * radians(to_hue) * (1.0 - smoothstep(120.0, 180.0, abs(to_hue)));
+        // Grey would get the colour of its noise.
+        stronger += part * colorfulness * edit.even.y
+            * (edit.change.w - chroma / max(lab.x, 1e-5));
+        light += light_part * edit.even.z * clamp(edit.even.w - own_light, -4.0, 4.0) / 1.5;
         if f32(i) == params.extras.w {
             shown = part;
         }
     }
-    if turn == 0.0 && saturation == 0.0 && light == 0.0 {
+    if turn == 0.0 && saturation == 0.0 && light == 0.0 && stronger == 0.0 {
         return vec4f(color, shown);
     }
     let turned = vec2f(
         lab.y * cos(turn) - lab.z * sin(turn),
         lab.y * sin(turn) + lab.z * cos(turn),
     );
+    paler *= max(1.0 + stronger * lab.x / max(chroma, 1e-5), 0.0);
     let edited = from_oklab(vec3f(lab.x, turned * paler * max(1.0 + saturation, 0.0)));
     return vec4f(without_negatives(edited) * exp2(1.5 * light), shown);
 }
@@ -1119,6 +1328,25 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         sums.texture = max(sums.texture, -1.0);
     }
     var color = corrected(place, correction);
+
+    // How much skin can still be smoothed, as layers may overlap.
+    var rough = 1.0;
+    var wrinkled = 1.0;
+    let unsmoothed = color;
+    for (var i = 0u; i <= layer_count(); i++) {
+        enter(i, masks[i]);
+        let amount = min(value(SMOOTHNESS), rough);
+        if amount > 0.0 {
+            rough -= amount;
+            color *= smooth_skin(unsmoothed, amount, place, position, correction, step);
+        }
+        let softer = min(value(WRINKLES) * in_face(position), wrinkled);
+        if softer > 0.0 {
+            wrinkled -= softer;
+            color *= exp2(softer * soften_wrinkles(place, position, correction, step));
+        }
+    }
+    enter(0u, 1.0);
 
     // Before everything else, as the haze was measured without any edits. The
     // corners were as bright as they should be, even if that is turned off.

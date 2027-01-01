@@ -5,6 +5,7 @@ mod analysis;
 mod archive;
 mod archive_dialog;
 mod auto;
+mod blemishes;
 mod brush;
 mod color_editor;
 mod colors;
@@ -16,6 +17,7 @@ mod denoise;
 mod encode;
 mod export;
 mod export_dialog;
+mod eyes;
 mod fill;
 mod glide;
 mod gpu;
@@ -48,6 +50,7 @@ mod merged;
 mod navigator;
 mod network;
 mod paste;
+mod people;
 mod perspective;
 mod picker;
 mod places;
@@ -100,7 +103,7 @@ use eframe::egui::{
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use export::{Exporter, Job};
 use export_dialog::{Answer, ExportDialog, Scope};
-use gpu::{Corners, GpuPhoto, Output, Renderer};
+use gpu::{Corners, GpuPhoto, Output, PICKED, Renderer};
 use heal::Spots;
 use histogram::{Clipping, Histogram};
 use import_dialog::ImportDialog;
@@ -114,17 +117,18 @@ use merge_dialog::{MergeDialog, Merging, Outcome as Merged, Task};
 use merged::Kind;
 use network::{Engine, Model};
 use paste::{Order, PasteDialog, Paster};
+use people::{Chooser, Face, Who};
 use picker::{Area, Picker, Picking};
 use places::{Choice, Places};
-use retouch::{Removing, Retouch, Screen};
+use retouch::{Removing, Retouch, Screen, Search};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::{FIRST_STEPS, HELP, SettingsDialog};
 use sidecar::{Done, Edits, Mark, Saver};
-use smart::{MaskFinder, Outcome, Smart, Wish};
+use smart::{EYES_OPACITY, EyeLayer, MaskFinder, Outcome, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
     DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, NEW_HDR, PanelPhoto, Picture, Request,
-    TONE_MAPPING, ToolsPanel, UNEDITED, Values,
+    SMOOTH_SIZE, TONE_MAPPING, ToolsPanel, UNEDITED, Values, smooth_size,
 };
 use viewer::{Controls, View};
 
@@ -249,6 +253,16 @@ struct App {
     confirm_smart: Option<Smart>,
     /// What to do with a photo once the network is there.
     wanted_smart: Option<(PathBuf, Smart)>,
+    /// While the user has to choose a person in the photo.
+    chooser: Option<Chooser>,
+    /// Whose skin should be found.
+    wanted_skin: Option<Who>,
+    /// Whether their eyes are meant, and not the skin.
+    wants_eyes: bool,
+    /// Pick the color of this part of the photo, and how much of it is skin.
+    skin_to_pick: Option<(Corners, Vec<f32>)>,
+    /// The color that is being picked is that one.
+    picks_skin: bool,
     settings: SettingsDialog,
     exporter: Exporter,
     export_dialog: ExportDialog,
@@ -380,6 +394,11 @@ impl App {
             mask_finder: None,
             confirm_smart: None,
             wanted_smart: None,
+            chooser: None,
+            wanted_skin: None,
+            wants_eyes: false,
+            skin_to_pick: None,
+            picks_skin: false,
             settings: SettingsDialog::new(None, Default::default()),
             info: InfoLoader::new(ctx),
             tools: ToolsPanel::default(),
@@ -455,6 +474,7 @@ impl App {
         self.painting.brush = saved.workspace.brush;
         self.retouch_tool.brush = saved.workspace.retouch;
         self.retouch_tool.sensitivity = saved.workspace.sensitivity;
+        self.retouch_tool.blemish_sensitivity = saved.workspace.blemishes;
         self.settings = settings;
     }
 
@@ -840,7 +860,7 @@ impl App {
         }
         self.update_denoised();
         self.update_retouch();
-        self.update_smart();
+        self.update_smart(ctx);
         self.finish_auto(ctx);
         self.info.request(self.current.as_deref());
         self.find_lines(ctx);
@@ -1099,6 +1119,9 @@ impl App {
             smart: (self.mask_finder.as_ref()).map_or_else(Default::default, MaskFinder::status),
             luts: &self.luts,
             smart_problem,
+            choosing: (self.chooser.as_ref())
+                .filter(|chooser| !chooser.for_blemishes)
+                .map(|chooser| chooser.faces.len()),
             picking: self.picking,
             pick_problem,
             gray_problem,
@@ -1119,8 +1142,15 @@ impl App {
             Ok(Some(Request::Pick(picking))) => self.toggle_picking(picking),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
             Ok(Some(Request::Smart(smart))) => self.start_smart(smart),
+            Ok(Some(Request::Everyone)) => {
+                self.chooser = None;
+                self.wanted_skin = Some(Who::Everyone);
+            }
+            Ok(Some(Request::PickSkin)) => self.pick_skin(),
             Ok(Some(Request::CancelSmart)) => {
                 self.wanted_smart = None;
+                self.chooser = None;
+                self.wanted_skin = None;
                 self.retouch_tool.stop_removal();
                 if let Some(finder) = &mut self.mask_finder {
                     finder.cancel();
@@ -1241,6 +1271,7 @@ impl App {
     fn toggle_picking(&mut self, picking: Picking) {
         let start = self.picking != Some(picking) && self.pick_problem(picking).is_none();
         self.picking = start.then_some(picking);
+        self.chooser = None;
     }
 
     /// Makes this color gray, which is from before the white balance.
@@ -1256,9 +1287,28 @@ impl App {
         self.hidden.clear();
     }
 
+    /// Picks the typical color of the skin that the selected layer contains.
+    fn pick_skin(&mut self) {
+        let Some(layer) = self.layers.find(self.selected) else {
+            return;
+        };
+        if let Shape::Brush(strokes) = &layer.mask.shape
+            && let Some((corners, cells)) = strokes.cells_of_part(PICKED.map(|v| v as usize))
+        {
+            let [[left, top], [right, bottom]] = corners.map(|at| at.map(|v| v as f32));
+            let corners = [[left, top, 1.0], [right, top, 1.0], [left, bottom, 1.0]];
+            self.picking = None;
+            self.skin_to_pick = Some((corners, cells));
+        }
+    }
+
     fn add_color_edit(&mut self, color: [f32; 3]) {
         let mut index = None;
-        self.change_selected(|values| index = values.color_edits.add(ColorEdit::around(color)));
+        let edit = match std::mem::take(&mut self.picks_skin) {
+            true => ColorEdit::around_skin(color),
+            false => ColorEdit::around(color),
+        };
+        self.change_selected(|values| index = values.color_edits.add(edit));
         if let Some(index) = index {
             self.tools.select_color_edit(index);
             // Otherwise, nothing would seem to happen.
@@ -1318,10 +1368,13 @@ impl App {
             Model::Missing(_) => self.confirm_smart = Some(smart),
             _ => self.wanted_smart = Some((path.clone(), smart)),
         }
+        self.chooser = None;
+        self.wanted_skin = None;
     }
 
-    fn update_smart(&mut self) {
+    fn update_smart(&mut self, ctx: &egui::Context) {
         self.update_removal();
+        self.update_chooser();
         let is_possible = self.smart_problem().is_none();
         let is_clicking = self.can_paint() && self.painting.brush.click;
         let click = self.painting.click.take();
@@ -1355,6 +1408,22 @@ impl App {
                     }
                 }
             }
+            let tool = &mut self.retouch_tool;
+            if tool.search_blemishes == Search::Wanted {
+                tool.search_blemishes = Search::Faces;
+                finder.add(path, photo, values, Wish::Faces);
+            }
+            if let Some(who) = self.wanted_skin.take() {
+                let small = tool
+                    .small()
+                    .filter(|_| tool.search_blemishes == Search::Skin);
+                let wish = match small {
+                    Some(small) => Wish::Blemishes(who, small),
+                    None if self.wants_eyes => Wish::Eyes(who),
+                    None => Wish::Skin(who),
+                };
+                finder.add(path, photo, values, wish);
+            }
             if let Some(click) = click {
                 finder.add(path, photo, values, Wish::Object(click));
             } else if is_clicking || self.retouch_tool.is_selecting_objects() {
@@ -1371,6 +1440,31 @@ impl App {
         let Some((_, wish, found)) = answer else {
             return;
         };
+        if wish == Wish::Faces
+            && let Ok(Some(Outcome::Faces(faces))) = &found
+        {
+            self.choose_face(faces);
+            ctx.request_repaint();
+            return;
+        }
+        if let Ok(Some(Outcome::Faces(faces))) = found {
+            self.wants_eyes = wish == Wish::Layer(Smart::Eyes);
+            if self.wants_eyes && faces.is_empty() {
+                self.warning = Some("No face was found in this photo".to_owned());
+                return;
+            }
+            // With a single person, there is nothing to choose.
+            if faces.len() == 1 {
+                self.wanted_skin = Some(Who::Person(0));
+            } else if self.crop_tool.is_none() && !self.retouch_tool.is_open {
+                self.picking = None;
+                // The frames are only shown with the edits.
+                self.compare = false;
+                self.chooser = Some(Chooser::new(faces));
+            }
+            ctx.request_repaint();
+            return;
+        }
         // Keeps earlier changes a separate step for `undo`.
         self.record_changes();
         let id = match &wish {
@@ -1388,12 +1482,39 @@ impl App {
                     Ok(_) => "No object was found at this place".to_owned(),
                 });
             }
+            (Wish::Blemishes(..), Ok(Some(Outcome::Blemishes(found)))) => {
+                self.retouch_tool.use_blemishes(found, &mut self.retouch);
+            }
+            (Wish::Faces | Wish::Blemishes(..), Err(error)) => {
+                self.retouch_tool.search_blemishes = Search::Idle;
+                self.warning = Some(format!("Could not look for blemishes: {error}"));
+            }
             (_, Err(error)) => self.warning = Some(format!("Could not make the mask: {error}")),
             (Wish::Layer(smart), Ok(Some(Outcome::Mask(found)))) => {
                 let stroke = Stroke::from_found(found, false);
                 self.add_smart_layer(smart, [stroke].into_iter().collect());
                 // To correct it.
                 self.painting.brush.click = false;
+            }
+            (Wish::Skin(_), Ok(Some(Outcome::Skin(parts, face_size)))) => {
+                let strokes = parts.into_iter().map(|(part, found, shown)| {
+                    Stroke::from_part(found, false, Some(part), !shown)
+                });
+                self.add_smart_layer(Smart::Skin, strokes.collect());
+                if let Some(size) = face_size {
+                    self.change_selected(|values| values[SMOOTH_SIZE] = smooth_size(size));
+                }
+                // To correct it.
+                self.painting.brush.click = false;
+            }
+            (Wish::Eyes(_), Ok(Some(Outcome::Eyes(layers)))) => self.add_eyes(layers),
+            (Wish::Eyes(_), Ok(_)) => {
+                self.warning = Some(
+                    "No eyes were found. The face may be too small, or turned away".to_owned(),
+                );
+            }
+            (Wish::Skin(_), Ok(_)) => {
+                self.warning = Some("No skin was found at this place".to_owned());
             }
             (Wish::Layer(smart), Ok(_)) => {
                 let what = if smart == Smart::Sky {
@@ -1413,7 +1534,7 @@ impl App {
             (Wish::Object(_), Ok(_)) => {
                 self.warning = Some("No object was found at this place".to_owned());
             }
-            (Wish::Prepare, _) => {}
+            (Wish::Prepare | Wish::Faces | Wish::Blemishes(..), Ok(_)) => {}
         }
     }
 
@@ -1436,8 +1557,52 @@ impl App {
                 slow: finder.removes_slowly(),
             },
         };
+        tool.people = match finder.model(Smart::Skin) {
+            Model::Missing(reason) => {
+                if let (Removing::Downloading(_), Some(reason)) = (tool.people, reason) {
+                    self.warning = Some(reason);
+                }
+                Removing::Missing
+            }
+            Model::Downloading(part) => Removing::Downloading(part),
+            Model::Ready => Removing::Ready { slow: false },
+        };
         if finder.is_removing() && !tool.is_removing() {
             finder.leave_photo();
+        }
+    }
+
+    /// Looks for blemishes in the only face, or lets the user choose.
+    fn choose_face(&mut self, faces: &[Face]) {
+        let tool = &mut self.retouch_tool;
+        if tool.search_blemishes != Search::Faces {
+            return;
+        }
+        match faces.len() {
+            0 => {
+                tool.search_blemishes = Search::Idle;
+                self.warning = Some("No face was found in this photo".to_owned());
+            }
+            1 => {
+                tool.search_blemishes = Search::Skin;
+                self.wanted_skin = Some(Who::Person(0));
+            }
+            count => {
+                tool.search_blemishes = Search::Choosing(count);
+                // The frames are only shown with the edits.
+                self.compare = false;
+                self.chooser = Some(Chooser::for_blemishes(faces.to_vec()));
+            }
+        }
+    }
+
+    /// The choice for blemishes ends if the user does something else.
+    fn update_chooser(&mut self) {
+        let tool = &mut self.retouch_tool;
+        let is_choosing = matches!(tool.search_blemishes, Search::Choosing(_));
+        (self.chooser).take_if(|chooser| chooser.for_blemishes && !is_choosing);
+        if is_choosing && self.chooser.is_none() {
+            tool.search_blemishes = Search::Idle;
         }
     }
 
@@ -1446,6 +1611,29 @@ impl App {
             self.selected = id;
             // Otherwise, nothing would seem to happen.
             self.compare = false;
+        }
+    }
+
+    /// One layer for each part of the eyes, so that each can be weaker or stronger.
+    fn add_eyes(&mut self, layers: Vec<EyeLayer>) {
+        let count = layers.len();
+        let added = layers.into_iter().map_while(|layer| {
+            let strokes = [Stroke::from_found(layer.found, false)];
+            let id = (self.layers).add_found(layer.name, strokes.into_iter().collect())?;
+            self.layers.change(id, |new| {
+                (new.values, new.opacity) = (layer.values, EYES_OPACITY);
+            });
+            Some(id)
+        });
+        let added: Vec<LayerId> = added.collect();
+        if added.len() < count {
+            self.warning = Some("There is no space for more layers".to_owned());
+        }
+        if let Some(id) = added.last() {
+            self.selected = *id;
+            self.compare = false;
+            // To correct it.
+            self.painting.brush.click = false;
         }
     }
 
@@ -1508,6 +1696,7 @@ impl App {
             self.finish_crop(Some(Action::Done));
             self.retouch_tool.is_open = true;
             self.picking = None;
+            self.chooser = None;
             // The spots would not be seen.
             self.compare = false;
         }
@@ -1519,10 +1708,23 @@ impl App {
         match self.retouch_tool.ui(ui, &mut self.retouch, can_copy) {
             Some(retouch::Action::Done) => self.retouch_tool.close(),
             Some(retouch::Action::CopyDust) => self.confirm_dust = true,
-            Some(retouch::Action::Download) => self.confirm_smart = Some(Smart::Remove),
-            Some(retouch::Action::CancelDownload) => {
+            Some(retouch::Action::FindBlemishes) => {
+                self.retouch_tool.search_blemishes = Search::Wanted;
+            }
+            Some(retouch::Action::Choose(choice)) => {
+                self.chooser = None;
+                self.retouch_tool.search_blemishes = match choice {
+                    layers::Choice::Everyone => {
+                        self.wanted_skin = Some(Who::Everyone);
+                        Search::Skin
+                    }
+                    layers::Choice::Cancel => Search::Idle,
+                };
+            }
+            Some(retouch::Action::Download(smart)) => self.confirm_smart = Some(smart),
+            Some(retouch::Action::CancelDownload(smart)) => {
                 if let Some(finder) = &self.mask_finder {
-                    finder.cancel_download(Smart::Remove);
+                    finder.cancel_download(smart);
                 }
             }
             None => {}
@@ -1663,7 +1865,7 @@ impl App {
             Some(true) => {
                 if let (Some(finder), Some(path)) = (&self.mask_finder, &self.current) {
                     finder.start_download(smart);
-                    if smart != Smart::Remove {
+                    if smart != Smart::Remove && !self.retouch_tool.is_open {
                         self.wanted_smart = Some((path.clone(), smart));
                     }
                 }
@@ -2321,7 +2523,9 @@ impl App {
         if key(RETOUCH) {
             self.toggle_retouch();
         }
-        if self.retouch_tool.is_open {
+        if self.retouch_tool.is_open && self.chooser.is_some() && key(Key::Escape) {
+            self.chooser = None;
+        } else if self.retouch_tool.is_open {
             let is_popup = egui::Popup::is_any_open(ctx);
             if self
                 .retouch_tool
@@ -2330,8 +2534,9 @@ impl App {
                 self.retouch_tool.close();
             }
         } else if self.crop_tool.is_none() {
-            if self.picking.is_some() && key(Key::Escape) {
+            if (self.picking.is_some() || self.chooser.is_some()) && key(Key::Escape) {
                 self.picking = None;
+                self.chooser = None;
             }
             if key(CLIPPING) {
                 self.clipping.toggle();
@@ -2471,6 +2676,7 @@ impl App {
                 None => CropTool::with_aspect(size, self.settings.settings.crop_aspect),
             });
             self.picking = None;
+            self.chooser = None;
         }
     }
 
@@ -2546,6 +2752,10 @@ impl App {
         self.retouch_tool.leave_photo();
         self.painting.click = None;
         self.wanted_smart = None;
+        self.chooser = None;
+        self.wanted_skin = None;
+        self.skin_to_pick = None;
+        self.picks_skin = false;
         self.confirm_smart = None;
         if let Some(finder) = &mut self.mask_finder {
             finder.leave_photo();
@@ -2720,6 +2930,7 @@ impl App {
         };
         workspace.retouch = self.retouch_tool.brush;
         workspace.sensitivity = self.retouch_tool.sensitivity;
+        workspace.blemishes = self.retouch_tool.blemish_sensitivity;
         let now = ctx.input(|i| i.time);
         match self.settings.set_workspace(workspace, now, SAVE_DELAY) {
             Ok(None) => {}
@@ -2911,7 +3122,8 @@ impl App {
         let layer = self.layers.find(self.selected);
         let is_painted = layer.is_some_and(|layer| matches!(layer.mask.shape, Shape::Brush(_)));
         let is_free = self.crop_tool.is_none() && !self.retouch_tool.is_open;
-        is_painted && self.picking.is_none() && !self.compare && is_free
+        let is_choosing = self.picking.is_some() || self.chooser.is_some();
+        is_painted && !is_choosing && !self.compare && is_free
     }
 
     /// Shown instead of a photo. Returns true if the user wants to open a folder.
@@ -3012,8 +3224,13 @@ impl App {
                 } else {
                     let crop = self.crop.unwrap_or(Crop::WHOLE);
                     let size = crop.size(photo.size());
+                    let chooser = self.chooser.as_mut().filter(|_| !self.compare);
                     let controls = match can_paint {
                         true => self.painting.controls(ui),
+                        false if chooser.is_some() => Controls {
+                            click: false,
+                            ..chooser.as_ref().map_or(Controls::ALL, |c| c.controls(ui))
+                        },
                         false if retouching => self.retouch_tool.controls(ui),
                         false => Controls {
                             click: self.picking.is_none() && time - self.last_pick > AFTER_PICKING,
@@ -3036,7 +3253,7 @@ impl App {
                             .add(photo.paint(visible, corners, rect, &stack, output));
                     }
                     let is_complete = |loader: &Loader| loader.is_complete(current);
-                    if retouching {
+                    if retouching && chooser.is_none() {
                         if !self.compare && self.loader.as_ref().is_some_and(is_complete) {
                             let screen = Screen {
                                 place: Place::new(rect, photo.size(), crop),
@@ -3045,6 +3262,17 @@ impl App {
                             };
                             let spots = &mut self.retouch;
                             (self.retouch_tool).interact(ui, &response, area, &screen, spots);
+                        }
+                    } else if let Some(chooser) = chooser {
+                        let place = Place::new(rect, photo.size(), crop);
+                        if let Some(who) = chooser.interact(ui, &response, &place) {
+                            if chooser.for_blemishes {
+                                self.retouch_tool.search_blemishes = Search::Skin;
+                            }
+                            self.wanted_skin = Some(who);
+                            self.chooser = None;
+                            self.last_pick = time;
+                            ui.ctx().request_repaint();
                         }
                     } else if self.picking.is_none() && !self.compare {
                         let place = Place::new(rect, photo.size(), crop);
@@ -3129,7 +3357,20 @@ impl App {
                             self.last_pick = time;
                             self.picking = self.picking.filter(|_| ui.input(|i| i.modifiers.shift));
                         }
-                        picked = picker.update(ui.ctx(), place, clicked);
+                        if let Some((corners, cells)) = self.skin_to_pick.take() {
+                            let area = Area {
+                                photo,
+                                corners,
+                                in_frame: Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                                stack: &stack,
+                                output: Output::Picked(self.selected),
+                            };
+                            self.picks_skin = true;
+                            picker.pick_typical(ui.ctx(), &area, cells);
+                        } else {
+                            self.picks_skin &= !clicked;
+                            picked = picker.update(ui.ctx(), place, clicked);
+                        }
                         if let Some((at, _)) = picking {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                             let color = picker.color.map(color_editor::swatch);

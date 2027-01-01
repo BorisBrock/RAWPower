@@ -20,7 +20,7 @@ use eframe::egui::Context;
 
 use crate::{
     gpu::{GpuPhoto, Light, Plane, Renderer},
-    heal::{self, Canvas, Dust, Method, Pixels, Small, Spot, Spots},
+    heal::{self, Canvas, Dust, Finding, Method, Pixels, Small, Spot, Spots},
     local::Surroundings,
     raw,
 };
@@ -469,7 +469,7 @@ impl Drop for DustCopier {
 
 /// Whether a spot could be there because of dust.
 pub fn is_dust(spot: &Spot) -> bool {
-    spot.points.len() == 1 && spot.method == Method::Heal
+    spot.points.len() == 1 && spot.method == Method::Heal && spot.found != Some(Finding::Blemish)
 }
 
 /// Those of the spots that can be seen in this photo as well, each with a new source.

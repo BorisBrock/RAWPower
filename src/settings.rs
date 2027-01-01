@@ -1019,6 +1019,7 @@ mod tests {
                     softness: 60.0,
                 },
                 sensitivity: 70.0,
+                blemishes: 35.0,
             },
         };
         assert_eq!(Settings::from_json(&settings.to_json()), settings);

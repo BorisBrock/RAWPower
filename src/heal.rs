@@ -38,6 +38,13 @@ pub enum Method {
     Remove,
 }
 
+/// What the app can look for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Finding {
+    Dust,
+    Blemish,
+}
+
 /// A place in the photo that is replaced. All places are those on the sensor: before the
 /// photo is rotated, and with the distortion of the lens. This way, the same dust has the
 /// same place in all photos.
@@ -55,7 +62,7 @@ pub struct Spot {
     pub strength: f64,
     pub method: Method,
     /// Found by the app, and not changed by the user since.
-    pub found: bool,
+    pub found: Option<Finding>,
     /// Only for `Method::Remove`. The points are its middle then, and the source is not used.
     pub fill: Option<Arc<Fill>>,
 }
@@ -110,7 +117,7 @@ impl Spot {
             softness: 0.0,
             strength: 100.0,
             method: Method::Remove,
-            found: false,
+            found: None,
             fill: Some(fill),
         }
     }
@@ -210,7 +217,7 @@ impl Spots {
         let mut new = Spot::clone(old);
         change(&mut new);
         if new != **old {
-            new.found = false;
+            new.found = None;
             Arc::make_mut(&mut self.0)[index] = Arc::new(new);
         }
     }
@@ -832,6 +839,7 @@ fn shrink<T: Send>(
 }
 
 /// A small copy of a photo, to find good sources.
+#[derive(Debug, PartialEq)]
 pub struct Small {
     width: usize,
     height: usize,
@@ -1118,36 +1126,69 @@ fn darker_places(light: &[[f32; 1]], width: usize, reach: f32) -> Vec<Dust> {
 
 /// Spots that remove this dust, in the same order.
 pub fn remove_dust(dust: &[Dust], small: &Small) -> Vec<Arc<Spot>> {
-    let spots: Vec<Arc<Spot>> = (dust.iter())
-        .map(|dust| {
+    let places: Vec<_> = dust.iter().map(|dust| (dust.place, dust.radius)).collect();
+    let spots = remove_places(&places, Finding::Dust, small, |_, _| true);
+    spots.into_iter().flatten().collect()
+}
+
+/// The same for anything else that was found. Places and radii are parts of the long edge.
+/// `is_good` tells whether the pixels around a place can be used. `None` for those without any
+/// good source nearby.
+pub fn remove_places(
+    places: &[([f64; 2], f64)],
+    found: Finding,
+    small: &Small,
+    is_good: impl Fn([f64; 2], f64) -> bool + Sync,
+) -> Vec<Option<Arc<Spot>>> {
+    let spots: Vec<Arc<Spot>> = (places.iter())
+        .map(|(place, radius)| {
             Arc::new(Spot {
-                points: vec![to_units(dust.place)],
+                points: vec![to_units(*place)],
                 source: [0; 2],
-                radius: (dust.radius.clamp(RADII[0], RADII[1]) * UNITS).round() / UNITS,
+                radius: (radius.clamp(RADII[0], RADII[1]) * UNITS).round() / UNITS,
                 softness: 20.0,
                 strength: 100.0,
                 method: Method::Heal,
-                found: true,
+                found: Some(found),
                 fill: None,
             })
         })
         .collect();
-    with_sources(&spots, small)
+    with_good_sources(&spots, small, is_good)
 }
 
 /// Gives each spot a new source, which none of the others touches.
 pub fn with_sources(spots: &[Arc<Spot>], small: &Small) -> Vec<Arc<Spot>> {
+    let spots = with_good_sources(spots, small, |_, _| true);
+    spots.into_iter().flatten().collect()
+}
+
+fn with_good_sources(
+    spots: &[Arc<Spot>],
+    small: &Small,
+    is_good: impl Fn([f64; 2], f64) -> bool + Sync,
+) -> Vec<Option<Arc<Spot>>> {
     (spots.par_iter().enumerate())
         .map(|(i, spot)| {
             let others: Vec<Arc<Spot>> = (spots.iter().enumerate())
                 .filter(|(other, _)| *other != i)
                 .map(|(_, spot)| spot.clone())
                 .collect();
-            let source = small.sources(spot, &others)[0];
-            Arc::new(Spot {
+            let sources = small.sources(spot, &others);
+            let place = spot.path()[0];
+            let good = |part: f64| {
+                let is_good = |way: &&[i32; 2]| {
+                    let way = way.map(|v| f64::from(v) / UNITS);
+                    is_good(plus(place, way), part * spot.radius)
+                };
+                sources.iter().find(is_good)
+            };
+            // In a narrow place, at least most of it.
+            let source = *good(1.0).or_else(|| good(0.6))?;
+            Some(Arc::new(Spot {
                 source,
                 ..Spot::clone(spot)
-            })
+            }))
         })
         .collect()
 }
@@ -1180,7 +1221,7 @@ mod tests {
             softness: 0.0,
             strength: 100.0,
             method: Method::Heal,
-            found: false,
+            found: None,
             fill: None,
         }
     }

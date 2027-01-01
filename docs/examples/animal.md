@@ -25,6 +25,6 @@ The numbers fit this photo. For yours, use them as a starting point.
 
 ## Good to know
 
-- This also works for people. For soft skin, drag "Texture" to the left instead.
+- This also works for people. For soft skin, use [Smooth skin](../guide/detail.md#smooth-skin) instead.
 - If the mask misses something, correct it [with the brush](../guide/layers.md#paint-a-mask).
 - If you can see an edge around the animal, change the surroundings less.

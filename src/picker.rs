@@ -42,6 +42,9 @@ pub struct Picker {
     key: Option<Key>,
     /// With the output that the user has clicked, if so.
     pending: Option<(Readback, mpsc::Receiver<bool>, Option<Output>)>,
+    /// How much each pixel of the pending area counts, for its typical color instead of the
+    /// average.
+    weights: Option<Vec<f32>>,
     /// The sRGB color below the pointer. See `Area::output`.
     pub color: Option<[f32; 3]>,
 }
@@ -52,6 +55,7 @@ impl Picker {
             renderer,
             key: None,
             pending: None,
+            weights: None,
             color: None,
         }
     }
@@ -60,7 +64,18 @@ impl Picker {
     pub fn clear(&mut self) {
         self.key = None;
         self.pending = None;
+        self.weights = None;
         self.color = None;
+    }
+
+    /// Picks the typical color of an area, as if the user had clicked it. `weights` are for each of
+    /// its `PICKED` pixels.
+    pub fn pick_typical(&mut self, ctx: &Context, area: &Area, weights: Vec<f32>) {
+        let (readback, ready) = self.renderer.pick(area);
+        self.pending = Some((readback, ready, Some(area.output)));
+        self.weights = Some(weights);
+        self.key = None;
+        ctx.request_repaint_after(POLL);
     }
 
     /// Reads the color at a place, if there is one. Returns the color the user has clicked,
@@ -76,7 +91,11 @@ impl Picker {
             self.renderer.poll();
             match ready.try_recv() {
                 Ok(true) => {
-                    self.color = average(&readback.pixels());
+                    let pixels = readback.pixels();
+                    self.color = match self.weights.take() {
+                        Some(weights) => typical(&pixels, &weights),
+                        None => average(&pixels),
+                    };
                     picked = self.color.zip(*clicked);
                     self.pending = None;
                 }
@@ -95,6 +114,7 @@ impl Picker {
             let is_new = self.pending.is_none() && self.key.as_ref() != Some(&key);
             // Clicks do not wait for the color below the moving pointer.
             if is_new || clicked {
+                self.weights = None;
                 self.key = Some(key);
                 let (readback, ready) = self.renderer.pick(&area);
                 self.pending = Some((readback, ready, clicked.then_some(area.output)));
@@ -105,6 +125,30 @@ impl Picker {
         }
         picked
     }
+}
+
+/// The color in the middle of all that count, so that spots and shadows do not matter.
+fn typical(bytes: &[u8], weights: &[f32]) -> Option<[f32; 3]> {
+    let (values, _) = bytes.as_chunks::<4>();
+    let (pixels, _) = values.as_chunks::<4>();
+    let pixels = pixels.iter().map(|pixel| pixel.map(f32::from_ne_bytes));
+    // Cells at the edge of the mask also contain other things.
+    let most = weights.iter().copied().fold(0.0, f32::max);
+    let counts = |(pixel, weight): &([f32; 4], &f32)| {
+        **weight > 0.0 && **weight >= 0.95 * most && pixel[3] > 0.5 && pixel[1] > 1e-5
+    };
+    let pixels = pixels.zip(weights).filter(counts).map(|(pixel, _)| pixel);
+    let pixels: Vec<[f32; 4]> = pixels.collect();
+    let median = |value: fn(&[f32; 4]) -> f32| {
+        let mut values: Vec<f32> = pixels.iter().map(value).collect();
+        values.sort_unstable_by(f32::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    // The color and the brightness on their own, as bright places may have another color.
+    let green = median(|pixel| pixel[1])?;
+    let red = median(|pixel| pixel[0] / pixel[1])?;
+    let blue = median(|pixel| pixel[2] / pixel[1])?;
+    Some([red * green, green, blue * green])
 }
 
 /// `None` outside of the photo.
@@ -123,4 +167,31 @@ fn average(bytes: &[u8]) -> Option<[f32; 3]> {
     }
     let [r, g, b, inside] = sum;
     (inside > 0.0).then(|| [r, g, b].map(|value| value / inside))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spots_do_not_change_the_typical_color() {
+        let skin = [0.4, 0.2, 0.1, 1.0_f32];
+        let mut pixels = [skin; 9];
+        // Red, dark, at the edge of the mask, and outside of the photo.
+        pixels[1] = [0.8, 0.2, 0.2, 1.0];
+        pixels[2] = [0.04, 0.02, 0.01, 1.0];
+        pixels[3] = [0.0, 0.0, 9.0, 1.0];
+        pixels[4] = [0.0; 4];
+        let weights = [1.0, 1.0, 1.0, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let bytes: Vec<u8> = pixels
+            .as_flattened()
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        let color = typical(&bytes, &weights).unwrap();
+        for (found, wanted) in color.iter().zip(skin) {
+            assert!((found - wanted).abs() < 1e-6, "{color:?}");
+        }
+        assert_eq!(typical(&bytes, &[0.0; 9]), None);
+    }
 }

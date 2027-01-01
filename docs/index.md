@@ -51,6 +51,7 @@ Short answers, with pictures. Your originals are never changed, so just try ever
     ---
 
     [Texture](guide/detail.md#bring-out-or-smooth-texture) ·
+    [Smooth skin](guide/detail.md#smooth-skin) ·
     [Clarity](guide/detail.md#add-clarity) ·
     [Haze](guide/detail.md#remove-haze) ·
     [Sharpening](guide/detail.md#sharpen) ·

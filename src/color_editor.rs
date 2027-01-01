@@ -16,7 +16,7 @@ use crate::{
 /// Also in `develop.wgsl`.
 pub const MAX_EDITS: usize = 30;
 /// Values per edit in the shader.
-const SHADER_VALUES: usize = 12;
+pub const SHADER_VALUES: usize = 16;
 /// All of them for the shader.
 pub const SHADER_TABLE: usize = MAX_EDITS * SHADER_VALUES;
 
@@ -29,6 +29,10 @@ const SMOOTHNESS: f64 = 50.0;
 /// The range of a new edit, to both sides of the picked color.
 const NEW_WIDTH: f64 = 20.0;
 const NEW_DEPTH: f64 = 25.0;
+/// The same for skin, in a layer that contains nothing else. Red spots belong to it, too.
+const SKIN_RANGE: f64 = 45.0;
+/// How bright a picked color can be, in stops from middle gray.
+const MAX_LIGHT: f64 = 12.0;
 
 /// A range of colors, and what happens to them.
 ///
@@ -57,6 +61,12 @@ pub struct ColorEdit {
     /// From -100 to 100, like the lightness.
     pub saturation_shift: f64,
     pub lightness: f64,
+    /// How much all colors of the range become like the picked one, from 0 to 100.
+    pub even_hue: f64,
+    pub even_saturation: f64,
+    pub even_lightness: f64,
+    /// How bright the picked color was, in stops from middle gray.
+    pub light: f64,
 }
 
 impl ColorEdit {
@@ -74,18 +84,37 @@ impl ColorEdit {
         hue_shift: 0.0,
         saturation_shift: 0.0,
         lightness: 0.0,
+        even_hue: 0.0,
+        even_saturation: 0.0,
+        even_lightness: 0.0,
+        light: 0.0,
     };
 
     /// A range around a color, which is linear sRGB.
     pub fn around(color: [f32; 3]) -> Self {
         let [hue, saturation] = position(color);
+        let [r, g, b] = color;
+        let light = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(1e-5) / 0.18;
         let mut edit = Self {
             hue: round(hue) % 360.0,
             saturation: round(saturation),
+            light: round(f64::from(light.log2())).clamp(-MAX_LIGHT, MAX_LIGHT),
             ..Self::WHOLE
         };
         edit.reset_range();
         edit
+    }
+
+    /// The same for the typical color of skin, in a layer for it.
+    pub fn around_skin(color: [f32; 3]) -> Self {
+        let edit = Self::around(color);
+        Self {
+            before: SKIN_RANGE,
+            after: SKIN_RANGE,
+            low: round((edit.saturation - SKIN_RANGE).max(0.0)),
+            high: round((edit.saturation + SKIN_RANGE).min(100.0)),
+            ..edit
+        }
     }
 
     /// The range a new edit has.
@@ -115,12 +144,21 @@ impl ColorEdit {
             hue_shift: self.hue_shift.clamp(-MAX_HUE_SHIFT, MAX_HUE_SHIFT),
             saturation_shift: self.saturation_shift.clamp(-100.0, 100.0),
             lightness: self.lightness.clamp(-100.0, 100.0),
+            even_hue: self.even_hue.clamp(0.0, 100.0),
+            even_saturation: self.even_saturation.clamp(0.0, 100.0),
+            even_lightness: self.even_lightness.clamp(0.0, 100.0),
+            light: self.light.clamp(-MAX_LIGHT, MAX_LIGHT),
             ..self
         }
     }
 
     fn changes_nothing(&self) -> bool {
-        self.hue_shift == 0.0 && self.saturation_shift == 0.0 && self.lightness == 0.0
+        let shifts = [self.hue_shift, self.saturation_shift, self.lightness];
+        !self.evens_out() && shifts == [0.0; 3]
+    }
+
+    fn evens_out(&self) -> bool {
+        [self.even_hue, self.even_saturation, self.even_lightness] != [0.0; 3]
     }
 
     /// How far the range fades out: in degrees, and for the saturation. Never
@@ -207,7 +245,10 @@ impl ColorEdit {
             ("L", self.lightness),
         ];
         let parts = parts.iter().filter(|(_, value)| *value != 0.0);
-        let parts: Vec<_> = parts.map(|(n, value)| format!("{n} {value:+.0}")).collect();
+        let mut parts: Vec<_> = parts.map(|(n, value)| format!("{n} {value:+.0}")).collect();
+        if self.evens_out() {
+            parts.push("Even".to_owned());
+        }
         parts.join("  ")
     }
 
@@ -216,6 +257,8 @@ impl ColorEdit {
         let [degrees, depth] = self.feather();
         // Visible as a selection even while it is turned off.
         let amount = if self.enabled { 0.01 } else { 0.0 };
+        // How strong the picked color is, compared with its brightness.
+        let [l, a, b] = to_oklab(color_at(self.hue, self.saturation));
         [
             middle,
             half,
@@ -224,11 +267,15 @@ impl ColorEdit {
             degrees,
             depth / 100.0,
             f64::from(u8::from(self.inverted)),
-            0.0,
+            self.hue,
             (self.hue_shift * 100.0 * amount).to_radians(),
             self.saturation_shift * amount,
             self.lightness * amount,
-            0.0,
+            f64::from(a.hypot(b) / l),
+            self.even_hue * amount,
+            self.even_saturation * amount,
+            self.even_lightness * amount,
+            self.light,
         ]
         .map(|value| value as f32)
     }
@@ -401,24 +448,43 @@ pub struct Tool<'a> {
     pub problem: Option<&'static str>,
     /// To name the edits after.
     pub names: &'a [(&'static str, Color32)],
+    /// Whether the layer is for skin.
+    pub has_skin: bool,
+}
+
+/// What the user wants to pick.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    /// Start or stop clicking a color in the photo.
+    Click,
+    /// The typical color of the skin in the layer.
+    Skin,
 }
 
 impl Tool<'_> {
-    /// Returns whether to start or stop picking a color.
-    pub fn ui(self, ui: &mut Ui) -> bool {
+    pub fn ui(self, ui: &mut Ui) -> Option<Pick> {
         let dim = |text: &str| RichText::new(text).color(theme::text_dim()).size(11.0);
         let full = self.edits.is_full();
         let count = self.edits.count;
         *self.selected = (*self.selected).min(count.saturating_sub(1));
 
-        let mut pick = false;
-        ui.horizontal(|ui| {
-            let button = Button::new("Pick color").selected(self.picking);
-            pick = ui
-                .add_enabled(self.problem.is_none(), button)
-                .on_hover_text("Click a color in the photo (P)")
-                .on_disabled_hover_text(self.problem.unwrap_or_default())
-                .clicked();
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            let mut button = |ui: &mut Ui, button: Button, hint: &str, wanted: Pick| {
+                let button = ui
+                    .add_enabled(self.problem.is_none(), button)
+                    .on_hover_text(hint)
+                    .on_disabled_hover_text(self.problem.unwrap_or_default());
+                if button.clicked() {
+                    pick = Some(wanted);
+                }
+            };
+            let click = Button::new("Pick color").selected(self.picking);
+            button(ui, click, "Click a color in the photo (P)", Pick::Click);
+            if self.has_skin {
+                let hint = "Start with the typical color of the skin in this layer";
+                button(ui, Button::new("Pick skin"), hint, Pick::Skin);
+            }
             let add = Button::new("Add all colors");
             if ui
                 .add_enabled(!full, add)
@@ -484,6 +550,16 @@ impl Tool<'_> {
             own,
             own.lerp_to_gamma(Color32::WHITE, 0.5),
         ]));
+
+        ui.separator();
+        ui.label(dim("Make all colors of the range more like the picked one"));
+        for (value, name) in [
+            (&mut edit.even_hue, "Even hue"),
+            (&mut edit.even_saturation, "Even saturation"),
+            (&mut edit.even_lightness, "Even lightness"),
+        ] {
+            ui.add(SettingSlider::new(value, 0.0..=100.0, name));
+        }
 
         ui.separator();
         let mut removed = None;

@@ -26,7 +26,7 @@ use crate::{
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
     fill::Fill,
-    heal::{Method, Spot, Spots},
+    heal::{Finding, Method, Spot, Spots},
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
     lut::LutName,
     perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
@@ -315,7 +315,11 @@ fn parse_stroke(stroke: &Value) -> Option<Stroke> {
         let place = [pair("from")?, pair("size")?];
         let found = Found::parse(found.get("png")?.as_str()?, place)?;
         let erase = stroke.get("erase").and_then(Value::as_bool) == Some(true);
-        return Some(Stroke::from_found(Arc::new(found), erase));
+        let part = stroke.get("part").and_then(Value::as_str);
+        let mut parts = brush::Part::ALL.into_iter();
+        let part = parts.find(|known| part == Some(part_name(*known)));
+        let hidden = stroke.get("hidden").and_then(Value::as_bool) == Some(true);
+        return Some(Stroke::from_part(Arc::new(found), erase, part, hidden));
     }
     Stroke::parse(
         stroke.get("points")?.as_str()?,
@@ -326,13 +330,25 @@ fn parse_stroke(stroke: &Value) -> Option<Stroke> {
     )
 }
 
+fn part_name(part: brush::Part) -> &'static str {
+    match part {
+        brush::Part::Face => "face",
+        brush::Part::Body => "body",
+    }
+}
+
 fn stroke_to_json(stroke: &Stroke) -> Value {
     if let Some(found) = &stroke.found {
         let [from, size] = found.place();
-        return json!({
+        let mut json = json!({
             "found": {"png": found.text(), "from": from, "size": size},
             "erase": stroke.erase,
         });
+        if let Some(part) = stroke.part {
+            json["part"] = part_name(part).into();
+            json["hidden"] = stroke.hidden.into();
+        }
+        return json;
     }
     json!({
         "points": stroke.points_text(),
@@ -445,7 +461,11 @@ fn parse_spot(spot: &Value, objects: &Map<String, Value>) -> Option<Spot> {
             Some("copy") => Method::Copy,
             _ => Method::Heal,
         },
-        found: spot.get("found").and_then(Value::as_bool) == Some(true),
+        found: match spot.get("found") {
+            Some(Value::Bool(true)) => Some(Finding::Dust),
+            Some(Value::String(name)) if name == "blemish" => Some(Finding::Blemish),
+            _ => None,
+        },
         fill,
     }
     .limited()
@@ -463,7 +483,11 @@ fn spot_to_json(spot: &Spot) -> Value {
             Method::Copy => "copy",
             Method::Remove => "remove",
         },
-        "found": spot.found,
+        "found": match spot.found {
+            None => json!(false),
+            Some(Finding::Dust) => json!(true),
+            Some(Finding::Blemish) => json!("blemish"),
+        },
     });
     if let Some(fill) = &spot.fill {
         json["object"] = fill.id.clone().into();
@@ -547,6 +571,10 @@ fn parse_color_edits(value: &Value) -> ColorEdits {
             hue_shift: number("hue_shift").unwrap_or(0.0),
             saturation_shift: number("saturation_shift").unwrap_or(0.0),
             lightness: number("lightness").unwrap_or(0.0),
+            even_hue: number("even_hue").unwrap_or(0.0),
+            even_saturation: number("even_saturation").unwrap_or(0.0),
+            even_lightness: number("even_lightness").unwrap_or(0.0),
+            light: number("light").unwrap_or(0.0),
         };
         if edits.add(edit.limited()).is_none() {
             break;
@@ -569,6 +597,10 @@ fn color_edit_to_json(edit: &ColorEdit) -> Value {
         "hue_shift": edit.hue_shift,
         "saturation_shift": edit.saturation_shift,
         "lightness": edit.lightness,
+        "even_hue": edit.even_hue,
+        "even_saturation": edit.even_saturation,
+        "even_lightness": edit.even_lightness,
+        "light": edit.light,
     })
 }
 
@@ -1498,6 +1530,8 @@ mod tests {
                 hue_shift: -12.0,
                 inverted: true,
                 enabled: false,
+                even_hue: 60.0,
+                even_lightness: 5.0,
                 ..ColorEdit::around([0.6, 0.25, 0.08])
             };
             edits.values.color_edits.add(edit);
@@ -1547,6 +1581,9 @@ mod tests {
                 Stroke::parse("-100 0", 0.2, 0.0, 100.0, true),
                 Found::new(&[0, 0, 9, 0, 255, 0], [3, 2])
                     .map(|found| Stroke::from_found(Arc::new(found), true)),
+                Found::new(&[255, 0, 0, 0, 0, 0], [3, 2]).map(|found| {
+                    Stroke::from_part(Arc::new(found), false, Some(brush::Part::Body), true)
+                }),
             ];
             let brush = Shape::Brush(strokes.into_iter().flatten().collect());
             edits.layers.add(brush).unwrap();
@@ -1614,15 +1651,19 @@ mod tests {
                 softness: 20.0,
                 strength: 55.0,
                 method: Method::Copy,
-                found: false,
+                found: None,
                 fill: None,
             };
             let mut edits = Edits::default();
             edits.retouch.push(spot.clone());
             edits.retouch.push(Spot {
+                found: Some(Finding::Blemish),
+                ..spot.clone()
+            });
+            edits.retouch.push(Spot {
                 points: vec![[5, 6]],
                 method: Method::Heal,
-                found: true,
+                found: Some(Finding::Dust),
                 ..spot
             });
             save(photo, &edits).unwrap();

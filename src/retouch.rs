@@ -15,21 +15,26 @@ use eframe::egui::{
 };
 
 use crate::{
+    blemishes,
     fill::Fill,
     gpu::GpuPhoto,
     heal::{
-        FAINTEST, Method, Pixels, RADII, Small, Spot, Spots, UNITS, distance_to_path, to_units,
+        FAINTEST, Finding, Method, Pixels, RADII, Small, Spot, Spots, UNITS, distance_to_path,
+        to_units,
     },
-    layers::{Place, WHEEL_STEP, moves_photo},
+    layers::{Choice, Place, WHEEL_STEP, choose_person, moves_photo},
     remover::{Order, Target},
     retoucher::{DustCopier, is_dust},
     slider::SettingSlider,
+    smart::Smart,
     theme,
     viewer::Controls,
 };
 
 /// The dust that is still removed with a sensitivity of 0, in stops.
 const STRONGEST: f32 = 0.16;
+/// The same for blemishes, compared with the usual structure of the skin.
+const STRONGEST_BLEMISH: f32 = 8.0;
 /// Spots can be grabbed at least this far from their middle, in points.
 const GRAB: f32 = 8.0;
 /// Shorter movements are clicks, in points.
@@ -72,12 +77,29 @@ impl Screen<'_> {
 pub enum Action {
     Done,
     CopyDust,
-    /// Of the network that removes objects.
-    Download,
-    CancelDownload,
+    FindBlemishes,
+    /// What the user does about several people.
+    Choose(Choice),
+    /// Of networks.
+    Download(Smart),
+    CancelDownload(Smart),
 }
 
-/// Whether objects can be removed.
+/// How far the search for blemishes is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Search {
+    #[default]
+    Idle,
+    /// The user has asked for it.
+    Wanted,
+    Faces,
+    /// There are this many faces, and the user has to choose.
+    Choosing(usize),
+    /// Somebody has been chosen.
+    Skin,
+}
+
+/// Whether a network can be used, such as for removing objects.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Removing {
     #[default]
@@ -146,18 +168,27 @@ pub enum Section {
     Clone,
     /// Finds dust, and heals what the user clicks.
     Spots,
+    /// The same for pimples in faces.
+    Blemishes,
     /// By a neural network.
     Objects,
 }
 
 impl Section {
-    pub const ALL: [Self; 4] = [Self::Heal, Self::Clone, Self::Spots, Self::Objects];
+    pub const ALL: [Self; 5] = [
+        Self::Heal,
+        Self::Clone,
+        Self::Spots,
+        Self::Blemishes,
+        Self::Objects,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Heal => "Healing",
             Self::Clone => "Cloning",
             Self::Spots => "Spot removal",
+            Self::Blemishes => "Skin blemishes",
             Self::Objects => "AI object removal",
         }
     }
@@ -167,6 +198,7 @@ impl Section {
             Self::Heal => "Repairs pimples, scratches and other small flaws",
             Self::Clone => "Copies another place exactly as it is, for edges and patterns",
             Self::Spots => "Finds and removes dust, also in other photos",
+            Self::Blemishes => "Finds and removes pimples in faces, but not moles",
             Self::Objects => "Removes whole objects, and invents what is behind them",
         }
     }
@@ -198,8 +230,13 @@ pub struct Retouch {
     pub sensitivity: f64,
     /// Whether objects are painted over instead of selected.
     pub paints_objects: bool,
-    /// Set by the app.
+    /// The sensitivity for blemishes.
+    pub blemish_sensitivity: f64,
+    /// Set by the app, as is the next one.
     pub removing: Removing,
+    /// The same for finding people.
+    pub people: Removing,
+    pub search_blemishes: Search,
     /// All others are only about the current photo. A position in its list.
     selected: Option<usize>,
     /// Finds sources, once it is there.
@@ -212,7 +249,9 @@ pub struct Retouch {
     searching: bool,
     /// All dust in the photo with its strength, if the user has looked for it.
     dust: Option<Vec<(f32, Arc<Spot>)>>,
-    /// Which of that the user does not want to be removed.
+    /// The same for blemishes, maybe of several people.
+    blemishes: Option<Vec<(f32, Arc<Spot>)>>,
+    /// What was found, but the user does not want to be removed.
     dismissed: Vec<Arc<Spot>>,
     removal: Option<Removal>,
 }
@@ -225,7 +264,10 @@ impl Default for Retouch {
             brush: USUAL,
             sensitivity: USUAL_SENSITIVITY,
             paints_objects: false,
+            blemish_sensitivity: USUAL_SENSITIVITY,
             removing: Removing::Unavailable,
+            people: Removing::Unavailable,
+            search_blemishes: Search::Idle,
             selected: None,
             small: None,
             drag: None,
@@ -233,6 +275,7 @@ impl Default for Retouch {
             searches: 0,
             searching: false,
             dust: None,
+            blemishes: None,
             dismissed: Vec::new(),
             removal: None,
         }
@@ -248,7 +291,9 @@ impl Retouch {
             brush: self.brush,
             sensitivity: self.sensitivity,
             paints_objects: self.paints_objects,
+            blemish_sensitivity: self.blemish_sensitivity,
             removing: self.removing,
+            people: self.people,
             searches: self.searches,
             ..Default::default()
         };
@@ -261,6 +306,7 @@ impl Retouch {
         self.selected = None;
         self.drag = None;
         self.searching = false;
+        self.search_blemishes = Search::Idle;
     }
 
     /// The list was replaced, for example by undoing something.
@@ -278,6 +324,11 @@ impl Retouch {
         self.small.is_none()
     }
 
+    /// Finds sources for spots.
+    pub fn small(&self) -> Option<Arc<Small>> {
+        self.small.clone()
+    }
+
     pub fn set_small(&mut self, small: Arc<Small>) {
         self.small = Some(small);
     }
@@ -293,25 +344,56 @@ impl Retouch {
             return;
         }
         // Also what was found before, maybe with another sensitivity.
-        *spots = spots.get().iter().filter(|s| !s.found).cloned().collect();
-        self.dismissed.clear();
+        let is_dust = |spot: &Arc<Spot>| spot.found == Some(Finding::Dust);
+        *spots = (spots.get().iter())
+            .filter(|spot| !is_dust(spot))
+            .cloned()
+            .collect();
+        self.dismissed.retain(|spot| !is_dust(spot));
         self.dust = Some(dust);
         self.deselect();
-        self.apply_sensitivity(spots);
+        self.apply_sensitivity(spots, Finding::Dust);
+    }
+
+    /// Removes the blemishes that were found. What is known already stays, as it may belong to
+    /// somebody else, and is not in the photo any more.
+    pub fn use_blemishes(&mut self, found: Vec<(f32, Arc<Spot>)>, spots: &mut Spots) {
+        if self.search_blemishes != Search::Skin {
+            return;
+        }
+        self.search_blemishes = Search::Idle;
+        let known = self.blemishes.get_or_insert_default();
+        let old: Spots = known.iter().map(|(_, spot)| spot.clone()).collect();
+        known.extend(
+            (found.into_iter()).filter(|(_, spot)| {
+                !old.touch(&spot.path(), 0.0) && !spots.touch(&spot.path(), 0.0)
+            }),
+        );
+        self.deselect();
+        self.apply_sensitivity(spots, Finding::Blemish);
     }
 
     /// Adds or removes spots that were found, but never touches those of the user.
-    fn apply_sensitivity(&mut self, spots: &mut Spots) {
-        let Some(dust) = &self.dust else {
+    fn apply_sensitivity(&mut self, spots: &mut Spots, finding: Finding) {
+        let (all, sensitivity, strongest, faintest) = match finding {
+            Finding::Dust => (&self.dust, self.sensitivity, STRONGEST, FAINTEST),
+            Finding::Blemish => (
+                &self.blemishes,
+                self.blemish_sensitivity,
+                STRONGEST_BLEMISH,
+                blemishes::FAINTEST,
+            ),
+        };
+        let Some(all) = all else {
             return;
         };
-        let part = self.sensitivity as f32 / 100.0;
-        let weakest = STRONGEST * (FAINTEST / STRONGEST).powf(part);
+        let weakest = strongest * (faintest / strongest).powf(sensitivity as f32 / 100.0);
         let (wanted, unwanted): (Vec<_>, Vec<_>) =
-            dust.iter().partition(|(strength, _)| *strength >= weakest);
+            all.iter().partition(|(strength, _)| *strength >= weakest);
         let unwanted = unwanted.into_iter().map(|(_, spot)| spot.clone()).collect();
         let mut new = spots.without(&unwanted);
-        let own: Spots = new.get().iter().filter(|s| !s.found).cloned().collect();
+        let own = new.get().iter().filter(|spot| spot.found.is_none());
+        let own: Spots = own.cloned().collect();
         for (_, spot) in wanted {
             let is_known = new.get().contains(spot) || self.dismissed.contains(spot);
             if !is_known && !own.touch(&spot.path(), 0.0) {
@@ -324,10 +406,10 @@ impl Retouch {
         }
     }
 
-    /// Dust that the user changes or deletes does not come back.
+    /// Something found that the user changes or deletes does not come back.
     fn dismiss(&mut self, spots: &Spots, index: usize) {
         if let Some(spot) = spots.get().get(index)
-            && spot.found
+            && spot.found.is_some()
         {
             self.dismissed.push(spot.clone());
         }
@@ -650,7 +732,7 @@ impl Retouch {
         let (method, softness) = match self.brush.section {
             Section::Clone => (Method::Copy, self.brush.softness),
             // There is no slider for it.
-            Section::Spots => (Method::Heal, USUAL.softness),
+            Section::Spots | Section::Blemishes => (Method::Heal, USUAL.softness),
             _ => (Method::Heal, self.brush.softness),
         };
         let spot = Spot {
@@ -660,7 +742,7 @@ impl Retouch {
             softness,
             strength: 100.0,
             method,
-            found: false,
+            found: None,
             fill: None,
         };
         let source = small.sources(&spot, spots.get())[0];
@@ -911,6 +993,7 @@ impl Retouch {
                     {
                         *spots = Spots::default();
                         self.dust = None;
+                        self.blemishes = None;
                         self.dismissed.clear();
                         self.deselect();
                         self.stop_removal();
@@ -927,6 +1010,10 @@ impl Retouch {
                 let is_open = self.brush.section == section;
                 let is_busy = match section {
                     Section::Spots => self.searching,
+                    Section::Blemishes => {
+                        use Search::{Faces, Skin, Wanted};
+                        matches!(self.search_blemishes, Wanted | Faces | Skin)
+                    }
                     Section::Objects => self.removal.is_some(),
                     _ => false,
                 };
@@ -938,6 +1025,11 @@ impl Retouch {
                     Section::Spots => {
                         if self.dust_ui(ui, spots, can_copy) {
                             action = Some(Action::CopyDust);
+                        }
+                    }
+                    Section::Blemishes => {
+                        if let Some(wanted) = self.blemishes_ui(ui, spots) {
+                            action = Some(wanted);
                         }
                     }
                     Section::Objects => action = self.removal_ui(ui),
@@ -974,62 +1066,92 @@ impl Retouch {
     fn removal_ui(&mut self, ui: &mut Ui) -> Option<Action> {
         let dim = |text: &str| RichText::new(text).color(theme::text_dim());
         let wide = vec2(ui.available_width(), 26.0);
-        let mut action = None;
-        match self.removing {
-            Removing::Unavailable => {
-                ui.label(dim("Not available on this computer"));
-            }
-            Removing::Missing => {
-                ui.label(dim("The neural network for this must be downloaded once."));
-                if ui.add_sized(wide, Button::new("Download…")).clicked() {
-                    action = Some(Action::Download);
+        let action = network_ui(ui, self.removing, Smart::Remove);
+        if let Removing::Ready { slow } = self.removing {
+            ui.horizontal(|ui| {
+                let size = part_size(ui, 2);
+                for (name, paints, hint) in [
+                    ("Select", false, "Finds the object that you click"),
+                    ("Paint", true, "Removes everything that you paint over"),
+                ] {
+                    let button = Button::new(name).min_size(size);
+                    let button = button.selected(self.paints_objects == paints);
+                    if ui.add(button).on_hover_text(hint).clicked() {
+                        self.paints_objects = paints;
+                    }
                 }
+            });
+            ui.label(match self.paints_objects {
+                false => "Click an object, or drag a rectangle around it.",
+                true => "Paint over an object, and over its shadow.",
+            });
+            if self.paints_objects {
+                size_slider(ui, &mut self.brush.size);
             }
-            Removing::Downloading(part) => {
-                ui.label(format!("Downloading… {:.0} %", part * 100.0));
-                ui.add(ProgressBar::new(part).desired_height(6.0));
-                if ui.add_sized(wide, Button::new("Cancel")).clicked() {
-                    action = Some(Action::CancelDownload);
-                }
-            }
-            Removing::Ready { slow } => {
+            if self.removal.is_some() {
                 ui.horizontal(|ui| {
-                    let size = part_size(ui, 2);
-                    for (name, paints, hint) in [
-                        ("Select", false, "Finds the object that you click"),
-                        ("Paint", true, "Removes everything that you paint over"),
-                    ] {
-                        let button = Button::new(name).min_size(size);
-                        let button = button.selected(self.paints_objects == paints);
-                        if ui.add(button).on_hover_text(hint).clicked() {
-                            self.paints_objects = paints;
-                        }
-                    }
+                    ui.add(Spinner::new().size(14.0).color(theme::accent()));
+                    ui.label("Removing the object…");
                 });
-                ui.label(match self.paints_objects {
-                    false => "Click an object, or drag a rectangle around it.",
-                    true => "Paint over an object, and over its shadow.",
-                });
-                if self.paints_objects {
-                    size_slider(ui, &mut self.brush.size);
+                let stop = ui.add_sized(wide, Button::new("Stop"));
+                if stop.on_hover_text("Esc").clicked() {
+                    self.stop_removal();
                 }
-                if self.removal.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.add(Spinner::new().size(14.0).color(theme::accent()));
-                        ui.label("Removing the object…");
-                    });
-                    let stop = ui.add_sized(wide, Button::new("Stop"));
-                    if stop.on_hover_text("Esc").clicked() {
-                        self.stop_removal();
-                    }
-                }
-                if slow {
-                    ui.label(dim(
-                        "The graphics card cannot be used, so this takes some minutes.",
-                    ));
-                }
+            }
+            if slow {
+                ui.label(dim(
+                    "The graphics card cannot be used, so this takes some minutes.",
+                ));
             }
         }
+        action
+    }
+
+    fn blemishes_ui(&mut self, ui: &mut Ui, spots: &mut Spots) -> Option<Action> {
+        let mut action = network_ui(ui, self.people, Smart::Skin);
+        if let Search::Choosing(faces) = self.search_blemishes {
+            let choice = choose_person(ui, faces, "Look at all faces");
+            return choice.map(Action::Choose);
+        }
+        if matches!(self.people, Removing::Ready { .. }) {
+            let is_idle = self.search_blemishes == Search::Idle;
+            let find = Button::new(match is_idle {
+                true => "Find blemishes",
+                false => "Looking for blemishes…",
+            });
+            let can_find = self.small.is_some() && is_idle;
+            let wide = vec2(ui.available_width(), 26.0);
+            let hint = "Finds small, red places in the skin of a face, and removes them";
+            if (ui
+                .add_enabled_ui(can_find, |ui| ui.add_sized(wide, find))
+                .inner)
+                .on_hover_text(hint)
+                .clicked()
+            {
+                action = Some(Action::FindBlemishes);
+            }
+        }
+        let is_blemish = |spot: &&Arc<Spot>| spot.found == Some(Finding::Blemish);
+        let found = spots.get().iter().filter(is_blemish).count();
+        if self.blemishes.is_some() || found > 0 {
+            let text = match found {
+                0 => "No blemishes found".to_owned(),
+                found => format!("{} found and removed", count(found, "spot")),
+            };
+            ui.label(RichText::new(text).color(theme::accent()));
+        }
+        if self.blemishes.as_ref().is_some_and(|all| !all.is_empty()) {
+            let before = self.blemish_sensitivity;
+            ui.add(
+                SettingSlider::new(&mut self.blemish_sensitivity, 0.0..=100.0, "Sensitivity")
+                    .default(USUAL_SENSITIVITY),
+            );
+            if self.blemish_sensitivity != before {
+                self.apply_sensitivity(spots, Finding::Blemish);
+            }
+        }
+        ui.label("Click what is left to remove it as well. Right-click brings something back.");
+        size_slider(ui, &mut self.brush.size);
         action
     }
 
@@ -1051,7 +1173,8 @@ impl Retouch {
             self.searching = true;
             self.searches += 1;
         }
-        let found = spots.get().iter().filter(|spot| spot.found).count();
+        let is_found = |spot: &&Arc<Spot>| spot.found == Some(Finding::Dust);
+        let found = spots.get().iter().filter(is_found).count();
         if self.dust.is_some() || found > 0 {
             let text = match found {
                 0 => "No dust found".to_owned(),
@@ -1066,7 +1189,7 @@ impl Retouch {
                     .default(USUAL_SENSITIVITY),
             );
             if self.sensitivity != before {
-                self.apply_sensitivity(spots);
+                self.apply_sensitivity(spots, Finding::Dust);
             }
         }
         ui.label("Click what is left to remove it as well.");
@@ -1172,6 +1295,32 @@ fn count(count: usize, name: &str) -> String {
         1 => format!("1 {name}"),
         _ => format!("{count} {name}s"),
     }
+}
+
+/// Lets the user download a network, unless it is ready.
+fn network_ui(ui: &mut Ui, state: Removing, smart: Smart) -> Option<Action> {
+    let dim = |text: &str| RichText::new(text).color(theme::text_dim());
+    let wide = vec2(ui.available_width(), 26.0);
+    match state {
+        Removing::Unavailable => {
+            ui.label(dim("Not available on this computer"));
+        }
+        Removing::Missing => {
+            ui.label(dim("The neural network for this must be downloaded once."));
+            if ui.add_sized(wide, Button::new("Download…")).clicked() {
+                return Some(Action::Download(smart));
+            }
+        }
+        Removing::Downloading(part) => {
+            ui.label(format!("Downloading… {:.0} %", part * 100.0));
+            ui.add(ProgressBar::new(part).desired_height(6.0));
+            if ui.add_sized(wide, Button::new("Cancel")).clicked() {
+                return Some(Action::CancelDownload(smart));
+            }
+        }
+        Removing::Ready { .. } => {}
+    }
+    None
 }
 
 /// Shows the settings of a section only while it is open. Returns whether the user has
@@ -1423,7 +1572,7 @@ mod tests {
             softness: 20.0,
             strength: 100.0,
             method: Method::Heal,
-            found: true,
+            found: Some(Finding::Dust),
             fill: None,
         };
         (strength, Arc::new(spot))
@@ -1449,7 +1598,7 @@ mod tests {
         };
         let mut spots = Spots::default();
         spots.push(Spot {
-            found: false,
+            found: None,
             ..Spot::clone(&dust(10_000, 0.0).1)
         });
         let found = vec![
@@ -1471,10 +1620,46 @@ mod tests {
             (50.0, &[10_000, 20_000, 40_000]),
         ] {
             tool.sensitivity = sensitivity;
-            tool.apply_sensitivity(&mut spots);
+            tool.apply_sensitivity(&mut spots, Finding::Dust);
             assert_eq!(places(&spots), expected);
         }
         assert_eq!(spots.get()[1].strength, 50.0);
+    }
+
+    #[test]
+    fn blemishes_of_several_people_add_up_and_leave_dust_alone() {
+        let blemish = |x: i32, strength: f32| {
+            let spot = Spot {
+                found: Some(Finding::Blemish),
+                ..Spot::clone(&dust(x, 0.0).1)
+            };
+            (strength, Arc::new(spot))
+        };
+        let mut tool = Retouch {
+            searching: true,
+            search_blemishes: Search::Skin,
+            ..Default::default()
+        };
+        let mut spots = Spots::default();
+        tool.use_dust(vec![dust(10_000, 0.9)], &mut spots);
+        tool.use_blemishes(vec![blemish(20_000, 9.0), blemish(30_000, 3.0)], &mut spots);
+        assert_eq!(places(&spots), [10_000, 20_000]);
+        // Nobody waits for these.
+        tool.use_blemishes(vec![blemish(60_000, 9.0)], &mut spots);
+        assert_eq!(places(&spots), [10_000, 20_000]);
+        // Somebody else, and one that is known already.
+        tool.search_blemishes = Search::Skin;
+        tool.use_blemishes(vec![blemish(40_000, 5.0), blemish(30_050, 9.0)], &mut spots);
+        assert_eq!(places(&spots), [10_000, 20_000, 40_000]);
+        // One is a mole.
+        tool.delete(&mut spots, 1);
+        tool.blemish_sensitivity = 100.0;
+        tool.apply_sensitivity(&mut spots, Finding::Blemish);
+        assert_eq!(places(&spots), [10_000, 40_000, 30_000]);
+        // Another search for dust keeps them.
+        tool.searching = true;
+        tool.use_dust(Vec::new(), &mut spots);
+        assert_eq!(places(&spots), [40_000, 30_000]);
     }
 
     #[test]

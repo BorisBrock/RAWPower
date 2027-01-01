@@ -24,7 +24,7 @@ use std::{
 
 use crate::{
     brush::{Raster, Strokes},
-    color_editor::{MAX_EDITS, SHADER_TABLE},
+    color_editor::{MAX_EDITS, SHADER_TABLE, SHADER_VALUES},
     curve::{self, STEPS},
     denoise::Image,
     heal::{History, Pixels},
@@ -74,7 +74,7 @@ const TABLE_WIDTH: usize = STEPS + SHADER_TABLE / 4;
 pub const MASK_SIZE: usize = 2048;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12);
+const _: () = assert!(SHADER_VALUES == 16 && SHADER_TABLE == MAX_EDITS * SHADER_VALUES);
 /// Size of the small copy that is read back for the histogram. If it was much smaller, small
 /// white areas would be mixed with what is around them. Its rows need no filling up, see
 /// `row_bytes`.
@@ -92,7 +92,7 @@ const EXPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Size of the area whose average is the picked color. Its rows need no filling up.
-const PICKED: [u32; 2] = [16, 16];
+pub const PICKED: [u32; 2] = [16, 16];
 /// Size of the small copy for `Renderer::measure`. Its rows need no filling up either.
 const MEASURED: [u32; 2] = [64, 48];
 
@@ -1832,7 +1832,14 @@ impl GpuPhoto {
                 }
                 None => {
                     let place = place.map_or(0.0, |(_, place)| *place as f32);
-                    ([place, 0.0, 0.0], [0.0; 3], 0.0, 2.0)
+                    let face = match &layer.mask.shape {
+                        Shape::Brush(strokes) => strokes.face(),
+                        _ => None,
+                    };
+                    let [middle, reach] = face.unwrap_or_default();
+                    // In the order of `factors` and `offsets`.
+                    let (x, y) = ([place, middle[0], reach[1]], [middle[1], reach[0], 0.0]);
+                    (x, y, 0.0, 2.0)
                 }
             };
             let opacity = if layer.visible {

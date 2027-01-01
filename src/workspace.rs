@@ -31,6 +31,8 @@ pub struct Workspace {
     pub retouch: retouch::Brush,
     /// Of the search for dust.
     pub sensitivity: f64,
+    /// Of the search for blemishes.
+    pub blemishes: f64,
 }
 
 impl Default for Workspace {
@@ -43,6 +45,7 @@ impl Default for Workspace {
             brush: brush::Brush::default(),
             retouch: retouch::USUAL,
             sensitivity: retouch::USUAL_SENSITIVITY,
+            blemishes: retouch::USUAL_SENSITIVITY,
         }
     }
 }
@@ -104,6 +107,7 @@ impl Workspace {
                     Some("Heal") => Section::Heal,
                     Some("Copy") => Section::Clone,
                     Some("Spots") => Section::Spots,
+                    Some("Blemishes") => Section::Blemishes,
                     Some("Remove") => Section::Objects,
                     _ => usual.retouch.section,
                 },
@@ -111,6 +115,7 @@ impl Workspace {
                 softness: percent("/retouch/softness", usual.retouch.softness),
             },
             sensitivity: percent("/retouch/sensitivity", usual.sensitivity),
+            blemishes: percent("/retouch/blemishes", usual.blemishes),
         }
     }
 
@@ -134,11 +139,13 @@ impl Workspace {
                     Section::Heal => "Heal",
                     Section::Clone => "Copy",
                     Section::Spots => "Spots",
+                    Section::Blemishes => "Blemishes",
                     Section::Objects => "Remove",
                 },
                 "size": self.retouch.size,
                 "softness": self.retouch.softness,
                 "sensitivity": self.sensitivity,
+                "blemishes": self.blemishes,
             },
         })
     }

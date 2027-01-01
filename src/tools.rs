@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 
 use crate::{
     brush::Brush,
-    color_editor::{self, ColorEdits},
+    brush::Part,
+    color_editor::{self, ColorEdits, Pick},
     crop::{Crop, CropTool},
     curve::{self, Curve, Curves},
     denoise::Status,
@@ -30,7 +31,7 @@ use crate::{
     heal::Spots,
     histogram::{self, Clipping, Counts},
     info::{Info, Row},
-    layers::{self, Added, BACKGROUND, LayerId, Layers, List, Stack},
+    layers::{self, Added, BACKGROUND, Choice, LayerId, Layers, List, Stack},
     lens::Source,
     lut::{LutName, Luts},
     picker::Picking,
@@ -436,8 +437,8 @@ pub const BRIGHTNESS: usize = 1;
 pub const CONTRAST: usize = 2;
 pub const HIGHLIGHTS: usize = 3;
 pub const SHADOWS: usize = 4;
-const TEMPERATURE: usize = 5;
-const TINT: usize = 6;
+pub const TEMPERATURE: usize = 5;
+pub const TINT: usize = 6;
 pub const VIBRANCE: usize = 7;
 pub const SATURATION: usize = 8;
 pub const WHITES: usize = 9;
@@ -469,6 +470,13 @@ pub const TEXTURE: usize = 72;
 pub const GLOW: usize = 73;
 pub const TONE_MAPPING: usize = 74;
 pub const TONE_DETAIL: usize = 75;
+pub const SMOOTHNESS: usize = 76;
+pub const SMOOTH_SIZE: usize = 77;
+pub const WRINKLES: usize = 78;
+/// The size of a face without `SMOOTH_SIZE`, as a part of the long edge of the photo, and how many
+/// times larger it is at the end of the slider. Also in the shader.
+const FACE: f64 = 0.25;
+const FACE_RANGE: f64 = 8.0;
 const GRADING_SETTINGS: [usize; 14] = [
     53,
     54,
@@ -502,7 +510,7 @@ pub const NEW_HDR: f64 = 75.0;
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 76] = [
+pub const SETTINGS: [Setting; 79] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -637,6 +645,17 @@ pub const SETTINGS: [Setting; 76] = [
     Setting::amount("glow", "Intensity", ""),
     Setting::amount("tone_mapping", "Strength", "compress range"),
     Setting::percent("tone_mapping_detail", "Details", "local contrast structure"),
+    Setting::amount(
+        "smoothness",
+        "Smoothness",
+        "face portrait blotches even natural soft",
+    ),
+    Setting::percent("smoothness_size", "Face size", "scale"),
+    Setting::amount(
+        "wrinkles",
+        "Soften wrinkles",
+        "face portrait lines folds age younger forehead eyes",
+    ),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -716,6 +735,12 @@ impl<I: SliceIndex<[f64]>> IndexMut<I> for Values {
     fn index_mut(&mut self, index: I) -> &mut I::Output {
         &mut self.settings[index]
     }
+}
+
+/// `SMOOTH_SIZE` for a face, whose size is a part of the long edge of the photo.
+pub fn smooth_size(face: f32) -> f64 {
+    let size = 100.0 * (f64::from(face.max(1e-6)) / FACE).log(FACE_RANGE);
+    size.round().clamp(-100.0, 100.0)
 }
 
 pub fn shader_values(values: &Values) -> [f32; SETTINGS.len()] {
@@ -989,7 +1014,7 @@ const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// layout of the panel.
 const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
 
-const TOOLS: [Tool; 23] = [
+const TOOLS: [Tool; 24] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -1072,6 +1097,14 @@ const TOOLS: [Tool; 23] = [
         "dehaze fog mist local contrast structure",
         Content::Settings(&[TEXTURE, CLARITY, DEHAZE]),
     ),
+    Tool::new(
+        "Smooth skin",
+        Tab::Detail,
+        true,
+        "face portrait retouch beauty blemish pimple redness complexion",
+        Content::Settings(&[SMOOTHNESS, WRINKLES, SMOOTH_SIZE]),
+    )
+    .hint("Evens out blotches and softens wrinkles, but keeps pores. Best in a layer for skin"),
     Tool::new(
         "Sharpening",
         Tab::Detail,
@@ -1204,7 +1237,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 24] = [
+const AGENT_NOTES: [(&str, &str); 27] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1227,6 +1260,18 @@ const AGENT_NOTES: [(&str, &str); 24] = [
         "Only fine details; negative smooths skin, best in a layer",
     ),
     ("clarity", "Local contrast; negative is softer"),
+    (
+        "smoothness",
+        "Evens out blotches of skin, but keeps pores and wrinkles. Only in a layer for skin",
+    ),
+    (
+        "smoothness_size",
+        "Set by the app for the size of the face. Only with smoothness or wrinkles",
+    ),
+    (
+        "wrinkles",
+        "Makes wrinkles less deep, but never removes them. Only in a layer for skin",
+    ),
     ("dehaze", "Positive removes haze"),
     (
         "denoise",
@@ -1315,6 +1360,8 @@ pub struct PanelPhoto<'a> {
     pub luts: &'a Luts,
     /// Why there can be no smart masks at the moment.
     pub smart_problem: Option<&'static str>,
+    /// While the user has to choose a person in the photo: how many faces there are.
+    pub choosing: Option<usize>,
     /// What the user is picking in the photo.
     pub picking: Option<Picking>,
     /// Why no color can be picked at the moment.
@@ -1439,6 +1486,10 @@ pub enum Request {
     /// Needs a neural network, and maybe a download.
     Smart(Smart),
     CancelSmart,
+    /// A layer for the skin of all people.
+    Everyone,
+    /// Pick the typical color of the skin in the selected layer.
+    PickSkin,
     /// Choose files first.
     ImportLuts,
 }
@@ -1769,6 +1820,14 @@ impl ToolsPanel {
             if layers::smart_status(ui, photo.smart) {
                 request = Some(Request::CancelSmart);
             }
+            if let Some(faces) = photo.choosing {
+                let everyone = "The same layers for all people";
+                match layers::choose_person(ui, faces, everyone) {
+                    Some(Choice::Everyone) => request = Some(Request::Everyone),
+                    Some(Choice::Cancel) => request = Some(Request::CancelSmart),
+                    None => {}
+                }
+            }
             if !self.layers_open {
                 return;
             }
@@ -1901,6 +1960,13 @@ impl ToolsPanel {
                 curve_content(ui, &mut photo.values.curves, &mut self.curve_color);
             }
             (Content::ColorEditor, Shown::All) => {
+                let layer = photo.layers.find(photo.layer);
+                let has_skin = layer.is_some_and(|layer| match &layer.mask.shape {
+                    layers::Shape::Brush(strokes) => {
+                        Part::ALL.iter().any(|part| strokes.shows(*part).is_some())
+                    }
+                    _ => false,
+                });
                 let editor = color_editor::Tool {
                     edits: &mut photo.values.color_edits,
                     selected: &mut self.color_edit,
@@ -1908,9 +1974,12 @@ impl ToolsPanel {
                     picking: photo.picking == Some(Picking::Color),
                     problem: photo.pick_problem,
                     names: &MIXER_COLORS,
+                    has_skin,
                 };
-                if editor.ui(ui) {
-                    return Some(Request::Pick(Picking::Color));
+                match editor.ui(ui) {
+                    Some(Pick::Click) => return Some(Request::Pick(Picking::Color)),
+                    Some(Pick::Skin) => return Some(Request::PickSkin),
+                    None => {}
                 }
             }
             (Content::Lut(_), Shown::All) => {

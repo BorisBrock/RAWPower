@@ -1,6 +1,6 @@
 //! Masks that neural networks find: the subject of a photo, its sky, or what the user clicks.
 //!
-//! BiRefNet finds the subject, and EfficientSAM3 the sky. SAM first looks at the whole photo, and then finds the object
+//! BiRefNet finds the subject, and EfficientSAM3 the sky. For skin, see `people`. SAM first looks at the whole photo, and then finds the object
 //! at a place or in a rectangle within a moment. Rectangles work much better for large things,
 //! as a place could also mean a part of them. All work with small pictures, so the edges of their masks are
 //! adapted to a larger one afterwards. The networks are downloaded once the user agrees.
@@ -21,15 +21,21 @@ use ort::value::Tensor;
 use rayon::prelude::*;
 
 use crate::{
-    brush::{Found, Raster},
+    blemishes::Blemish,
+    brush::{Found, Part, Raster},
+    eyes,
     fill::{Fill, Marked},
     gpu::{Corners, GpuPhoto, MASK_SIZE, Renderer},
-    heal::distance_to_path,
+    heal::{self, Finding, Small, Spot, distance_to_path},
     layers::LayerId,
     local::blur,
     network::{Download, Engine, Model, Runner, Source},
+    people::{self, Eyes, Face, People, Skin, Who},
     remover::{self, Order, Remover, Target},
-    tools::{DISTORTION_OFF, Values},
+    tools::{
+        CLARITY, DISTORTION_OFF, EXPOSURE, NEWEST_VERSION, SATURATION, TEMPERATURE, TINT, UNEDITED,
+        Values, balance,
+    },
 };
 
 /// Width and height of the pictures for BiRefNet and SAM. They are stretched to it.
@@ -81,6 +87,8 @@ const CLEAR: [f32; 2] = [0.1, 0.9];
 const CONTRAST: f32 = 2e-4;
 /// If less of the photo is covered, there is no subject or sky.
 const LEAST: f32 = 2e-4;
+/// The same for skin, as faces in groups can be small.
+const LEAST_SKIN: f32 = 1e-5;
 /// This much around a selected object is replaced as well, as a part of the long edge. The mask
 /// is not more exact.
 const MARGIN: f64 = 0.0065;
@@ -174,6 +182,10 @@ pub enum Smart {
     Surroundings,
     /// A layer for the sky.
     Sky,
+    /// A layer for the skin of a person, whom the user may have to choose.
+    Skin,
+    /// Layers for the parts of the eyes, also of a person.
+    Eyes,
     /// A layer for objects that the user clicks.
     Object,
     /// The same for the layer that is selected.
@@ -184,13 +196,22 @@ pub enum Smart {
 
 impl Smart {
     /// Those that add a layer.
-    pub const LAYERS: [Self; 4] = [Self::Subject, Self::Surroundings, Self::Sky, Self::Object];
+    pub const LAYERS: [Self; 6] = [
+        Self::Subject,
+        Self::Surroundings,
+        Self::Sky,
+        Self::Skin,
+        Self::Eyes,
+        Self::Object,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Subject => "Subject",
             Self::Surroundings => "Surroundings",
             Self::Sky => "Sky",
+            Self::Skin => "Skin",
+            Self::Eyes => "Eyes",
             Self::Object | Self::Click => "Object",
             Self::Remove => "Remove",
         }
@@ -202,6 +223,8 @@ impl Smart {
             Self::Subject => "Subject auto-detection",
             Self::Surroundings => "Surroundings auto-detection",
             Self::Sky => "Sky auto-detection",
+            Self::Skin => "Skin auto-detection",
+            Self::Eyes => "Eyes auto-detection",
             Self::Object | Self::Click => "Assisted object selection",
             Self::Remove => "Object removal",
         }
@@ -212,6 +235,8 @@ impl Smart {
             Self::Subject => "Find what is in the foreground",
             Self::Surroundings => "Find everything behind the subject",
             Self::Sky => "Find the sky, without what stands in front of it",
+            Self::Skin => "Find the skin of a person, without eyes, brows and lips",
+            Self::Eyes => "Brighten the irises, the white of the eyes, and dark circles below them",
             Self::Object | Self::Click => {
                 "Click things in the photo, or drag a rectangle around them"
             }
@@ -221,7 +246,10 @@ impl Smart {
 
     /// Without clicks.
     pub fn is_automatic(self) -> bool {
-        matches!(self, Self::Subject | Self::Surroundings | Self::Sky)
+        matches!(
+            self,
+            Self::Subject | Self::Surroundings | Self::Sky | Self::Skin | Self::Eyes
+        )
     }
 
     /// For the question before the download.
@@ -240,6 +268,13 @@ impl Smart {
                 megabytes: 215,
                 license: "Apache 2.0 and SAM License",
                 page: "https://huggingface.co/Simon7108528/EfficientSAM3",
+            },
+            Self::Skin | Self::Eyes => &Network {
+                name: "MediaPipe, with YuNet for faces",
+                task: "Finding skin and eyes",
+                megabytes: 22,
+                license: "Apache 2.0 and MIT",
+                page: "https://github.com/google-ai-edge/mediapipe",
             },
             Self::Object | Self::Click => &Network {
                 name: "SAM 2.1 small",
@@ -299,13 +334,46 @@ pub enum Wish {
     /// A whole layer, for something that `is_automatic`.
     Layer(Smart),
     Object(Click),
+    /// The skin of somebody, once `Smart::Skin` has found the faces.
+    Skin(Who),
+    /// The same for the eyes.
+    Eyes(Who),
+    /// Only the faces, to look for blemishes.
+    Faces,
+    /// Those of somebody, and what finds sources for them.
+    Blemishes(Who, Arc<Small>),
     Remove(Order),
 }
 
 pub enum Outcome {
     Mask(Arc<Found>),
+    Faces(Vec<Face>),
+    /// The parts that were found, and whether they should be shown.
+    /// Then `Skin::face_size`.
+    Skin(Vec<(Part, Arc<Found>, bool)>, Option<f32>),
+    /// From the lowest to the highest.
+    Eyes(Vec<EyeLayer>),
+    /// Spots that remove them, and how strong they are, the strongest first.
+    Blemishes(Vec<(f32, Arc<Spot>)>),
     Fill(Arc<Fill>),
 }
+
+/// A layer for a part of the eyes, and what it does.
+pub struct EyeLayer {
+    pub name: &'static str,
+    pub found: Arc<Found>,
+    pub values: Values,
+}
+
+/// What these layers do is meant to be too strong, so that their opacity can go both ways.
+pub const EYES_OPACITY: f64 = 50.0;
+const IRISES: [(usize, f64); 3] = [(EXPOSURE, 0.9), (SATURATION, 40.0), (CLARITY, 30.0)];
+const WHITES: [(usize, f64); 2] = [(EXPOSURE, 0.5), (SATURATION, -60.0)];
+/// How dark the circles are, in stops: at least this, or there is nothing to see, and how much of
+/// it is corrected at most.
+const DARK: [f32; 2] = [0.06, 0.8];
+/// How much their color is corrected at most. In deep shadows, it is not exact.
+const MOST_COLOR: f64 = 8.0;
 
 struct Job {
     path: PathBuf,
@@ -347,6 +415,7 @@ pub struct MaskFinder {
     ctx: Context,
     subject: Download,
     sky: Download,
+    skin: Download,
     object: Download,
     removal: Download,
     shared: Arc<Shared>,
@@ -373,6 +442,7 @@ impl MaskFinder {
             ctx: ctx.clone(),
             subject: download(&SUBJECT),
             sky: download(&SKY),
+            skin: download(&people::FILES),
             object: download(&OBJECT),
             // Also needs the mask of the object.
             removal: download(&[&OBJECT[..], &remover::FILES].concat()),
@@ -387,6 +457,7 @@ impl MaskFinder {
         match smart {
             Smart::Subject | Smart::Surroundings => &self.subject,
             Smart::Sky => &self.sky,
+            Smart::Skin | Smart::Eyes => &self.skin,
             Smart::Object | Smart::Click => &self.object,
             Smart::Remove => &self.removal,
         }
@@ -417,7 +488,7 @@ impl MaskFinder {
 
     /// Without the removal of objects, which is not in this panel.
     pub fn status(&self) -> Status {
-        for download in [&self.subject, &self.sky, &self.object] {
+        for download in [&self.subject, &self.sky, &self.skin, &self.object] {
             if let Model::Downloading(progress) = download.model() {
                 return Status::Downloading(progress);
             }
@@ -425,6 +496,8 @@ impl MaskFinder {
         let state = self.shared.lock();
         let layer = |job: &Job| match job.wish {
             Wish::Layer(smart) => Some(smart),
+            Wish::Skin(_) => Some(Smart::Skin),
+            Wish::Eyes(_) => Some(Smart::Eyes),
             _ => None,
         };
         match state.jobs.iter().find_map(layer) {
@@ -470,6 +543,7 @@ impl MaskFinder {
     pub fn cancel(&mut self) {
         self.subject.cancel();
         self.sky.cancel();
+        self.skin.cancel();
         self.object.cancel();
         self.leave_photo();
     }
@@ -565,6 +639,7 @@ struct View {
     guide: Vec<f32>,
     subject: Option<Option<Arc<Found>>>,
     sky: Option<Option<Arc<Found>>>,
+    faces: Option<Vec<Face>>,
     /// What SAM knows about it: three lists of numbers, and their shapes.
     features: Option<Vec<Feature>>,
 }
@@ -579,6 +654,7 @@ struct Networks {
     sky: Runner,
     /// Finds the sky in what the other one has seen.
     sky_decoder: Runner,
+    people: People,
     remover: Remover,
     /// The last photo.
     view: Option<View>,
@@ -594,6 +670,7 @@ impl Networks {
             decoder: runner(true),
             sky: runner(false),
             sky_decoder: runner(false),
+            people: People::new(&engine, folder),
             remover: Remover::new(&engine, folder),
             view: None,
         }
@@ -609,6 +686,16 @@ impl Networks {
     ) -> Result<Option<Outcome>, String> {
         let order = match wish {
             Wish::Remove(order) => order,
+            Wish::Layer(Smart::Skin | Smart::Eyes) | Wish::Faces => {
+                let faces = self.faces(renderer, photo, values)?;
+                return Ok(Some(Outcome::Faces(faces)));
+            }
+            Wish::Skin(who) => return self.skin(renderer, photo, values, *who),
+            Wish::Eyes(who) => return self.eyes(renderer, photo, values, *who),
+            Wish::Blemishes(who, small) => {
+                let found = self.blemishes(renderer, photo, values, *who, small)?;
+                return Ok(Some(Outcome::Blemishes(found)));
+            }
             _ => {
                 let found = self.find_mask(renderer, photo, values, wish)?;
                 return Ok(found.map(Outcome::Mask));
@@ -651,6 +738,96 @@ impl Networks {
         }
         let fill = (self.remover).remove(pixels, &marked, photo.flips(), order.id, is_stopped)?;
         Ok(fill.map(|fill| Outcome::Fill(Arc::new(fill))))
+    }
+
+    fn faces(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+    ) -> Result<Vec<Face>, String> {
+        if let Some(faces) = &self.view(renderer, photo, values)?.faces {
+            return Ok(faces.clone());
+        }
+        let picture = |corners: Corners, side: usize| {
+            renderer.picture(photo, corners, &values.into(), [side as u32; 2])
+        };
+        let faces = self.people.faces(photo.size(), &picture)?;
+        self.view(renderer, photo, values)?.faces = Some(faces.clone());
+        Ok(faces)
+    }
+
+    fn skin(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+        who: Who,
+    ) -> Result<Option<Outcome>, String> {
+        let faces = self.faces(renderer, photo, values)?;
+        let size = self.view(renderer, photo, values)?.size;
+        let picture = |corners: Corners, side: usize| {
+            renderer.picture(photo, corners, &values.into(), [side as u32; 2])
+        };
+        let skin = (self.people).skin(photo.size(), &picture, &faces, who, size)?;
+        let view = self.view(renderer, photo, values)?;
+        Ok(skin.and_then(|skin| {
+            let face_size = skin.face_size;
+            Some(Outcome::Skin(view.skin(skin)?, face_size))
+        }))
+    }
+
+    fn eyes(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+        who: Who,
+    ) -> Result<Option<Outcome>, String> {
+        let faces = self.faces(renderer, photo, values)?;
+        let size = self.view(renderer, photo, values)?.size;
+        let picture = |corners: Corners, side: usize| {
+            renderer.picture(photo, corners, &values.into(), [side as u32; 2])
+        };
+        let eyes = (self.people).eyes(photo.size(), &picture, &faces, who, size)?;
+        let layers = eyes.map(|eyes| eye_layers(eyes, size)).unwrap_or_default();
+        Ok((!layers.is_empty()).then_some(Outcome::Eyes(layers)))
+    }
+
+    fn blemishes(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+        who: Who,
+        small: &Small,
+    ) -> Result<Vec<(f32, Arc<Spot>)>, String> {
+        let faces = self.faces(renderer, photo, values)?;
+        let picture = |corners: Corners, side: usize| {
+            renderer.picture(photo, corners, &values.into(), [side as u32; 2])
+        };
+        let size = photo.size();
+        let (mut found, searched) = (self.people).blemishes(size, &picture, &faces, who)?;
+        found.sort_by(|a, b| b.strength.total_cmp(&a.strength));
+        let corrected = values[DISTORTION_OFF] == 0.0;
+        let place = |one: &Blemish| {
+            let at = [one.place[0] / size.x, one.place[1] / size.y].map(f64::from);
+            let radius = f64::from(one.radius / size.max_elem());
+            (photo.to_sensor(at, corrected), radius)
+        };
+        let places: Vec<_> = found.iter().map(place).collect();
+        // A fold or a nostril would be copied into the skin.
+        let is_skin = |place: [f64; 2], radius: f64| {
+            let at = photo.on_photo(place, corrected);
+            let at = [at[0] as f32 * size.x, at[1] as f32 * size.y];
+            let radius = radius as f32 * size.max_elem();
+            searched.iter().any(|face| face.is_skin(at, radius))
+        };
+        let spots = heal::remove_places(&places, Finding::Blemish, small, is_skin);
+        let strengths = found.iter().map(|one| one.strength);
+        Ok((strengths.zip(spots))
+            .filter_map(|(strength, spot)| Some((strength, spot?)))
+            .collect())
     }
 
     fn picture(
@@ -792,7 +969,7 @@ impl Networks {
                 let mask = self.object_mask(renderer, photo, values, click.corners)?;
                 Ok(self.view(renderer, photo, values)?.finish(&mask))
             }
-            Wish::Prepare | Wish::Remove(_) => {
+            _ => {
                 self.look(renderer, photo, values)?;
                 Ok(None)
             }
@@ -800,15 +977,54 @@ impl Networks {
     }
 }
 
+/// Without those that would do nothing.
+fn eye_layers(eyes: Eyes, size: [usize; 2]) -> Vec<EyeLayer> {
+    let layer = |name: &'static str, mask: &[f32], values: Values| {
+        let pixels: Vec<u8> = mask.iter().map(|v| (v * 255.0 + 0.5) as u8).collect();
+        let found = Arc::new(Found::new(&pixels, size)?);
+        Some(EyeLayer {
+            name,
+            found,
+            values,
+        })
+    };
+    let edited = |edits: &[(usize, f64)]| {
+        let mut values = UNEDITED;
+        edits.iter().for_each(|(i, value)| values[*i] = *value);
+        values
+    };
+    let darkest = eyes::darkest(&eyes.circles);
+    let circles = (darkest >= DARK[0]).then(|| {
+        // The darker it is, the more the mask covers, so that all becomes as bright as the cheek.
+        let darkest = darkest.min(DARK[1]);
+        let mask: Vec<f32> = (eyes.circles.iter().map(|v| (v / darkest).min(1.0))).collect();
+        let mut values = edited(&[(EXPOSURE, (f64::from(darkest) * 100.0).round() / 100.0)]);
+        // The color that the circles have on their own.
+        if let Some(balance) = balance(eyes.tone.map(|v| 0.18 * v.exp2()), NEWEST_VERSION) {
+            balance.apply(&mut values);
+            // Dark circles are bluish or purple. The other way round, the cheek is just red.
+            values[TEMPERATURE] = values[TEMPERATURE].clamp(0.0, MOST_COLOR);
+            values[TINT] = values[TINT].clamp(-MOST_COLOR, 0.0);
+        }
+        layer("Dark circles", &mask, values)
+    });
+    let all = [
+        circles.flatten(),
+        layer("Eye whites", &eyes.whites, edited(&WHITES)),
+        layer("Irises", &eyes.irises, edited(&IRISES)),
+    ];
+    all.into_iter().flatten().collect()
+}
+
 /// For the errors of ONNX Runtime.
-fn numbers(value: &ort::value::DynValue) -> Result<(Vec<usize>, &[f32]), String> {
+pub fn numbers(value: &ort::value::DynValue) -> Result<(Vec<usize>, &[f32]), String> {
     let (shape, values) = value
         .try_extract_tensor::<f32>()
         .map_err(|e| e.to_string())?;
     Ok((shape.iter().map(|v| *v as usize).collect(), values))
 }
 
-fn is_valid(values: &[f32], count: usize) -> Result<(), String> {
+pub fn is_valid(values: &[f32], count: usize) -> Result<(), String> {
     let is_valid = values.len() == count && values.iter().all(|v| v.is_finite());
     is_valid.then_some(()).ok_or("invalid result".to_owned())
 }
@@ -970,7 +1186,7 @@ fn likely(value: f32) -> f32 {
 }
 
 /// From 0 at the first limit to 1 at the second one.
-fn ramp(value: f32, [low, high]: [f32; 2]) -> f32 {
+pub fn ramp(value: f32, [low, high]: [f32; 2]) -> f32 {
     ((value - low) / (high - low)).clamp(0.0, 1.0)
 }
 
@@ -1069,6 +1285,7 @@ impl View {
             guide: picture(size)?.chunks_exact(4).map(brightness).collect(),
             subject: None,
             sky: None,
+            faces: None,
             features: None,
         })
     }
@@ -1194,6 +1411,42 @@ impl View {
         (0..width * height).into_par_iter().map(pixel).collect()
     }
 
+    /// The face and the body as masks of their own. Together, they cover all of the skin: where one
+    /// of them ends, the other one starts without a seam.
+    fn skin(&self, skin: Skin) -> Option<Vec<(Part, Arc<Found>, bool)>> {
+        let width = self.size[0];
+        // The edges are not known more exactly than this.
+        let [face, body] = skin.blocks.map(|block| (1.5 * block).clamp(1.0, 40.0));
+        let clear = |v: &f32| ramp(*v, CLEAR);
+        let face: Vec<f32> = follow(&self.guide, skin.face, width, face)
+            .par_iter()
+            .map(clear)
+            .collect();
+        let body = follow(&self.guide, skin.body, width, body);
+        let body: Vec<f32> = (body.par_iter().zip(&face))
+            .map(|(body, face)| {
+                // Both add up like two strokes of a brush.
+                let all = (clear(body) + face).min(1.0);
+                if *face < 0.999 {
+                    (all - face) / (1.0 - face)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let parts = [(Part::Face, face, true), (Part::Body, body, skin.with_body)];
+        let found = parts.into_iter().filter_map(|(part, mask, shown)| {
+            let covered = mask.iter().filter(|v| **v > 0.5).count();
+            if (covered as f32) < LEAST_SKIN * mask.len() as f32 {
+                return None;
+            }
+            let pixels: Vec<u8> = mask.iter().map(|v| (v * 255.0 + 0.5) as u8).collect();
+            Some((part, Arc::new(Found::new(&pixels, self.size)?), shown))
+        });
+        let found: Vec<_> = found.collect();
+        found.iter().any(|(.., shown)| *shown).then_some(found)
+    }
+
     fn has_enough(&self, mask: &[f32]) -> bool {
         let covered = mask.iter().filter(|v| **v > 0.5).count();
         covered as f32 >= LEAST * mask.len() as f32
@@ -1259,6 +1512,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_layers_for_eyes_do_what_is_needed() {
+        let eyes = |dark: f32, tone: [f32; 3]| Eyes {
+            irises: vec![0.0, 1.0, 0.0, 0.0],
+            whites: vec![0.0; 4],
+            circles: vec![0.0, 0.0, dark, dark / 2.0],
+            tone,
+        };
+        let names = |layers: &[EyeLayer]| layers.iter().map(|l| l.name).collect::<Vec<_>>();
+        // Bluish circles get warmer. There is no white, so no layer for it.
+        let layers = eye_layers(eyes(0.5, [-0.7, -0.5, -0.3]), [2, 2]);
+        assert_eq!(names(&layers), ["Dark circles", "Irises"]);
+        let values = layers[0].values;
+        assert_eq!(values[EXPOSURE], 0.5);
+        assert!(values[TEMPERATURE] > 0.0 && values[TEMPERATURE] <= MOST_COLOR);
+        // If the cheek is redder, the circles do not become red as well.
+        let layers = eye_layers(eyes(3.0, [-3.5, -3.0, -3.2]), [2, 2]);
+        let values = layers[0].values;
+        assert_eq!(values[EXPOSURE], f64::from(DARK[1] * 100.0).round() / 100.0);
+        assert!(values[TEMPERATURE] >= 0.0 && values[TINT] <= 0.0);
+        // Nothing to see.
+        let layers = eye_layers(eyes(0.03, [0.0; 3]), [2, 2]);
+        assert_eq!(names(&layers), ["Irises"]);
+    }
+
+    #[test]
     fn edges_follow_the_photo() {
         // The photo has an edge at 330 of 600; the network only knows it roughly.
         let size = [600, 400];
@@ -1269,6 +1547,7 @@ mod tests {
             guide: guide.collect(),
             subject: None,
             sky: None,
+            faces: None,
             features: None,
         };
         let side = 40;
@@ -1314,6 +1593,7 @@ mod tests {
                 .collect(),
             subject: None,
             sky: None,
+            faces: None,
             features: None,
         };
         // It ends 12 pixels too early.
@@ -1346,6 +1626,7 @@ mod tests {
             guide: vec![0.5; 600 * 600],
             subject: None,
             sky: None,
+            faces: None,
             features: None,
         };
         // The network knows the sky until 185, and the tree from 200.
