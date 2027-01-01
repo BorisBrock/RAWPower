@@ -68,8 +68,9 @@ takes a few seconds, and you can go on editing.
 The app decides itself what the subject is. If it is wrong, correct the mask
 [with the brush](#paint-a-mask), or select an object instead.
 
-The sky ends exactly at roofs and leaves. But the small gaps inside a tree are often left out. Paint
-over them if you can see a difference. If a bright wall looks like the sky, erase it from the mask.
+The sky ends exactly at roofs and leaves, and is also found between the branches of trees. In
+front of very similar things, such as a pale trunk or a grey wall, it may be wrong. Correct the
+mask with the brush if you can see a difference.
 
 ### Select an object
 

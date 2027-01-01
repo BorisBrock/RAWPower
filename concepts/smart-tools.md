@@ -233,8 +233,19 @@ Added in January 2027. BiRefNet only knows a foreground, so it cannot find the s
 - **Edges by color.** Its masks have 288 × 288 pixels, and the guided filter left a visible gap along
   walls. So near the edges, each pixel is compared with the average colors of the sky and of the
   other things nearby. Where these are too similar, the guided filter is still used.
-- **Known limits:** gaps inside bare trees are left out, and a bit of a grey building in front of a
-  grey sky may be included.
+- **Gaps in trees.** The network sees no sky at all inside trees, not even if it gets enlarged parts
+  of the photo. But it can also be asked for "trees". There, and in the narrow rim up to the sky,
+  each pixel is sky if it is about as bright as the sky nearby and has its color. Google does
+  something similar in [Sky Optimization](https://arxiv.org/abs/2006.10172). Without knowing where
+  the trees are, pale walls and streets became sky too. So did hats and poles with the word
+  "vegetation", as it includes hedges and grass.
+- **Thin things.** Around spires and masts, the network is unsure, which looked like a halo. There,
+  the same comparison of colors decides.
+- **The word "trees"** is a file of 16 KB in `assets`, made once with the
+  [text encoder](https://huggingface.co/CyberTimon/RapidRAW-Models) of EfficientSAM3: the
+  tokens 49406, 4682, 49407, and zeros up to 16 of them.
+- **Known limits:** blossoms and forests that the network does not call trees keep their gaps. Pale
+  trunks, and a bit of a grey building in front of a grey sky, may be included.
 
 ## Sources
 

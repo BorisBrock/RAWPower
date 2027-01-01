@@ -58,6 +58,20 @@ const SKY_CONTRAST: [f32; 2] = [0.01, 0.035];
 /// The prompt is the word "sky", as the numbers that another network made of it: this many
 /// tokens, and numbers for each of them.
 const PROMPT: [usize; 2] = [16, 256];
+/// The same for the word "trees". Made once with the text encoder of EfficientSAM3, which the app
+/// does not need.
+const TREES_PROMPT: &[u8] = include_bytes!("../assets/trees-prompt.bin");
+/// How sure the network has to be that there are trees. It is rarely very sure.
+const TREES: [f32; 2] = [0.18, 0.34];
+/// The network sees neither the sky nor a tree right around the twigs. This is how wide that rim
+/// may be, and how far from the trees it may reach, in pixels of the mask.
+const RIM: usize = 9;
+const RIM_REACH: usize = 14;
+/// Around spires and masts, the network is unsure. From here on, the colors decide.
+const UNSURE: [f32; 2] = [0.03, 0.25];
+/// How the colors of the sky are averaged for the gaps in trees: how far, as a part of the long
+/// edge, and how much it counts. So the sky nearby decides if there is any.
+const SKY_COLORS: [(f32, f32); 3] = [(0.02, 1.0), (0.07, 0.03), (0.25, 0.001)];
 /// Examples of the sky could also be given, which are not used.
 const EXAMPLES: usize = 8;
 /// The parts of a mask below and above are not in between any more. Otherwise, there would be
@@ -699,19 +713,16 @@ impl Networks {
         Ok(view.mask(&mask, COARSE))
     }
 
-    /// A square with `SKY_INNER` pixels on each side, or nothing if there is no sky.
+    /// The sky, and how likely there are trees. Both are squares with `SKY_INNER` pixels on each
+    /// side. Nothing if there is no sky.
     fn sky_mask(
         &mut self,
         renderer: &Renderer,
         photo: &GpuPhoto,
         values: Values,
-    ) -> Result<Option<Vec<f32>>, String> {
+    ) -> Result<Option<[Vec<f32>; 2]>, String> {
         let prompt = fs::read(self.folder.join(SKY_PROMPT_FILE)).map_err(|e| e.to_string())?;
-        let prompt: Vec<f32> = prompt
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-            .collect();
-        is_valid(&prompt, PROMPT[0] * PROMPT[1] + PROMPT[0])?;
+        let (prompt, trees) = (read_prompt(&prompt)?, read_prompt(TREES_PROMPT)?);
         let inner = SKY_INPUT - 2 * BORDER;
         let input = sky_input(&Self::picture(renderer, photo, values, [inner; 2])?);
         let model = self.folder.join(SKY_ENCODER_FILE);
@@ -720,8 +731,13 @@ impl Networks {
         self.sky.close();
         let features = features?;
         let model = self.folder.join(SKY_DECODER_FILE);
-        let decode = |session: &mut ort::session::Session| decode_sky(session, &features, &prompt);
-        let mask = self.sky_decoder.run(&model, decode);
+        let mask = self.sky_decoder.run(&model, |session| {
+            let Some(sky) = decode_word(session, &features, &prompt, join_sky)? else {
+                return Ok(None);
+            };
+            let trees = decode_word(session, &features, &trees, join_trees)?;
+            Ok(Some([sky, trees]))
+        });
         self.sky_decoder.close();
         mask
     }
@@ -741,9 +757,9 @@ impl Networks {
                 let mask = self.sky_mask(renderer, photo, values)?;
                 let view = self.view(renderer, photo, values)?;
                 let found = match mask {
-                    Some(mask) => {
+                    Some([sky, trees]) => {
                         let picture = Self::picture(renderer, photo, values, view.size)?;
-                        view.finish(&view.sky_mask(&mask, &picture))
+                        view.finish(&view.sky_mask(&sky, &trees, &picture))
                     }
                     None => None,
                 };
@@ -858,12 +874,23 @@ fn encode_sky(session: &mut ort::session::Session, input: &[f32]) -> Result<Vec<
     list.collect()
 }
 
-/// Everything in the photo that is likely the sky, without the border.
-fn decode_sky(
+fn read_prompt(bytes: &[u8]) -> Result<Vec<f32>, String> {
+    let numbers = bytes.chunks_exact(4);
+    let prompt: Vec<f32> = numbers
+        .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .collect();
+    is_valid(&prompt, PROMPT[0] * PROMPT[1] + PROMPT[0])?;
+    Ok(prompt)
+}
+
+/// Finds what a word means in the photo. `join` gets whether there is any, and for each mask,
+/// whether it shows it.
+fn decode_word<T>(
     session: &mut ort::session::Session,
     features: &[Feature],
     prompt: &[f32],
-) -> Result<Option<Vec<f32>>, String> {
+    join: fn(f32, &[f32], &[f32]) -> T,
+) -> Result<T, String> {
     let error = |e: ort::Error| e.to_string();
     let feature = |i: usize| {
         let (shape, values) = &features[i];
@@ -890,14 +917,36 @@ fn decode_sky(
         ])
         .map_err(error)?;
     let result = |name: &str| numbers(output.get(name).ok_or("missing result")?);
-    // Whether there is any sky, and for each mask, whether it shows it.
     let (_, presence) = result("presence_logit")?;
     let (_, scores) = result("pred_logits")?;
     let (_, masks) = result("pred_masks")?;
     is_valid(presence, 1)?;
     is_valid(scores, scores.len())?;
     is_valid(masks, scores.len() * SKY_COARSE * SKY_COARSE)?;
-    Ok(join_sky(presence[0], scores, masks))
+    Ok(join(presence[0], scores, masks))
+}
+
+/// Everything in a mask but the border.
+fn without_border(mask: &[f32]) -> impl Iterator<Item = &f32> {
+    let rows = mask.chunks_exact(SKY_COARSE).skip(COARSE_BORDER);
+    rows.take(SKY_INNER)
+        .flat_map(|row| &row[COARSE_BORDER..SKY_COARSE - COARSE_BORDER])
+}
+
+/// How likely there are trees, from 0 to 1. All masks count, but only as much as the network is
+/// sure about them.
+fn join_trees(presence: f32, scores: &[f32], masks: &[f32]) -> Vec<f32> {
+    let mut joined = vec![0.0_f32; SKY_INNER * SKY_INNER];
+    for (mask, score) in masks.chunks_exact(SKY_COARSE * SKY_COARSE).zip(scores) {
+        let score = likely(*score) * likely(presence);
+        // Cannot change anything.
+        if score < TREES[0] {
+            continue;
+        }
+        let pixels = joined.iter_mut().zip(without_border(mask));
+        pixels.for_each(|(a, b)| *a = a.max(likely(*b) * score));
+    }
+    joined
 }
 
 /// Puts the masks together that the network is sure about, and cuts off the border.
@@ -906,13 +955,10 @@ fn join_sky(presence: f32, scores: &[f32], masks: &[f32]) -> Option<Vec<f32>> {
     let sure = masks.filter(|(_, score)| likely(**score) * likely(presence) > SURE);
     let mut joined: Option<Vec<f32>> = None;
     for (mask, _) in sure {
-        let inner = COARSE_BORDER..SKY_COARSE - COARSE_BORDER;
-        let rows = mask.chunks_exact(SKY_COARSE).skip(COARSE_BORDER);
-        let pixels = rows.take(SKY_INNER).flat_map(|row| &row[inner.clone()]);
         let joined = joined.get_or_insert_with(|| vec![f32::MIN; SKY_INNER * SKY_INNER]);
         joined
             .iter_mut()
-            .zip(pixels)
+            .zip(without_border(mask))
             .for_each(|(a, b)| *a = a.max(*b));
     }
     joined
@@ -921,6 +967,51 @@ fn join_sky(presence: f32, scores: &[f32], masks: &[f32]) -> Option<Vec<f32>> {
 /// From what a network returns to a part from 0 to 1.
 fn likely(value: f32) -> f32 {
     1.0 / (1.0 + (-value).exp())
+}
+
+/// From 0 at the first limit to 1 at the second one.
+fn ramp(value: f32, [low, high]: [f32; 2]) -> f32 {
+    ((value - low) / (high - low)).clamp(0.0, 1.0)
+}
+
+/// The least or most, depending on `choose`, of all pixels of a square within this distance.
+fn around(values: &[f32], side: usize, reach: usize, choose: fn(f32, f32) -> f32) -> Vec<f32> {
+    let near = |i: usize, reach: usize| i.saturating_sub(reach)..(i + reach + 1).min(side);
+    let pixel = |i: usize| {
+        let (x, y) = (i % side, i / side);
+        near(y, reach).fold(values[i], |value, row| {
+            let width = (reach * reach - row.abs_diff(y).pow(2)).isqrt();
+            let row = &values[row * side..][near(x, width)];
+            row.iter().copied().fold(value, choose)
+        })
+    };
+    (0..side * side).into_par_iter().map(pixel).collect()
+}
+
+/// Where more of the sky is searched by its color: in trees, in the rim between them and the sky,
+/// and where the network is unsure. All are squares from 0 to 1.
+fn to_search(sky: &[f32], trees: &[f32]) -> Vec<f32> {
+    let side = SKY_INNER;
+    let trees: Vec<f32> = trees.iter().map(|v| ramp(*v, TREES)).collect();
+    let pairs = sky.iter().zip(&trees);
+    let known: Vec<f32> = pairs.map(|(s, t)| ramp(*s, [0.5, 0.8]).max(*t)).collect();
+    // Fills what is narrow between them.
+    let close = |values: &[f32]| {
+        let wider = around(values, side, RIM, f32::max);
+        around(&wider, side, RIM, f32::min)
+    };
+    let closed = close(&known);
+    let near = around(&trees, side, RIM_REACH, f32::max);
+    let wider = around(&trees, side, 2, f32::max);
+    let pixels = (0..side * side).map(|i| [wider[i].max(near[i].min(closed[i]))]);
+    let soft = blur(pixels.collect(), side, 1.0);
+    let sure: Vec<f32> = sky.iter().map(|v| ramp(*v, [0.5, 0.8])).collect();
+    let between = close(&sure);
+    let pixel = |i: usize| {
+        let unsure = ramp(sky[i], UNSURE).min(ramp(between[i], [0.3, 0.7]));
+        (soft[i][0] * 1.3).min(1.0).max(unsure)
+    };
+    (0..side * side).map(pixel).collect()
 }
 
 /// The most likely of the three masks for a place or rectangle.
@@ -999,21 +1090,14 @@ impl View {
     /// The same for the sky, whose edges are often twigs and leaves, much finer than what the
     /// network knows. So near the edges, the colors decide: is a pixel more like the sky nearby,
     /// or like what stands in front of it? `picture` has the size of the view.
-    fn sky_mask(&self, result: &[f32], picture: &[u8]) -> Vec<f32> {
+    /// The network sees no sky in trees at all, so the gaps in them are added, and those around
+    /// thin things.
+    fn sky_mask(&self, result: &[f32], trees: &[f32], picture: &[u8]) -> Vec<f32> {
         let side = SKY_INNER;
         let [width, height] = self.size;
         let coarse: Vec<f32> = result.iter().map(|v| likely(*v)).collect();
-        // The least or most of each pixel and its neighbors.
-        let around = |start: f32, choose: fn(f32, f32) -> f32| -> Vec<f32> {
-            let near = |i: usize| i.saturating_sub(1)..(i + 2).min(side);
-            let pixel = |i: usize| {
-                let places = near(i / side).flat_map(|y| near(i % side).map(move |x| y * side + x));
-                places.map(|i| coarse[i]).fold(start, choose)
-            };
-            (0..side * side).map(pixel).collect()
-        };
-        let sky = enlarge(&around(1.0, f32::min), side, self.size);
-        let other = enlarge(&around(0.0, f32::max), side, self.size);
+        let sky = enlarge(&around(&coarse, side, 1, f32::min), side, self.size);
+        let other = enlarge(&around(&coarse, side, 1, f32::max), side, self.size);
 
         let color = |i: usize| [0, 1, 2].map(|c| f32::from(picture[i * 4 + c]) / 255.0);
         // The colors of what is surely the sky or not, and how much of it there is nearby.
@@ -1032,8 +1116,6 @@ impl View {
         let skies = average(&|i| sky[i] > 0.7);
         let others = average(&|i| other[i] < 0.3);
         let rough = self.mask(result, side);
-        let ramp =
-            |value: f32, [low, high]: [f32; 2]| ((value - low) / (high - low)).clamp(0.0, 1.0);
         let pixel = |i: usize| {
             let (a, b) = (skies[i], others[i]);
             let amount = a[3].min(b[3]);
@@ -1052,6 +1134,62 @@ impl View {
             let by_color = by_color.max(ramp(sky[i], [0.8, 0.95]));
             let trust = ramp(amount, [0.0, 0.05]) * ramp(contrast, SKY_CONTRAST);
             rough[i] + (by_color - rough[i]) * trust
+        };
+        let mut mask: Vec<f32> = (0..width * height).into_par_iter().map(pixel).collect();
+        let near = enlarge(&to_search(&coarse, trees), side, self.size);
+        let gaps = self.gaps(&sky, &near, picture);
+        let pixels = mask.par_iter_mut().zip(gaps);
+        pixels.for_each(|(mask, gap)| *mask = mask.max(gap));
+        mask
+    }
+
+    /// The sky between twigs and leaves: what is as bright as the sky nearby and has its color.
+    /// `sky` is where the sky surely is, and `near` where to search.
+    fn gaps(&self, sky: &[f32], near: &[f32], picture: &[u8]) -> Vec<f32> {
+        let [width, height] = self.size;
+        // Red, green and blue, the brightness, and how warm the color is.
+        let color = |i: usize| {
+            let [r, g, b] = [0, 1, 2].map(|c| f32::from(picture[i * 4 + c]) / 255.0);
+            let light = 0.3 * r + 0.6 * g + 0.1 * b;
+            ([r, g, b], light, (r - b) / (light + 0.05))
+        };
+        let pixel = |i: usize| match sky[i] > 0.7 {
+            true => {
+                let ([r, g, b], light, warm) = color(i);
+                [r, g, b, light * light, warm, warm * warm, 1.0]
+            }
+            false => [0.0; 7],
+        };
+        let pixels: Vec<[f32; 7]> = (0..width * height).into_par_iter().map(pixel).collect();
+        let mut sums = vec![[0.0_f32; 7]; pixels.len()];
+        for (reach, part) in SKY_COLORS {
+            let blurred = blur(pixels.clone(), width, reach * width.max(height) as f32);
+            let pairs = sums.par_iter_mut().zip(blurred);
+            pairs.for_each(|(sum, v)| (0..7).for_each(|i| sum[i] += v[i] * part));
+        }
+        let pixel = |i: usize| {
+            let amount = sums[i][6];
+            if near[i] <= 0.0 || amount <= 1e-7 {
+                return 0.0;
+            }
+            let [r, g, b, square, sky_warm, warm_square, _] = sums[i].map(|v| v / amount);
+            let sky_light = (0.3 * r + 0.6 * g + 0.1 * b).max(0.02);
+            // How much the sky varies, as with white clouds.
+            let varies = (square - sky_light * sky_light).max(0.0).sqrt();
+            let warm_varies = (warm_square - sky_warm * sky_warm).max(0.0).sqrt();
+
+            let (pixel, light, warm) = color(i);
+            let least = (sky_light - 1.5 * varies).max(0.5 * sky_light);
+            let is_bright = ramp(light / least, [0.45, 0.8]);
+            let differs = pixel.iter().zip([r, g, b]);
+            let differs =
+                differs.map(|(a, b)| (a / (light + 0.05) - b / (sky_light + 0.05)).powi(2));
+            let differs = differs.sum::<f32>().sqrt() - varies / sky_light;
+            let has_color = 1.0 - ramp(differs, [0.25, 0.5]);
+            // Walls are warmer than the sky. But near the horizon, it may glow.
+            let glows = 0.25 * ramp(light / sky_light, [0.9, 1.2]);
+            let too_warm = warm - sky_warm - (1.5 * warm_varies).min(0.3) - glows;
+            is_bright * has_color * (1.0 - ramp(too_warm, [0.1, 0.25])) * near[i]
         };
         (0..width * height).into_par_iter().map(pixel).collect()
     }
@@ -1182,11 +1320,69 @@ mod tests {
         let edge = 288.0 * SKY_INNER as f32 / 600.0;
         let rough = |i: usize| edge - (i / SKY_INNER) as f32 - 0.5;
         let result: Vec<f32> = (0..SKY_INNER * SKY_INNER).map(rough).collect();
-        let mask = view.sky_mask(&result, &picture);
+        let trees = vec![0.0; SKY_INNER * SKY_INNER];
+        let mask = view.sky_mask(&result, &trees, &picture);
         let at = |x: usize, y: usize| mask[y * 600 + x];
         assert!(at(300, 100) > 0.9 && at(300, 298) > 0.9, "{}", at(300, 298));
         assert!(at(300, 302) < 0.1 && at(300, 500) < 0.1);
         assert!(at(201, 295) < 0.1, "{}", at(201, 295));
+    }
+
+    #[test]
+    fn the_sky_is_found_in_trees() {
+        // A tree from 200 to 400 in front of blue sky and, below 300, of a yellow wall. Of 10
+        // columns, 3 are twigs. On the right, there is a blue house.
+        let is_twig = |x: usize| (200..400).contains(&x) && x % 10 < 3;
+        let picture: Vec<u8> = (0..600 * 600)
+            .flat_map(|i| match (i % 600, i / 600) {
+                (x, _) if is_twig(x) => [30, 30, 20, 255],
+                (_, 300..) => [150, 140, 80, 255],
+                _ => [90, 140, 220, 255],
+            })
+            .collect();
+        let view = View {
+            photo: (0, crate::tools::UNEDITED),
+            size: [600, 600],
+            guide: vec![0.5; 600 * 600],
+            subject: None,
+            sky: None,
+            features: None,
+        };
+        // The network knows the sky until 185, and the tree from 200.
+        let at = |i: usize| {
+            (
+                i % SKY_INNER * 600 / SKY_INNER,
+                i / SKY_INNER * 600 / SKY_INNER,
+            )
+        };
+        let square = |value: &dyn Fn(usize, usize) -> f32| -> Vec<f32> {
+            let pixels = (0..SKY_INNER * SKY_INNER).map(at);
+            pixels.map(|(x, y)| value(x, y)).collect()
+        };
+        let sky = square(&|x, y| if x < 185 && y < 300 { 9.0 } else { -9.0 });
+        let trees = square(&|x, _| if (200..400).contains(&x) { 0.5 } else { 0.0 });
+        let mask = view.sky_mask(&sky, &trees, &picture);
+        let at = |x: usize, y: usize| mask[y * 600 + x];
+        for x in [100, 192, 206, 306, 386] {
+            assert!(at(x, 150) > 0.9, "{x}: {}", at(x, 150));
+        }
+        for (x, y) in [(301, 150), (306, 450), (500, 150), (100, 450)] {
+            assert!(at(x, y) < 0.1, "{x}, {y}: {}", at(x, y));
+        }
+    }
+
+    #[test]
+    fn colors_decide_where_the_network_is_unsure() {
+        // Sky until 100, with something thin in it, and then unsure all the way.
+        let sky = (0..SKY_INNER * SKY_INNER).map(|i| match i % SKY_INNER {
+            48..52 => 0.3,
+            0..100 => 0.95,
+            _ => 0.3,
+        });
+        let sky: Vec<f32> = sky.collect();
+        let search = to_search(&sky, &vec![0.0; SKY_INNER * SKY_INNER]);
+        let row = &search[100 * SKY_INNER..][..SKY_INNER];
+        assert_eq!((row[50], row[200]), (1.0, 0.0));
     }
 
     #[test]
