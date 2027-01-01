@@ -374,6 +374,8 @@ impl Area {
 /// The pixels of a mask. Only draws what has changed since the last time.
 pub struct Raster {
     size: [usize; 2],
+    /// What is there without any strokes.
+    start: u8,
     /// Those that have been drawn.
     strokes: Vec<Arc<Stroke>>,
     /// Whether the last one is only in `cover`, as it may still go on.
@@ -387,13 +389,19 @@ pub struct Raster {
 impl Raster {
     /// For a photo of this size, but with at most `long_edge` pixels.
     pub fn new(photo: Vec2, long_edge: usize) -> Self {
+        Self::starting_with(0, photo, long_edge)
+    }
+
+    /// The same, but the strokes are painted on a mask that is not empty.
+    pub fn starting_with(start: u8, photo: Vec2, long_edge: usize) -> Self {
         let scale = (long_edge as f32 / photo.max_elem()).min(1.0);
         let size = [photo.x, photo.y].map(|v| ((v * scale).round() as usize).max(1));
         Self {
             size,
+            start,
             strokes: Vec::new(),
             is_open: false,
-            below: vec![0; size[0] * size[1]],
+            below: vec![start; size[0] * size[1]],
             cover: vec![0; size[0] * size[1]],
         }
     }
@@ -420,7 +428,7 @@ impl Raster {
             // Something in the middle was removed, such as by undoing twice.
             self.strokes.clear();
             self.is_open = false;
-            self.below.fill(0);
+            self.below.fill(self.start);
             self.cover.fill(0);
             changed = Some(self.whole());
         } else if same < self.strokes.len() {
@@ -817,6 +825,36 @@ mod tests {
             let mut same = two.clone();
             same.extend([0.9, 0.9], PHOTO);
             assert_eq!(same, two);
+        }
+    }
+
+    #[test]
+    fn two_drawings_are_enough_for_any_mask_below() {
+        let mut strokes = Strokes::default();
+        for i in 0..30 {
+            let brush = Brush {
+                size: 40.0 + f64::from(i),
+                softness: 60.0,
+                strength: 30.0 + 2.0 * f64::from(i),
+                erase: i % 3 == 1,
+                click: false,
+            };
+            let x = 0.2 + 0.02 * f64::from(i);
+            paint(&mut strokes, brush, &[[x, 0.2], [1.0 - x, 0.8]]);
+        }
+        let drawn = |start: u8| {
+            let mut raster = Raster::starting_with(start, PHOTO, 300);
+            raster.update(&strokes);
+            raster.pixels(raster.whole())
+        };
+        let (empty, full) = (drawn(0), drawn(255));
+        for start in [40, 128, 220] {
+            let pixels = drawn(start).into_iter().zip(empty.iter().zip(&full));
+            for (direct, (empty, full)) in pixels {
+                let [empty, full] = [*empty, *full].map(f32::from);
+                let mixed = empty + (full - empty) * f32::from(start) / 255.0;
+                assert!((mixed - f32::from(direct)).abs() < 3.0, "{mixed} {direct}");
+            }
         }
     }
 

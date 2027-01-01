@@ -19,6 +19,8 @@ pub const MAX_EDITS: usize = 30;
 const SHADER_VALUES: usize = 12;
 /// All of them for the shader.
 pub const SHADER_TABLE: usize = MAX_EDITS * SHADER_VALUES;
+/// Those of them that are about the range.
+pub const RANGE_VALUES: usize = 8;
 
 /// Half a turn: borders that far away on both sides include all hues.
 const ALL_HUES: f64 = 180.0;
@@ -117,6 +119,29 @@ impl ColorEdit {
             lightness: self.lightness.clamp(-100.0, 100.0),
             ..self
         }
+    }
+
+    /// For a mask, which only needs the range.
+    pub fn only_range(self) -> Self {
+        Self {
+            inverted: false,
+            enabled: true,
+            hue_shift: 0.0,
+            saturation_shift: 0.0,
+            lightness: 0.0,
+            ..self.limited()
+        }
+    }
+
+    /// The range for the shader.
+    pub fn range_values(&self) -> [f32; RANGE_VALUES] {
+        let values = self.shader_values();
+        std::array::from_fn(|i| values[i])
+    }
+
+    /// How the picked color looks.
+    pub fn swatch(&self) -> Color32 {
+        self.swatches()[0]
     }
 
     fn changes_nothing(&self) -> bool {
@@ -441,17 +466,7 @@ impl Tool<'_> {
             return pick;
         };
 
-        wheel(ui, edit);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let all = edit.low == 0.0 && edit.high == 100.0;
-            if ui
-                .add_enabled(!all, Button::new("All saturations"))
-                .on_hover_text("Select from gray to the strongest colors")
-                .clicked()
-            {
-                (edit.low, edit.high) = (0.0, 100.0);
-            }
+        range_ui(ui, edit, |ui, edit| {
             let toggle = |ui: &mut Ui, on: &mut bool, name: &str, hint: &str| {
                 let button = ui.add(Button::new(name).selected(*on)).on_hover_text(hint);
                 if button.clicked() {
@@ -463,8 +478,6 @@ impl Tool<'_> {
             let hint = "Shows all other colors in gray";
             toggle(ui, self.show_selection, "Show selection", hint);
         });
-        let slider = SettingSlider::new(&mut edit.smoothness, 0.0..=100.0, "Smoothness");
-        ui.add(slider.default(SMOOTHNESS));
 
         ui.separator();
         let hues: [_; 13] = std::array::from_fn(|i| {
@@ -785,6 +798,26 @@ pub fn paint_wheel(painter: &Painter, place: Place, change: impl Fn([f64; 2], Co
     painter.add(mesh);
     let rim = Stroke::new(1.5_f32, theme::outline());
     painter.circle_stroke(place.center, place.radius, rim);
+}
+
+/// The wheel and what else there is to choose a range of colors, also for masks. `buttons`
+/// adds more of them.
+pub fn range_ui(ui: &mut Ui, edit: &mut ColorEdit, buttons: impl FnOnce(&mut Ui, &mut ColorEdit)) {
+    wheel(ui, edit);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let all = edit.low == 0.0 && edit.high == 100.0;
+        if ui
+            .add_enabled(!all, Button::new("All saturations"))
+            .on_hover_text("Select from gray to the strongest colors")
+            .clicked()
+        {
+            (edit.low, edit.high) = (0.0, 100.0);
+        }
+        buttons(ui, edit);
+    });
+    let slider = SettingSlider::new(&mut edit.smoothness, 0.0..=100.0, "Smoothness");
+    ui.add(slider.default(SMOOTHNESS));
 }
 
 /// All colors, with those outside of the range dimmed.

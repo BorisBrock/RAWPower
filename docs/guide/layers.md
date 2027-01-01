@@ -20,6 +20,7 @@ and leave the rest as it is.
     - With "Assisted object selection", [click it](#select-an-object).
     - With "Linear gradient" and "Radial gradient", drag the points in the photo.
     - With "Custom brush", [paint over it](#paint-a-mask).
+    - With "Color range", [click a color](#select-a-color).
 3.  Use the tools as usual. They now change **only this layer**.
 
 | Mask | Good for | Covers |
@@ -31,6 +32,7 @@ and leave the rest as it is.
 | Linear gradient | Sky, foreground | Everything on one side, and fades out between the two outer lines |
 | Radial gradient | Faces, single objects | The inside of an oval, and fades out towards its edge |
 | Custom brush | Everything with another shape | What you paint |
+| Color range | A red balloon, a blue sky behind leaves | Everything with the colors you click |
 
 <div class="rp-looks rp-masks" markdown>
 
@@ -57,8 +59,8 @@ and leave the rest as it is.
 </div>
 
 A new layer changes nothing until you use a tool. "Show mask", or ++m++, paints
-the part it covers in red. For a new layer with a brush or a mask that the app has found, it is
-red until you use a tool.
+the part it covers in red. For a mask of colors, everything else is dark and gray instead.
+With a brush, a color range or a mask that the app has found, you see this until you use a tool.
 
 ## Let the app find the mask
 
@@ -104,6 +106,37 @@ The DINOv3 License and the SAM License do not allow some uses, such as military 
 The masks are saved with your edits. So the export and other computers do not need the
 networks.
 
+## Select a color
+
+"Color range" finds everything with a certain color, wherever it is in the photo.
+
+1.  Add a layer and choose "Color range".
+2.  Click the color in the photo. Everything else becomes dark and gray, until you use a tool.
+3.  If too much or too little is covered, change the range on the wheel. It works like in the
+    [color editor](color.md#choose-the-range).
+4.  Correct the rest with "Paint" and "Erase".
+
+| To | Do this |
+|---|---|
+| Add another color | Click "Pick mask color" and then the photo, with ++shift++ to pick several ones. A mask can have up to 8 |
+| Change the range of a color | Click its small square, then use the wheel |
+| Remove a color | Click its small square, then "Remove color" |
+| Add or remove parts | Click "Paint" or "Erase", and [paint in the photo](#paint-a-mask) |
+| Add or remove a whole object | Click "Select", then [click the object](#select-an-object) |
+| Move the photo again | Click the active button once more |
+| Remove only what you have painted | Click "Clear strokes" |
+
+What you have painted stays when you change the colors. The mask always looks at the colors of
+the photo *before* your edits. So it does not move if you change the white balance or the exposure.
+
+!!! example "Keep only a red balloon in color"
+
+    1.  Add a layer with "Color range", and click the balloon.
+    2.  Click "Paint" for parts that are missing, such as bright reflections. Click "Erase" for
+        other red things.
+    3.  Turn on "Invert mask". The layer now covers everything but the balloon.
+    4.  In the tab "Color", turn on [Convert to black and white](color.md#black-and-white).
+
 ## Choose what you edit
 
 ![The list of layers with the settings of the mask](../images/layers.webp){ .rp-shot .rp-side width="308" }
@@ -127,7 +160,7 @@ The settings of the selected layer are below the list.
 
 | To | Do this |
 |---|---|
-| Change its kind | Click "Linear", "Radial" or "Brush" at the top of the settings. Your edits stay. A brush starts with an empty mask, and switching away from it removes what you painted |
+| Change its kind | Click "Linear", "Radial", "Brush" or "Color" at the top of the settings. Your edits stay. What you painted only stays between "Brush" and "Color" |
 | Move it | Drag the point in the middle |
 | Change where a linear mask starts or ends, or turn it | Drag one of the outer points |
 | Change the size of a radial mask | Drag a point on its edge, with ++shift++ to keep its shape |
@@ -140,7 +173,8 @@ The points are visible while the pointer is on the photo.
 
 ## Paint a mask
 
-While a layer with a brush is selected, dragging in the photo paints. The outer circle
+While a layer with a brush is selected, dragging in the photo paints. In a mask of colors, click
+"Paint" or "Erase" first. The outer circle
 shows the size of the brush. Inside of the inner one, it has its full strength.
 
 | To | Do this |

@@ -17,6 +17,8 @@ const POLL: Duration = Duration::from_millis(8);
 pub enum Picking {
     /// A color for the color editor.
     Color,
+    /// A color for the mask of a layer.
+    Mask,
     /// A place that should be gray, for the white balance.
     Gray,
 }
@@ -29,7 +31,7 @@ pub struct Area<'a> {
     /// Its place in the cropped photo, which is 0 to 1.
     pub in_frame: Rect,
     pub stack: &'a Stack,
-    /// `Picked` or `Unbalanced` for linear light, and `Photo` for the color on the screen.
+    /// `Picked`, `Unbalanced` or `MaskColors` for linear light, and `Photo` for the color on the screen.
     pub output: Output,
 }
 

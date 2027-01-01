@@ -49,10 +49,13 @@ struct Layer {
     values: array<vec4f, 20>,
     // The place in the photo becomes a distance from the middle, which is 1 at the end
     // of the mask: factors for x and y for both parts of it, and what to add. For a
-    // painted mask, the first one is its place in `brushes`.
+    // painted mask, the first one is its place in `brushes`. For a mask of colours, the
+    // first two are the places of its strokes there, once on an empty and once on a full
+    // mask, and then follow the number of colours, and 1 if there are any strokes.
     factors: vec4f,
     // The last two are where the mask starts to fade out, and its kind: 0 for a radial
-    // one, 1 for a linear one, which only has the first part, and 2 for a painted one.
+    // one, 1 for a linear one, which only has the first part, 2 for a painted one, and 3
+    // for one of colours.
     offsets: vec4f,
     // Opacity, 1 if the mask is inverted, the number of color edits, and 1 if there is
     // a tone curve.
@@ -72,8 +75,14 @@ struct ColorEdit {
 const LENS_KNOTS = 61u;
 const CURVE_STEPS = 256u;
 const MAX_COLOR_EDITS = 30u;
+const MAX_MASK_COLORS = 8u;
 const HAZE_GAINS = 20u;
 const MAX_LAYERS = 15u;
+// Masks of colours see no finer details than a photo with this long edge has.
+const MASK_DETAIL = 3000.0;
+// How many steps around a pixel they look for similar colours, and how similar these are.
+const MASK_REACH = 2;
+const MASK_TOLERANCE = 0.1;
 
 // Whether there are layers above the background. Without them, the shader is faster.
 override LAYERED: bool = false;
@@ -94,6 +103,8 @@ const LOST_HIGHLIGHTS = 6.0;
 const LOST_BOTH = 7.0;
 // The colours before the white balance of a layer, as linear light.
 const UNBALANCED = 8.0;
+// The colours that masks of colours depend on, as linear light.
+const MASK_COLORS = 9.0;
 
 const EXPOSURE = 0u; // In stops; all others range from -1 to 1.
 const BRIGHTNESS = 1u;
@@ -169,7 +180,7 @@ const FILTERS = array<vec3f, 6>(
 @group(0) @binding(3) var denoised: texture_2d<f32>;
 // The surroundings of each pixel, see local.rs.
 @group(0) @binding(4) var guides: texture_2d<f32>;
-// A row for each layer, with its tone curves and then its color edits.
+// A row for each layer, with its tone curves, its color edits, and the colours of its mask.
 @group(0) @binding(5) var tables: texture_2d<f32>;
 // Closer surroundings, for texture.
 @group(0) @binding(6) var fine_guides: texture_2d<f32>;
@@ -245,12 +256,22 @@ fn layer_count() -> u32 {
     return 0u;
 }
 
-// How much a place in the upright photo belongs to a layer. Also in layers.rs.
-fn mask(layer: u32, place: vec2f) -> f32 {
+// How much a place in the upright photo belongs to a layer. Also in layers.rs. `seen` is
+// its colour for masks of colours.
+fn mask(layer: u32, place: vec2f, seen: Seen) -> f32 {
     let factors = params.layers[layer - 1u].factors;
     let offsets = params.layers[layer - 1u].offsets;
     var weight = 0.0;
-    if offsets.w > 1.5 {
+    if offsets.w > 2.5 {
+        weight = color_mask(layer, u32(factors.z), seen);
+        if factors.w > 0.5 {
+            // Each stroke multiplies the mask and adds something, so these two are enough
+            // for all that can be below the strokes.
+            let empty = textureSampleLevel(brushes, photo_sampler, place, i32(factors.x), 0.0).r;
+            let full = textureSampleLevel(brushes, photo_sampler, place, i32(factors.y), 0.0).r;
+            weight = mix(empty, full, weight);
+        }
+    } else if offsets.w > 1.5 {
         weight = textureSampleLevel(brushes, photo_sampler, place, i32(factors.x), 0.0).r;
     } else {
         let parts = vec2f(dot(factors.xy, place), dot(factors.zw, place)) + offsets.xy;
@@ -258,6 +279,47 @@ fn mask(layer: u32, place: vec2f) -> f32 {
         weight = 1.0 - smoothstep(offsets.z, 1.0, away);
     }
     return select(weight, 1.0 - weight, params.layers[layer - 1u].extras.y > 0.5);
+}
+
+// How much a colour belongs to those of a mask.
+fn color_mask(layer: u32, count: u32, seen: Seen) -> f32 {
+    var weight = 0.0;
+    for (var i = 0u; i < min(count, MAX_MASK_COLORS); i++) {
+        let at = vec2u(CURVE_STEPS + 3u * MAX_COLOR_EDITS + 2u * i, layer - 1u);
+        let range = textureLoad(tables, at, 0);
+        let feather = textureLoad(tables, at + vec2u(1u, 0u), 0);
+        weight = max(weight, in_range(range, feather, seen).y);
+    }
+    return weight;
+}
+
+// The colour that masks of colours depend on: that of the photo before all edits, so that
+// these do not move the mask. `step` is how many pixels of the photo there are for each
+// one on the screen.
+fn mask_color(uv: vec2f, step: f32) -> vec3f {
+    let size = vec2f(textureDimensions(photo));
+    // The same for the screen and a file.
+    let scale = max(max(size.x, size.y) / MASK_DETAIL, 1.0);
+    let own = textureSampleLevel(photo, photo_sampler, uv, log2(max(scale, step))).rgb;
+    // The average of similar colours around it: without noise, but with sharp edges. The
+    // square root makes the noise of dark and bright areas about the same.
+    let root = sqrt(max(own, vec3f(0.0)));
+    let level = log2(max(2.0 * scale, step));
+    var sum = vec4f(0.0);
+    for (var y = -MASK_REACH; y <= MASK_REACH; y++) {
+        for (var x = -MASK_REACH; x <= MASK_REACH; x++) {
+            let at = uv + 2.0 * scale * vec2f(f32(x), f32(y)) / size;
+            let other = max(textureSampleLevel(photo, photo_sampler, at, level).rgb, vec3f(0.0));
+            let away = (sqrt(other) - root) / MASK_TOLERANCE;
+            sum += vec4f(other, 1.0) * exp(-dot(away, away));
+        }
+    }
+    // Something tiny may have nothing similar around it.
+    let color = (sum.rgb + 0.01 * max(own, vec3f(0.0))) / (sum.a + 0.01);
+    if params.flips.w > 0.5 {
+        return inverse_tone_curve(color);
+    }
+    return color;
 }
 
 fn add_to_sums() {
@@ -621,6 +683,37 @@ fn color_depth(color: vec3f) -> f32 {
     return 1.0 - pow(max(lowest(color), 0.0) / high, 1.0 / 2.2);
 }
 
+// What decides whether a colour is in a range.
+struct Seen {
+    // In degrees.
+    hue: f32,
+    depth: f32,
+    // Grey has no reliable hue; its noise would turn into bright and dark spots.
+    colorfulness: f32,
+}
+
+// `lab` is the same colour.
+fn see(color: vec3f, lab: vec3f) -> Seen {
+    let chroma = length(lab.yz);
+    var hue = 0.0;
+    if chroma > 1e-5 {
+        hue = degrees(atan2(lab.z, lab.y));
+    }
+    return Seen(hue, color_depth(color), smoothstep(0.01, 0.08, chroma / max(lab.x, 1e-5)));
+}
+
+// How much a colour belongs to a range, see `ColorEdit`. The second one is for what would
+// make noise visible: grey only belongs to ranges with all hues.
+fn in_range(range: vec4f, feather: vec4f, seen: Seen) -> vec2f {
+    let half = range.y;
+    let away = abs(fract((seen.hue - range.x) / 360.0 + 0.5) * 360.0 - 180.0) - half;
+    let outside = max(range.z - seen.depth, seen.depth - range.w);
+    let hue_part = 1.0 - smoothstep(0.0, feather.x, away);
+    let depth_part = 1.0 - smoothstep(0.0, feather.y, outside);
+    let safe_part = mix(select(0.0, 1.0, half >= 179.9), hue_part, seen.colorfulness);
+    return vec2f(hue_part, safe_part) * depth_part;
+}
+
 fn color_edit_count() -> u32 {
     if LAYERED && current > 0u {
         return min(u32(params.layers[current - 1u].extras.z), MAX_COLOR_EDITS);
@@ -645,14 +738,7 @@ fn color_edit(i: u32) -> ColorEdit {
 // belongs to the edit that is shown.
 fn edit_colors(color: vec3f) -> vec4f {
     let lab = to_oklab(color);
-    let chroma = length(lab.yz);
-    var hue = 0.0;
-    if chroma > 1e-5 {
-        hue = degrees(atan2(lab.z, lab.y));
-    }
-    let depth = color_depth(color);
-    // Grey has no reliable hue; its noise would turn into bright and dark spots.
-    let colorfulness = smoothstep(0.01, 0.08, chroma / max(lab.x, 1e-5));
+    let seen = see(color, lab);
 
     var turn = 0.0;
     var paler = 1.0;
@@ -661,15 +747,10 @@ fn edit_colors(color: vec3f) -> vec4f {
     var shown = 0.0;
     for (var i = 0u; i < color_edit_count(); i++) {
         let edit = color_edit(i);
-        let half = edit.range.y;
-        let away = abs(fract((hue - edit.range.x) / 360.0 + 0.5) * 360.0 - 180.0) - half;
-        let outside = max(edit.range.z - depth, depth - edit.range.w);
-        let hue_part = 1.0 - smoothstep(0.0, edit.feather.x, away);
-        let depth_part = 1.0 - smoothstep(0.0, edit.feather.y, outside);
         // The brightness of grey only changes if the edit is for all hues.
-        let safe_part = mix(select(0.0, 1.0, half >= 179.9), hue_part, colorfulness);
-        var part = hue_part * depth_part;
-        var light_part = safe_part * depth_part;
+        let parts = in_range(edit.range, edit.feather, seen);
+        var part = parts.x;
+        var light_part = parts.y;
         if edit.feather.z > 0.5 {
             part = 1.0 - part;
             light_part = 1.0 - light_part;
@@ -1102,11 +1183,23 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         return vec4f(mix(params.background.rgb, shown, coverage), 1.0);
     }
 
+    if params.extras.z == MASK_COLORS {
+        return vec4f(mask_color(0.5 + place, step), coverage);
+    }
+
+    var seen = Seen(0.0, 0.0, 0.0);
+    for (var i = 1u; i <= layer_count(); i++) {
+        if params.layers[i - 1u].offsets.w > 2.5 {
+            let color = mask_color(0.5 + place, step);
+            seen = see(color, to_oklab(color));
+            break;
+        }
+    }
     var masks: array<f32, MAX_LAYERS + 1u>;
     masks[0] = 1.0;
     add_to_sums();
     for (var i = 1u; i <= layer_count(); i++) {
-        masks[i] = mask(i, position);
+        masks[i] = mask(i, position, seen);
         enter(i, masks[i]);
         add_to_sums();
     }
@@ -1205,7 +1298,13 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         shown = mix(vec3f(grey), shown, selected);
     }
     if LAYERED && params.extras.z == MASK {
-        shown = mix(shown, vec3f(0.9, 0.1, 0.1), 0.55 * masks[shown_layer]);
+        if params.layers[shown_layer - 1u].offsets.w > 2.5 {
+            // Red would be invisible on something red.
+            let rest = vec3f(0.35 * dot(shown, vec3f(0.2126, 0.7152, 0.0722)));
+            shown = mix(rest, shown, masks[shown_layer]);
+        } else {
+            shown = mix(shown, vec3f(0.9, 0.1, 0.1), 0.55 * masks[shown_layer]);
+        }
     }
     if params.extras.z >= LOST_SHADOWS {
         // What becomes 0 or 255 in a file with 8 bits; the same as in histogram.rs.

@@ -300,6 +300,15 @@ fn parse_shape(mask: &Value) -> Option<Shape> {
                 .filter_map(parse_stroke)
                 .collect(),
         ),
+        "color" => Shape::Color {
+            colors: (shape.get("colors")?.as_array()?.iter())
+                .filter_map(parse_color_edit)
+                .collect(),
+            strokes: (shape.get("strokes").and_then(Value::as_array).into_iter())
+                .flatten()
+                .filter_map(parse_stroke)
+                .collect(),
+        },
         _ => return None,
     };
     shape.limited()
@@ -477,6 +486,11 @@ fn layer_to_json(layer: &Layer) -> Value {
             let strokes: Vec<Value> = strokes.iter().map(stroke_to_json).collect();
             json!({"type": "brush", "strokes": strokes})
         }
+        Shape::Color { colors, strokes } => {
+            let colors: Vec<Value> = colors.iter().map(color_range_to_json).collect();
+            let strokes: Vec<Value> = strokes.iter().map(stroke_to_json).collect();
+            json!({"type": "color", "colors": colors, "strokes": strokes})
+        }
         Shape::Linear { from, to } => json!({"type": "linear", "from": from, "to": to}),
         Shape::Radial {
             center,
@@ -527,35 +541,38 @@ pub fn parse_curve(value: &Value) -> Option<Curve> {
 /// Leaves out what makes no sense.
 fn parse_color_edits(value: &Value) -> ColorEdits {
     let mut edits = ColorEdits::NONE;
-    for value in value.as_array().into_iter().flatten() {
-        let number = |name: &str| value.get(name)?.as_f64();
-        let (Some(hue), Some(saturation)) = (number("hue"), number("saturation")) else {
-            continue;
-        };
-        let usual = ColorEdit::WHOLE;
-        let switch = |name: &str| value.get(name)?.as_bool();
-        let edit = ColorEdit {
-            hue,
-            saturation,
-            before: number("before").unwrap_or(usual.before),
-            after: number("after").unwrap_or(usual.after),
-            low: number("low").unwrap_or(usual.low),
-            high: number("high").unwrap_or(usual.high),
-            smoothness: number("smoothness").unwrap_or(usual.smoothness),
-            inverted: switch("inverted").unwrap_or(usual.inverted),
-            enabled: switch("enabled").unwrap_or(usual.enabled),
-            hue_shift: number("hue_shift").unwrap_or(0.0),
-            saturation_shift: number("saturation_shift").unwrap_or(0.0),
-            lightness: number("lightness").unwrap_or(0.0),
-        };
-        if edits.add(edit.limited()).is_none() {
+    let list = value.as_array().into_iter().flatten();
+    for edit in list.filter_map(parse_color_edit) {
+        if edits.add(edit).is_none() {
             break;
         }
     }
     edits
 }
 
-fn color_edit_to_json(edit: &ColorEdit) -> Value {
+/// Also for the colors of masks, which only have a range.
+fn parse_color_edit(value: &Value) -> Option<ColorEdit> {
+    let number = |name: &str| value.get(name)?.as_f64();
+    let usual = ColorEdit::WHOLE;
+    let switch = |name: &str| value.get(name)?.as_bool();
+    let edit = ColorEdit {
+        hue: number("hue")?,
+        saturation: number("saturation")?,
+        before: number("before").unwrap_or(usual.before),
+        after: number("after").unwrap_or(usual.after),
+        low: number("low").unwrap_or(usual.low),
+        high: number("high").unwrap_or(usual.high),
+        smoothness: number("smoothness").unwrap_or(usual.smoothness),
+        inverted: switch("inverted").unwrap_or(usual.inverted),
+        enabled: switch("enabled").unwrap_or(usual.enabled),
+        hue_shift: number("hue_shift").unwrap_or(0.0),
+        saturation_shift: number("saturation_shift").unwrap_or(0.0),
+        lightness: number("lightness").unwrap_or(0.0),
+    };
+    Some(edit.limited())
+}
+
+fn color_range_to_json(edit: &ColorEdit) -> Value {
     json!({
         "hue": edit.hue,
         "saturation": edit.saturation,
@@ -564,12 +581,17 @@ fn color_edit_to_json(edit: &ColorEdit) -> Value {
         "low": edit.low,
         "high": edit.high,
         "smoothness": edit.smoothness,
-        "inverted": edit.inverted,
-        "enabled": edit.enabled,
-        "hue_shift": edit.hue_shift,
-        "saturation_shift": edit.saturation_shift,
-        "lightness": edit.lightness,
     })
+}
+
+fn color_edit_to_json(edit: &ColorEdit) -> Value {
+    let mut json = color_range_to_json(edit);
+    json["inverted"] = edit.inverted.into();
+    json["enabled"] = edit.enabled.into();
+    json["hue_shift"] = edit.hue_shift.into();
+    json["saturation_shift"] = edit.saturation_shift.into();
+    json["lightness"] = edit.lightness.into();
+    json
 }
 
 /// Returns `None` if it makes no sense.
@@ -1524,6 +1546,44 @@ mod tests {
             }
             save(photo, &Edits::default()).unwrap();
             assert!(!sidecar(photo).exists());
+        });
+    }
+
+    #[test]
+    fn color_masks_are_saved() {
+        with_photo("color-masks", |photo| {
+            let mut edits = Edits::default();
+            let stroke = Stroke::parse("50000 50000", 0.1, 20.0, 80.0, true);
+            let shape = Shape::Color {
+                colors: vec![
+                    ColorEdit::around([0.6, 0.25, 0.08]),
+                    ColorEdit::around([0.1, 0.2, 0.6]),
+                ],
+                strokes: stroke.into_iter().collect(),
+            };
+            edits.layers.add(shape.clone()).unwrap();
+            save(photo, &edits).unwrap();
+            let loaded = load(photo).unwrap().layers;
+            assert_eq!(loaded.get()[0].mask.shape, shape);
+
+            // Only the ranges matter, and not more than there is space for.
+            let color = r#"{"hue": 400, "saturation": 50, "inverted": true, "lightness": 9}"#;
+            let many = vec![color; 20].join(", ");
+            let text = format!(
+                r#"{{"version": 1, "edits": {{"layers": [{{"mask": {{"shapes": [
+                {{"type": "color", "colors": [7, {many}]}}]}}}}]}}}}"#
+            );
+            fs::write(sidecar(photo), text).unwrap();
+            let loaded = load(photo).unwrap().layers;
+            let Shape::Color { colors, strokes } = &loaded.get()[0].mask.shape else {
+                panic!("{loaded:?}");
+            };
+            let expected = ColorEdit {
+                hue: 40.0,
+                ..ColorEdit::WHOLE
+            };
+            assert_eq!(colors[..], [expected; 8]);
+            assert!(strokes.is_empty());
         });
     }
 

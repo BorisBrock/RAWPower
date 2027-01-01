@@ -38,6 +38,7 @@ You can also type the problem into the search above the tools, such as "too dark
 | Only a very specific color is wrong, such as a shirt or red skin | [Color editor](color.md#color-editor) |
 | Everything is correct, but the photo has no mood | [Color grading](color.md#color-grading) |
 | The photo should be black and white | [Black and white](color.md#black-and-white) |
+| Only one thing should keep its color | [A layer with a color range](layers.md#select-a-color) |
 
 </div>
 

@@ -108,7 +108,7 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Keep the shape of a radial mask | ++shift++ while dragging its edge |
 | Rename a layer | Double-click it |
 
-With a brush layer:
+With a brush layer, or while painting in a mask of colors:
 
 | Action | Keys or mouse |
 |---|---|

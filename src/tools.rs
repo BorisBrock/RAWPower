@@ -19,7 +19,6 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
-    brush::Brush,
     color_editor::{self, ColorEdits},
     crop::{Crop, CropTool},
     curve::{self, Curve, Curves},
@@ -30,7 +29,7 @@ use crate::{
     heal::Spots,
     histogram::{self, Clipping, Counts},
     info::{Info, Row},
-    layers::{self, Added, BACKGROUND, LayerId, Layers, List, Stack},
+    layers::{self, Added, BACKGROUND, Clicks, LayerId, Layers, List, Painting, Picks, Stack},
     lens::Source,
     lut::{LutName, Luts},
     picker::Picking,
@@ -1289,7 +1288,7 @@ pub struct PanelPhoto<'a> {
     pub layer: LayerId,
     /// Whether the photo is shown with the mask of the selected layer.
     pub show_mask: &'a mut bool,
-    pub brush: &'a mut Brush,
+    pub painting: &'a mut Painting,
     /// All values the photo is shown with.
     pub shown: Stack,
     pub crop: &'a mut Option<Crop>,
@@ -1321,6 +1320,7 @@ pub struct PanelPhoto<'a> {
     pub pick_problem: Option<&'static str>,
     /// Why no gray area can be picked at the moment.
     pub gray_problem: Option<&'static str>,
+    pub mask_problem: Option<&'static str>,
 }
 
 impl PanelPhoto<'_> {
@@ -1562,6 +1562,8 @@ impl ToolsPanel {
         let name = match picking {
             Picking::Color => COLOR_EDITOR,
             Picking::Gray => WHITE_BALANCE,
+            // The colors of masks are not in a tool.
+            Picking::Mask => return,
         };
         self.reveal = Some(name);
         self.search.clear();
@@ -1734,7 +1736,12 @@ impl ToolsPanel {
             match added {
                 Some(Added::Layer(id)) => {
                     *photo.selected = id;
-                    photo.brush.click = false;
+                    photo.painting.brush.click = false;
+                }
+                Some(Added::Color(id)) => {
+                    *photo.selected = id;
+                    photo.painting.brush.click = false;
+                    request = Some(Request::Pick(Picking::Mask));
                 }
                 Some(Added::Smart(smart)) => request = Some(Request::Smart(smart)),
                 None => {}
@@ -1778,17 +1785,26 @@ impl ToolsPanel {
             if photo.layers.find(photo.layer).is_some() {
                 // Without the state of the sliders of another layer.
                 ui.push_id(("layer", photo.layer), |ui| {
-                    let wants_click = layers::settings(
+                    let picks = Picks {
+                        is_active: photo.picking == Some(Picking::Mask),
+                        problem: photo.mask_problem,
+                        smart_problem: problem,
+                    };
+                    let wanted = layers::settings(
                         ui,
                         photo.layers,
                         photo.layer,
                         photo.size.map(|size| (size, crop)),
                         photo.show_mask,
-                        photo.brush,
-                        problem,
+                        photo.painting,
+                        &picks,
                     );
-                    if wants_click {
-                        request = Some(Request::Smart(Smart::Click));
+                    match wanted {
+                        Some(Clicks::SelectObjects) => {
+                            request = Some(Request::Smart(Smart::Click));
+                        }
+                        Some(Clicks::PickColors) => request = Some(Request::Pick(Picking::Mask)),
+                        None => {}
                     }
                 });
             }

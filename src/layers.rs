@@ -15,6 +15,7 @@ use eframe::egui::{
 
 use crate::{
     brush::{Brush, Raster, Strokes},
+    color_editor::{self, ColorEdit},
     crop::{Crop, rotate},
     slider::SettingSlider,
     smart::{Click, Smart, Status},
@@ -25,6 +26,8 @@ use crate::{
 
 /// Without the background. Also in `develop.wgsl`.
 pub const MAX_LAYERS: usize = 15;
+/// The colors of one mask. Also in `develop.wgsl`.
+pub const MAX_COLORS: usize = 8;
 /// The smallest and largest radius, as parts of the long edge.
 const RADII: [f64; 2] = [0.005, 5.0];
 /// How far masks can reach beyond the photo.
@@ -53,6 +56,12 @@ pub enum Shape {
     },
     /// What the user has painted.
     Brush(Strokes),
+    /// All places with one of these colors, which the user has corrected with the brush.
+    Color {
+        /// Only their ranges matter.
+        colors: Vec<ColorEdit>,
+        strokes: Strokes,
+    },
 }
 
 /// What a mask can be, without where it is.
@@ -61,16 +70,18 @@ enum Kind {
     Linear,
     Radial,
     Brush,
+    Color,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Brush];
+    const ALL: [Self; 4] = [Self::Linear, Self::Radial, Self::Brush, Self::Color];
 
     fn name(self) -> &'static str {
         match self {
             Self::Linear => "Linear",
             Self::Radial => "Radial",
             Self::Brush => "Brush",
+            Self::Color => "Color",
         }
     }
 
@@ -80,6 +91,7 @@ impl Kind {
             Self::Linear => "Linear gradient",
             Self::Radial => "Radial gradient",
             Self::Brush => "Custom brush",
+            Self::Color => "Color range",
         }
     }
 
@@ -88,6 +100,7 @@ impl Kind {
             Self::Linear => "Add a layer that fades out evenly, such as for the sky",
             Self::Radial => "Add a layer for an oval area",
             Self::Brush => "Add a layer for an area you paint",
+            Self::Color => "Add a layer for everything with a color you click",
         }
     }
 
@@ -96,6 +109,10 @@ impl Kind {
             Self::Linear => new_linear(size, crop),
             Self::Radial => new_radial(size, crop),
             Self::Brush => Shape::Brush(Strokes::default()),
+            Self::Color => Shape::Color {
+                colors: Vec::new(),
+                strokes: Strokes::default(),
+            },
         }
     }
 }
@@ -116,12 +133,40 @@ impl Shape {
             Self::Linear { .. } => Kind::Linear,
             Self::Radial { .. } => Kind::Radial,
             Self::Brush(_) => Kind::Brush,
+            Self::Color { .. } => Kind::Color,
         }
     }
 
+    /// Those of a mask of colors.
+    pub fn colors(&self) -> &[ColorEdit] {
+        match self {
+            Self::Color { colors, .. } => colors,
+            _ => &[],
+        }
+    }
+
+    /// `None` if nothing can be painted in this mask.
+    pub fn strokes_mut(&mut self) -> Option<&mut Strokes> {
+        match self {
+            Self::Brush(strokes) | Self::Color { strokes, .. } => Some(strokes),
+            _ => None,
+        }
+    }
+
+    /// Adds a color, which is linear sRGB, to a mask of colors. Returns its index.
+    pub fn add_color(&mut self, color: [f32; 3]) -> Option<usize> {
+        let Self::Color { colors, .. } = self else {
+            return None;
+        };
+        (colors.len() < MAX_COLORS).then(|| {
+            colors.push(ColorEdit::around(color));
+            colors.len() - 1
+        })
+    }
+
     /// Another kind of mask. Gradients stay at the same place, and switching twice brings
-    /// most of them back, except for the feather and the second radius. A brush always
-    /// starts from scratch.
+    /// most of them back, except for the feather and the second radius. Strokes only stay
+    /// between a brush and colors.
     fn switched(&self, kind: Kind, size: Vec2, crop: Crop) -> Self {
         let long = f64::from(size.max_elem());
         let switched = match (kind, self.clone()) {
@@ -152,16 +197,21 @@ impl Shape {
                     to: edge(1.0),
                 }
             }
+            (Kind::Color, Self::Brush(strokes)) => Self::Color {
+                colors: Vec::new(),
+                strokes,
+            },
+            (Kind::Brush, Self::Color { strokes, .. }) => Self::Brush(strokes),
             _ => kind.new_shape(size, crop),
         };
         switched.limited().unwrap_or_else(|| self.clone())
     }
 
-    /// `size` is the one of the photo. `None` if the mask is painted.
+    /// `size` is the one of the photo. `None` if the mask is painted or depends on colors.
     pub fn distance(&self, size: Vec2) -> Option<Distance> {
         let [width, height] = [size.x, size.y].map(f64::from);
         Some(match *self {
-            Self::Brush(_) => return None,
+            Self::Brush(_) | Self::Color { .. } => return None,
             Self::Linear { from, to } => {
                 let along = [(to[0] - from[0]) * width, (to[1] - from[1]) * height];
                 let length = (along[0].powi(2) + along[1].powi(2)).max(1e-3);
@@ -203,6 +253,12 @@ impl Shape {
         Some(match self {
             // Strokes have limits of their own.
             Self::Brush(_) => self,
+            Self::Color { colors, strokes } => Self::Color {
+                colors: (colors.into_iter().take(MAX_COLORS))
+                    .map(ColorEdit::only_range)
+                    .collect(),
+                strokes,
+            },
             Self::Linear { from, to } => Self::Linear {
                 from: place(from)?,
                 to: place(to)?,
@@ -235,7 +291,7 @@ pub struct Mask {
 
 impl Mask {
     /// How much a place belongs to it, from 0 to 1. The shader has the same formula.
-    /// `None` if the mask is painted.
+    /// `None` if the mask is painted or depends on colors.
     fn weight(&self, place: [f64; 2], size: Vec2) -> Option<f64> {
         let distance = self.shape.distance(size)?;
         let [x, y] = (distance.rows).map(|[x, y, add]| x * place[0] + y * place[1] + add);
@@ -491,14 +547,14 @@ impl Shape {
         match self {
             Self::Linear { .. } => &LINEAR_HANDLES,
             Self::Radial { .. } => &RADIAL_HANDLES,
-            Self::Brush(_) => &[],
+            Self::Brush(_) | Self::Color { .. } => &[],
         }
     }
 
     /// Where a handle is on the screen.
     fn handle(&self, handle: Handle, place: &Place) -> Pos2 {
         let at = match (self, handle) {
-            (Self::Brush(_), _) => [0.5; 2],
+            (Self::Brush(_) | Self::Color { .. }, _) => [0.5; 2],
             (Self::Linear { from, .. }, Handle::From) => *from,
             (Self::Linear { to, .. }, Handle::To) => *to,
             (Self::Linear { from, to }, _) => [0, 1].map(|i| (from[i] + to[i]) / 2.0),
@@ -532,7 +588,7 @@ impl Shape {
     /// Moves a handle to a place in the photo. `even` changes both radii.
     fn drag(&mut self, handle: Handle, to: [f64; 2], size: Vec2, even: bool) {
         let moved = match self {
-            Self::Brush(_) => return,
+            Self::Brush(_) | Self::Color { .. } => return,
             Self::Linear { from, to: end } => {
                 let (mut new_from, mut new_end) = (*from, *end);
                 match handle {
@@ -593,7 +649,7 @@ impl Shape {
             painter.add(Paint::line(points, Stroke::new(width, theme::ON_PHOTO)));
         };
         match *self {
-            Self::Brush(_) => {}
+            Self::Brush(_) | Self::Color { .. } => {}
             Self::Linear { from, to } => {
                 // At a right angle in the photo, which may not be one on the screen.
                 let size = [place.size.x, place.size.y].map(f64::from);
@@ -695,6 +751,10 @@ pub fn edit_mask(ui: &Ui, area: Rect, place: &Place, layer: &mut Layer, visible:
 #[derive(Default)]
 pub struct Painting {
     pub brush: Brush,
+    /// The selected one of a mask of colors.
+    pub color: usize,
+    /// Whether dragging paints in a mask of colors, where it moves the photo otherwise.
+    pub in_colors: bool,
     /// The layer of the current stroke.
     layer: Option<LayerId>,
     /// Where the rectangle around an object starts, while it is drawn.
@@ -704,6 +764,19 @@ pub struct Painting {
 }
 
 impl Painting {
+    /// For another layer or photo.
+    pub fn leave_layer(&mut self) {
+        (self.color, self.in_colors) = (0, false);
+    }
+
+    pub fn can_paint(&self, shape: &Shape) -> bool {
+        match shape {
+            Shape::Brush(_) => true,
+            Shape::Color { .. } => self.in_colors,
+            _ => false,
+        }
+    }
+
     /// What is left for the view, before `paint`.
     pub fn controls(&self, ui: &Ui) -> Controls {
         ui.input(|i| Controls {
@@ -717,7 +790,10 @@ impl Painting {
 
     /// Adds strokes to the mask of a layer. `response` is the one of the whole view.
     pub fn paint(&mut self, ui: &Ui, response: &Response, place: &Place, layer: &mut Layer) {
-        let Shape::Brush(strokes) = &mut layer.mask.shape else {
+        if !self.can_paint(&layer.mask.shape) {
+            return;
+        }
+        let Some(strokes) = layer.mask.shape.strokes_mut() else {
             return;
         };
         if self.layer != Some(layer.id) || self.brush.click {
@@ -1034,6 +1110,8 @@ impl List {
 /// What the user wants from a neural network, or a layer that was added.
 pub enum Added {
     Layer(LayerId),
+    /// Its colors still have to be picked.
+    Color(LayerId),
     Smart(Smart),
 }
 
@@ -1077,7 +1155,10 @@ pub fn add_button(
                 if button.clicked()
                     && let Some(size) = size
                 {
-                    added = layers.add(kind.new_shape(size, crop)).map(Added::Layer);
+                    added = layers.add(kind.new_shape(size, crop)).map(match kind {
+                        Kind::Color => Added::Color,
+                        _ => Added::Layer,
+                    });
                 }
             }
         })
@@ -1120,18 +1201,36 @@ pub fn smart_status(ui: &mut Ui, status: Status) -> bool {
     cancel.inner
 }
 
+/// What clicks in the photo should do from now on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Clicks {
+    SelectObjects,
+    PickColors,
+}
+
+/// What the buttons for clicks in the photo need to know.
+pub struct Picks<'a> {
+    /// Whether colors for the mask are being picked.
+    pub is_active: bool,
+    /// Why that is not possible at the moment.
+    pub problem: Option<&'static str>,
+    /// The same for selecting objects.
+    pub smart_problem: Option<&'a str>,
+}
+
 /// What belongs to the layer itself, and not to one of its tools. `photo` is its
-/// size and crop, once it is loaded. Returns whether clicks should select objects from now on.
+/// size and crop, once it is loaded.
 pub fn settings(
     ui: &mut Ui,
     layers: &mut Layers,
     id: LayerId,
     photo: Option<(Vec2, Crop)>,
     show_mask: &mut bool,
-    brush: &mut Brush,
-    smart_problem: Option<&str>,
-) -> bool {
-    let mut wants_click = false;
+    painting: &mut Painting,
+    picks: &Picks,
+) -> Option<Clicks> {
+    let smart_problem = picks.smart_problem;
+    let mut wanted = None;
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.separator();
     let row = ui.horizontal(|ui| {
@@ -1153,6 +1252,10 @@ pub fn settings(
                     && current != kind
                 {
                     *shape = shape.switched(kind, size, crop);
+                    painting.leave_layer();
+                    if kind == Kind::Color && picks.problem.is_none() {
+                        wanted = Some(Clicks::PickColors);
+                    }
                 }
             }
         });
@@ -1175,31 +1278,115 @@ pub fn settings(
                 .default(NEW_FEATHER)
                 .one_row(ui);
         }
-        if let Shape::Brush(strokes) = &mut layer.mask.shape {
-            wants_click = brush_settings(ui, brush, strokes, smart_problem);
+        match &mut layer.mask.shape {
+            Shape::Brush(strokes) => {
+                if brush_settings(ui, &mut painting.brush, None, strokes, smart_problem) {
+                    wanted = Some(Clicks::SelectObjects);
+                }
+            }
+            Shape::Color { colors, strokes } => {
+                if color_settings(ui, colors, painting, picks) {
+                    wanted = Some(Clicks::PickColors);
+                }
+                let (brush, in_colors) = (&mut painting.brush, &mut painting.in_colors);
+                if brush_settings(ui, brush, Some(in_colors), strokes, smart_problem) {
+                    wanted = Some(Clicks::SelectObjects);
+                }
+            }
+            _ => {}
         }
         ui.horizontal(|ui| {
             ui.checkbox(&mut layer.mask.inverted, "Invert mask");
             ui.checkbox(show_mask, "Show mask").on_hover_text("M");
         });
     });
-    wants_click
+    wanted
 }
 
-/// Returns whether clicks should select objects from now on.
+/// The colors of a mask, and the range of the selected one. Returns whether to start or stop
+/// picking colors.
+fn color_settings(
+    ui: &mut Ui,
+    colors: &mut Vec<ColorEdit>,
+    painting: &mut Painting,
+    picks: &Picks,
+) -> bool {
+    const SWATCH: f32 = 20.0;
+    let mut pick = false;
+    painting.color = painting.color.min(colors.len().saturating_sub(1));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let button = Button::new("Pick mask color").selected(picks.is_active);
+        pick = ui
+            .add_enabled(picks.problem.is_none(), button)
+            .on_hover_text("Click a color in the photo to add it to the mask")
+            .on_disabled_hover_text(picks.problem.unwrap_or_default())
+            .clicked();
+        for (i, color) in colors.iter().enumerate() {
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(SWATCH), Sense::click());
+            let is_selected = painting.color == i;
+            response.widget_info(|| {
+                let name = format!("Mask color {}", i + 1);
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, is_selected, name)
+            });
+            if response.clicked() {
+                // Its range is hidden while painting.
+                (painting.color, painting.in_colors) = (i, false);
+            }
+            let border = match is_selected {
+                true => Stroke::new(2.0_f32, theme::accent()),
+                false => Stroke::new(1.0_f32, theme::outline()),
+            };
+            let rect = rect.shrink(2.0);
+            ui.painter()
+                .rect(rect, 3.0, color.swatch(), border, StrokeKind::Outside);
+        }
+        if !colors.is_empty()
+            && ui
+                .button("Remove color")
+                .on_hover_text("Remove the selected color from the mask")
+                .clicked()
+        {
+            colors.remove(painting.color);
+            painting.color = painting.color.min(colors.len().saturating_sub(1));
+        }
+    });
+    if picks.is_active {
+        let hint = "Click the photo. Shift-click picks several colors.";
+        ui.label(RichText::new(hint).color(theme::text_dim()).size(11.0));
+    }
+    // The wheel is large, and nobody needs it while painting.
+    if !painting.in_colors
+        && let Some(color) = colors.get_mut(painting.color)
+    {
+        ui.push_id(("mask color", painting.color), |ui| {
+            color_editor::range_ui(ui, color, |_, _| {});
+        });
+    }
+    pick
+}
+
+/// Returns whether clicks should select objects from now on. With `in_colors`, the brush can
+/// also be turned off.
 fn brush_settings(
     ui: &mut Ui,
     brush: &mut Brush,
+    mut in_colors: Option<&mut bool>,
     strokes: &mut Strokes,
     smart_problem: Option<&str>,
 ) -> bool {
     let usual = Brush::default();
-    let is_painting = !brush.click;
+    let can_turn_off = in_colors.is_some();
+    let is_on = in_colors.as_deref().is_none_or(|on| *on);
+    let is_painting = is_on && !brush.click;
     for (value, default, name) in [
         (&mut brush.size, usual.size, "Size"),
         (&mut brush.softness, usual.softness, "Softness"),
         (&mut brush.strength, usual.strength, "Strength"),
     ] {
+        if !is_on {
+            break;
+        }
         ui.add_enabled_ui(is_painting, |ui| {
             SettingSlider::new(value, 0.0..=100.0, name)
                 .default(default)
@@ -1214,20 +1401,36 @@ fn brush_settings(
         for (name, erase) in [("Paint", false), ("Erase", true)] {
             let button = Button::new(name).selected(is_painting && brush.erase == erase);
             if ui.add(button).on_hover_text("E").clicked() {
+                let was_active = is_painting && brush.erase == erase;
                 (brush.erase, brush.click) = (erase, false);
+                if let Some(on) = &mut in_colors {
+                    **on = !was_active;
+                }
             }
         }
         wants_click = ui
             .add_enabled(
                 smart_problem.is_none(),
-                Button::new("Select").selected(brush.click),
+                Button::new("Select").selected(is_on && brush.click),
             )
             .on_hover_text(
                 "Click an object, or drag a rectangle around it. With Ctrl, it is taken away",
             )
             .on_disabled_hover_text(smart_problem.unwrap_or_default())
             .clicked();
-        let clear = ui.add_enabled(!strokes.is_empty(), Button::new("Clear mask"));
+        if wants_click
+            && is_on
+            && brush.click
+            && let Some(on) = &mut in_colors
+        {
+            **on = false;
+            wants_click = false;
+        }
+        let name = match can_turn_off {
+            true => "Clear strokes",
+            false => "Clear mask",
+        };
+        let clear = ui.add_enabled(!strokes.is_empty(), Button::new(name));
         if clear.clicked() {
             *strokes = Strokes::default();
         }
@@ -1392,8 +1595,19 @@ pub fn egui_label(
     )
 }
 
-/// A small picture of the mask: white is where the layer changes the photo.
+/// A small picture of the mask: white is where the layer changes the photo. A mask of colors
+/// shows these instead.
 fn paint_mask(ui: &Ui, rect: Rect, mask: &Mask, size: Vec2, painted: Option<&Raster>) {
+    if let Shape::Color { colors, .. } = &mask.shape {
+        ui.painter().rect_filled(rect, 2.0, Color32::BLACK);
+        let width = rect.width() / colors.len().max(1) as f32;
+        for (i, color) in colors.iter().enumerate() {
+            let left = rect.left() + i as f32 * width;
+            let part = Rect::from_min_size(pos2(left, rect.top()), vec2(width, rect.height()));
+            ui.painter().rect_filled(part, 0.0, color.swatch());
+        }
+        return;
+    }
     // As many as there are points on the screen.
     const COLUMNS: u32 = 30;
     const ROWS: u32 = 20;

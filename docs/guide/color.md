@@ -202,7 +202,8 @@ If ranges overlap, their changes add up. The order does not matter.
 !!! note
 
     The tool only knows colors, not things: a blue car changes together with the blue
-    sky behind it.
+    sky behind it. In a layer with a [color range](layers.md#select-a-color), you can correct
+    that with a brush.
 
 !!! example "Turn a blue jacket red"
 

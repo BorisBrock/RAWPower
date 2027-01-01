@@ -105,7 +105,7 @@ use heal::Spots;
 use histogram::{Clipping, Histogram};
 use import_dialog::ImportDialog;
 use info::InfoLoader;
-use layers::{BACKGROUND, LayerId, Layers, Painting, Place, Shape, Stack, WHEEL_STEP};
+use layers::{BACKGROUND, LayerId, Layers, MAX_COLORS, Painting, Place, Shape, Stack, WHEEL_STEP};
 use library::{EditsRequest, Library};
 use lines::LineFinder;
 use loader::Loader;
@@ -858,6 +858,8 @@ impl App {
         // Undo may have removed it.
         if self.layers.find(self.selected).is_none() {
             self.selected = BACKGROUND;
+            self.painting.leave_layer();
+            self.picking.take_if(|picking| *picking == Picking::Mask);
         }
         let edits = self.current_edits();
         let (compare, hidden) = (self.compare, self.hidden.clone());
@@ -908,10 +910,6 @@ impl App {
                 }
             });
         self.hidden.update(&self.stack());
-        if self.selected != selected {
-            self.picking = None;
-            self.tools.reset_selection();
-        }
         // The panel and the toolbar were drawn before these changes.
         if self.current_edits() != edits
             || self.compare != compare
@@ -1076,6 +1074,7 @@ impl App {
         };
         let pick_problem = self.pick_problem(Picking::Color);
         let gray_problem = self.pick_problem(Picking::Gray);
+        let mask_problem = self.pick_problem(Picking::Mask);
         let smart_problem = self.smart_problem();
         let size = self.photo_size();
         let shown = self.shown_stack();
@@ -1094,7 +1093,7 @@ impl App {
             selected: &mut self.selected,
             layer,
             show_mask: &mut self.show_mask,
-            brush: &mut self.painting.brush,
+            painting: &mut self.painting,
             shown,
             crop: &mut self.crop,
             retouch: &mut self.retouch,
@@ -1114,6 +1113,7 @@ impl App {
             picking: self.picking,
             pick_problem,
             gray_problem,
+            mask_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
         if let Some(mut values) = layer_values {
@@ -1121,6 +1121,18 @@ impl App {
             self.layers.change(layer, |layer| layer.values = values);
         }
         self.values.forget_version();
+        // Before the request, which may be about the new layer.
+        if self.selected != layer {
+            self.picking = None;
+            self.painting.leave_layer();
+            self.tools.reset_selection();
+        }
+        // Both need the clicks in the photo, and the kind of the mask may have changed.
+        let mask = self.layers.find(self.selected).map(|layer| &layer.mask);
+        let has_colors = mask.is_some_and(|mask| matches!(mask.shape, Shape::Color { .. }));
+        if self.painting.in_colors || !has_colors {
+            self.picking.take_if(|picking| *picking == Picking::Mask);
+        }
         if matches!(request, Ok(Some(_))) {
             // The dialogs and the denoiser come before the tools.
             ui.ctx().request_repaint();
@@ -1168,6 +1180,11 @@ impl App {
             _ if !loader.is_complete(current) => Some("Loading…"),
             _ if picking == Picking::Color && self.selected_values().color_edits.is_full() => {
                 Some("There is no space for more edits")
+            }
+            _ if picking == Picking::Mask => {
+                let layer = self.layers.find(self.selected);
+                let is_full = layer.is_some_and(|l| l.mask.shape.colors().len() >= MAX_COLORS);
+                is_full.then_some("There is no space for more colors")
             }
             _ => None,
         }
@@ -1317,6 +1334,23 @@ impl App {
     fn toggle_picking(&mut self, picking: Picking) {
         let start = self.picking != Some(picking) && self.pick_problem(picking).is_none();
         self.picking = start.then_some(picking);
+        if picking == Picking::Mask {
+            self.painting.in_colors = false;
+        }
+    }
+
+    fn add_mask_color(&mut self, color: [f32; 3]) {
+        let mut index = None;
+        self.layers.change(self.selected, |layer| {
+            index = layer.mask.shape.add_color(color);
+        });
+        if let Some(index) = index {
+            self.painting.color = index;
+            self.compare = false;
+        }
+        if self.pick_problem(Picking::Mask).is_some() {
+            self.picking.take_if(|picking| *picking == Picking::Mask);
+        }
     }
 
     /// Makes this color gray, which is from before the white balance.
@@ -1442,7 +1476,7 @@ impl App {
             if smart == Smart::Object {
                 self.add_smart_layer(smart, Strokes::default());
             }
-            self.painting.brush.click = true;
+            (self.painting.brush.click, self.painting.in_colors) = (true, true);
         }
         let Some((_, wish, found)) = answer else {
             return;
@@ -1481,7 +1515,7 @@ impl App {
             }
             (Wish::Object(click), Ok(Some(Outcome::Mask(found)))) => {
                 self.layers.change(click.layer, |layer| {
-                    if let Shape::Brush(strokes) = &mut layer.mask.shape {
+                    if let Some(strokes) = layer.mask.shape.strokes_mut() {
                         strokes.push(Stroke::from_found(found, click.erase));
                     }
                 });
@@ -1520,6 +1554,7 @@ impl App {
     fn add_smart_layer(&mut self, smart: Smart, strokes: Strokes) {
         if let Some(id) = self.layers.add_smart(smart, strokes) {
             self.selected = id;
+            self.painting.leave_layer();
             // Otherwise, nothing would seem to happen.
             self.compare = false;
         }
@@ -2635,6 +2670,7 @@ impl App {
         self.use_edits(edits);
         self.retouch_tool.leave_photo();
         self.painting.click = None;
+        self.painting.leave_layer();
         self.wanted_smart = None;
         self.confirm_smart = None;
         if let Some(finder) = &mut self.mask_finder {
@@ -2999,7 +3035,7 @@ impl App {
     /// Whether dragging in the photo paints the mask of the selected layer.
     fn can_paint(&self) -> bool {
         let layer = self.layers.find(self.selected);
-        let is_painted = layer.is_some_and(|layer| matches!(layer.mask.shape, Shape::Brush(_)));
+        let is_painted = layer.is_some_and(|layer| self.painting.can_paint(&layer.mask.shape));
         let is_free = self.crop_tool.is_none() && !self.retouch_tool.is_open;
         is_painted && self.picking.is_none() && !self.compare && is_free
     }
@@ -3073,12 +3109,16 @@ impl App {
             .filter(|_| !self.retouch_tool.is_open)
             .and_then(|values| self.tools.shown_color_edit(values));
         let can_paint = self.can_paint();
-        // Without any edits, nobody could see what they are painting.
-        let is_neutral = can_paint && *self.selected_values() == UNEDITED;
+        let mask = self.layers.find(self.selected).map(|layer| &layer.mask);
+        let has_colors = mask.is_some_and(|mask| !mask.shape.colors().is_empty());
+        // Without any edits, nobody could see what they are painting or choosing.
+        let is_neutral = (can_paint || has_colors) && *self.selected_values() == UNEDITED;
         let retouching = self.retouch_tool.is_open;
         let show_mask = (self.show_mask || is_neutral)
             && !self.compare
             && !retouching
+            // The colors would be hidden.
+            && self.picking != Some(Picking::Mask)
             && self.selected != BACKGROUND;
         let time = ui.input(|i| i.time);
         match self.loader.as_ref().and_then(|loader| loader.get(current)) {
@@ -3211,6 +3251,7 @@ impl App {
                                 output: match picking {
                                     Picking::Color => Output::Picked(self.selected),
                                     Picking::Gray => Output::Unbalanced(self.selected),
+                                    Picking::Mask => Output::MaskColors,
                                 },
                             }
                         });
@@ -3273,6 +3314,7 @@ impl App {
         self.finish_crop(action);
         match picked {
             Some((color, Output::Unbalanced(_))) => self.balance(color),
+            Some((color, Output::MaskColors)) => self.add_mask_color(color),
             Some((color, _)) => self.add_color_edit(color),
             None => {}
         }

@@ -24,12 +24,12 @@ use std::{
 
 use crate::{
     brush::{Raster, Strokes},
-    color_editor::{MAX_EDITS, SHADER_TABLE},
+    color_editor::{MAX_EDITS, RANGE_VALUES, SHADER_TABLE},
     curve::{self, STEPS},
     denoise::Image,
     heal::{History, Pixels},
     histogram::Clipping,
-    layers::{BACKGROUND, Layer, LayerId, MAX_LAYERS, Shape, Stack},
+    layers::{BACKGROUND, Layer, LayerId, MAX_COLORS, MAX_LAYERS, Shape, Stack},
     lens::{IDENTITY, KNOTS, Lens},
     local::{self, GAINS, Haze, Surroundings},
     lut::{LutName, Luts},
@@ -66,15 +66,17 @@ const PARAMS: usize =
     MAX_SETTINGS + PLACE + LENS + 4 * STEPS + SHADER_TABLE + GAINS + 4 + MAX_LAYERS * LAYER;
 /// OpenGL allows no more, in bytes.
 const _: () = assert!(PARAMS * 4 <= 16 << 10);
-/// The tone curves and color edits of the layers would be too much for that, so they are
-/// in a texture with this many pixels per layer.
-const TABLE_WIDTH: usize = STEPS + SHADER_TABLE / 4;
+/// The tone curves, color edits and mask colors of the layers would be too much for that, so
+/// they are in a texture with this many pixels per layer.
+const TABLE_WIDTH: usize = STEPS + SHADER_TABLE / 4 + MASK_COLORS / 4;
+/// The colors of a mask there.
+const MASK_COLORS: usize = MAX_COLORS * RANGE_VALUES;
 /// Long edge of the painted masks in pixels, which need one byte each. Brushes are soft,
 /// so more would hardly be visible.
 pub const MASK_SIZE: usize = 2048;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12);
+const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12 && MAX_COLORS == 8 && RANGE_VALUES == 8);
 /// Size of the small copy that is read back for the histogram. If it was much smaller, small
 /// white areas would be mixed with what is around them. Its rows need no filling up, see
 /// `row_bytes`.
@@ -106,7 +108,10 @@ pub enum Output {
     Picked(LayerId),
     /// The colors before the white balance of a layer, as linear light.
     Unbalanced(LayerId),
-    /// The photo, with the mask of a layer in red.
+    /// The colors that masks of colors depend on, as linear light.
+    MaskColors,
+    /// The photo, with the mask of a layer in red, or what is not in it dark for a mask of
+    /// colors.
     Mask(LayerId),
     /// Only what is brighter or darker than its surroundings, much more visible.
     Spots,
@@ -117,7 +122,7 @@ pub enum Output {
 impl Output {
     fn layer(self) -> LayerId {
         match self {
-            Self::Photo | Self::Spots | Self::Clipping(_) => BACKGROUND,
+            Self::Photo | Self::MaskColors | Self::Spots | Self::Clipping(_) => BACKGROUND,
             Self::Selection(layer, _)
             | Self::Picked(layer)
             | Self::Unbalanced(layer)
@@ -693,13 +698,25 @@ impl Renderer {
         photo: &GpuPhoto,
         corners: Corners,
         stack: &Stack,
+        size: [u32; 2],
+    ) -> Result<Vec<u8>, String> {
+        self.picture_of(photo, corners, stack, size, Output::Photo)
+    }
+
+    /// The same for another output.
+    pub fn picture_of(
+        &self,
+        photo: &GpuPhoto,
+        corners: Corners,
+        stack: &Stack,
         [width, height]: [u32; 2],
+        output: Output,
     ) -> Result<Vec<u8>, String> {
         let size = [width, height];
         // Without a missing one, as in the app.
         let lut = photo.loaded_lut(stack).unwrap_or(None);
         let place = InFrame::whole(size);
-        let input = photo.input(corners, place, stack, Output::Photo, lut);
+        let input = photo.input(corners, place, stack, output, lut);
         let (readback, done) = self.draw(photo, &self.develop_small, READBACK_FORMAT, size, &input);
         if !self.wait(&done) {
             return Err("The graphics card could not develop the photo".to_owned());
@@ -1165,10 +1182,14 @@ struct Masks {
     state: Mutex<MaskState>,
 }
 
+/// The strokes of a layer, and what they are painted on: 0 or 255. Masks of colors have
+/// both, see `color_mask` in `develop.wgsl`.
+type Drawing = (LayerId, u8);
+
 #[derive(Default)]
 struct MaskState {
     /// What is at each place in the texture. Free places are kept.
-    slots: Vec<Option<(LayerId, Raster)>>,
+    slots: Vec<Option<(Drawing, Raster)>>,
     /// With as many places.
     texture: Option<(wgpu::Texture, wgpu::BindGroup)>,
 }
@@ -1180,11 +1201,18 @@ impl Masks {
         stack: &Stack,
         needed: &[&Layer],
         photo: Vec2,
-    ) -> (wgpu::BindGroup, Vec<(LayerId, usize)>) {
-        let painted: Vec<(LayerId, &Strokes)> = (needed.iter())
-            .filter_map(|layer| match &layer.mask.shape {
-                Shape::Brush(strokes) => Some((layer.id, strokes)),
-                _ => None,
+    ) -> (wgpu::BindGroup, Vec<(Drawing, usize)>) {
+        let painted: Vec<(Drawing, &Strokes)> = (needed.iter())
+            .flat_map(|layer| {
+                let (strokes, starts) = match &layer.mask.shape {
+                    Shape::Brush(strokes) => (Some(strokes), &[0][..]),
+                    Shape::Color { strokes, .. } if !strokes.is_empty() => {
+                        (Some(strokes), &[0, 255][..])
+                    }
+                    _ => (None, &[][..]),
+                };
+                let drawing = |start: &u8| Some(((layer.id, *start), strokes?));
+                starts.iter().filter_map(drawing).collect::<Vec<_>>()
             })
             .collect();
         if painted.is_empty() {
@@ -1195,12 +1223,12 @@ impl Masks {
         // Not those that are just not needed here, as another place on the screen may
         // show them in the same frame.
         for slot in slots.iter_mut() {
-            slot.take_if(|(id, _)| stack.layers.find(*id).is_none());
+            slot.take_if(|((id, _), _)| stack.layers.find(*id).is_none());
         }
         let mut fresh = Vec::new();
         let mut places = Vec::new();
         for (id, _) in &painted {
-            let own = |slot: &Option<(LayerId, Raster)>| {
+            let own = |slot: &Option<(Drawing, Raster)>| {
                 slot.as_ref().is_some_and(|(owner, _)| owner == id)
             };
             let place = slots.iter().position(own).unwrap_or_else(|| {
@@ -1209,7 +1237,7 @@ impl Masks {
                     slots.push(None);
                     slots.len() - 1
                 });
-                slots[place] = Some((*id, Raster::new(photo, MASK_SIZE)));
+                slots[place] = Some((*id, Raster::starting_with(id.1, photo, MASK_SIZE)));
                 fresh.push(place);
                 place
             });
@@ -1780,6 +1808,7 @@ impl GpuPhoto {
             Output::Selection(..) => 1.0,
             Output::Picked(_) => 2.0,
             Output::Unbalanced(_) => 8.0,
+            Output::MaskColors => 9.0,
             Output::Mask(_) => 3.0,
             Output::Spots => 4.0,
             Output::Clipping(clipping) => match (clipping.shadows, clipping.highlights) {
@@ -1821,19 +1850,31 @@ impl GpuPhoto {
                 tables.resize(tables.len() + 4 * STEPS, 0.0);
             }
             tables.extend_from_slice(&table);
+            let colors = layer.mask.shape.colors();
+            for color in colors {
+                tables.extend_from_slice(&color.range_values());
+            }
+            tables.resize((i + 1) * TABLE_WIDTH * 4, 0.0);
 
             target[..MAX_SETTINGS].copy_from_slice(&self.settings(&layer.values));
-            let place = places.iter().find(|(id, _)| *id == layer.id);
+            let place = |start: u8| {
+                let place = places.iter().find(|(id, _)| *id == (layer.id, start));
+                place.map(|(_, place)| *place as f32)
+            };
             let (x, y, start, kind) = match layer.mask.shape.distance(self.size) {
+                None if matches!(layer.mask.shape, Shape::Color { .. }) => {
+                    let strokes = place(0).zip(place(255));
+                    let (empty, full) = strokes.unwrap_or_default();
+                    let has_strokes = f32::from(strokes.is_some());
+                    let count = colors.len() as f32;
+                    ([empty, full, 0.0], [count, has_strokes, 0.0], 0.0, 3.0)
+                }
                 Some(distance) => {
                     let [x, y] = distance.rows.map(|row| row.map(|value| value as f32));
                     let kind = f32::from(!distance.is_radial);
                     (x, y, (1.0 - distance.feather) as f32, kind)
                 }
-                None => {
-                    let place = place.map_or(0.0, |(_, place)| *place as f32);
-                    ([place, 0.0, 0.0], [0.0; 3], 0.0, 2.0)
-                }
+                None => ([place(0).unwrap_or(0.0), 0.0, 0.0], [0.0; 3], 0.0, 2.0),
             };
             let opacity = if layer.visible {
                 layer.opacity as f32 / 100.0

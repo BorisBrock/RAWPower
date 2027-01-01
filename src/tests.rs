@@ -7940,7 +7940,8 @@ fn masks_are_painted_erased_and_undone() {
     h.run();
     assert_eq!(strokes(&h, id).iter().filter(|s| s.erase).count(), 2);
     for (x, expected) in [(0.3, dark), (0.5, bright), (0.7, dark)] {
-        assert_eq!(pixel(&mut h, x, 0.5)[0], expected, "{x}");
+        // Dithering can change it by one.
+        assert!(pixel(&mut h, x, 0.5)[0].abs_diff(expected) <= 1, "{x}");
     }
     // A single click is also a stroke, and two of them do not zoom.
     let at = canvas(&h).lerp_inside(vec2(0.5, 0.68));
@@ -8389,7 +8390,8 @@ fn painted_masks_stay_in_place_in_a_rotated_crop() {
     h.run();
     // It is where the pointer was.
     assert!(pixel(&mut h, at[0], at[1])[0] > dark + 60);
-    assert_eq!(pixel(&mut h, beside[0], beside[1])[0], dark);
+    // Dithering can change it by one.
+    assert!(pixel(&mut h, beside[0], beside[1])[0].abs_diff(dark) <= 1);
     assert_eq!(strokes(&h, id).iter().count(), 1);
 }
 
@@ -8444,6 +8446,300 @@ fn several_painted_masks_do_not_get_mixed_up() {
     }
     (inverted.layers).change(ids[0], |layer| layer.mask.inverted = true);
     check(&inverted, &[false, true, true]);
+}
+
+/// A mask of these colors, which are linear sRGB.
+fn color_mask(colors: &[[f32; 3]], strokes: Strokes) -> Shape {
+    Shape::Color {
+        colors: colors.iter().copied().map(ColorEdit::around).collect(),
+        strokes,
+    }
+}
+
+const RED: [f32; 3] = [0.5, 0.0, 0.0];
+const BLUE: [f32; 3] = [0.0, 0.0, 0.5];
+
+/// How much of a layer is in the middle of each quarter of `test_photo`: red, green, blue, gray.
+fn coverage(renderer: &Renderer, photo: &GpuPhoto, stack: &Stack) -> [bool; 4] {
+    let mut without = stack.clone();
+    let id = stack.layers.get()[0].id;
+    without.layers.change(id, |layer| layer.visible = false);
+    let (with, without) = (
+        develop(renderer, photo, stack),
+        develop(renderer, photo, &without),
+    );
+    [[150, 100], [450, 100], [150, 300], [450, 300]].map(|[x, y]| {
+        let at = y * 600 + x;
+        farthest(&with[at..=at], &without[at..=at]) > 0.01
+    })
+}
+
+#[test]
+#[ignore]
+fn color_masks_contain_only_their_colors() {
+    let renderer = renderer();
+    let photo = renderer.upload(&test_photo(Orientation::Normal)).unwrap();
+    let mut brighter = UNEDITED;
+    brighter[0] = 1.0;
+    let covers = |stack: &Stack| coverage(&renderer, &photo, stack);
+    let with = |colors: &[[f32; 3]]| layered(color_mask(colors, Strokes::default()), brighter);
+    assert_eq!(covers(&with(&[])), [false; 4]);
+    let red = with(&[RED]);
+    assert_eq!(covers(&red), [true, false, false, false]);
+    assert_eq!(covers(&with(&[RED, BLUE])), [true, false, true, false]);
+    assert_eq!(covers(&with(&[[0.18; 3]])), [false, false, false, true]);
+
+    // The edits of the background and of other layers do not move it.
+    let mut edited = red.clone();
+    edited.background[BLACK_WHITE] = 1.0;
+    edited.background[5] = 80.0;
+    edited.background[CLARITY] = 50.0;
+    assert_eq!(covers(&edited), [true, false, false, false]);
+
+    let id = red.layers.get()[0].id;
+    let mut inverted = red.clone();
+    inverted
+        .layers
+        .change(id, |layer| layer.mask.inverted = true);
+    assert_eq!(covers(&inverted), [false, true, true, true]);
+
+    // All layers have their own colors.
+    let mut two = red;
+    let id = two.layers.add(color_mask(&[BLUE], Strokes::default()));
+    (two.layers).change(id.unwrap(), |layer| layer.values[BLACK_WHITE] = 1.0);
+    let pixels = develop(&renderer, &photo, &two);
+    let [red, green, blue] = [[150, 100], [450, 100], [150, 300]].map(|[x, y]| pixels[y * 600 + x]);
+    assert!(red[0] > red[1] + 0.2 && green[1] > green[0] + 0.2);
+    assert!((blue[2] - blue[0]).abs() < 0.01, "{blue:?}");
+}
+
+#[test]
+#[ignore]
+fn color_masks_can_be_corrected_with_the_brush() {
+    let renderer = renderer();
+    let photo = renderer.upload(&test_photo(Orientation::Normal)).unwrap();
+    let mut brighter = UNEDITED;
+    brighter[0] = 1.0;
+    // In the middle of the red and of the gray quarter.
+    let mut strokes = painted(HARD, &[[0.75, 0.75]]);
+    let erase = Brush {
+        erase: true,
+        ..HARD
+    };
+    erase.start(&mut strokes, [0.25, 0.25], true);
+    let stack = layered(color_mask(&[RED, BLUE], strokes.clone()), brighter);
+    let covers = |stack: &Stack| coverage(&renderer, &photo, stack);
+    assert_eq!(covers(&stack), [false, false, true, true]);
+
+    // Together with a painted layer, and with other colors below the same strokes.
+    let mut two = stack.clone();
+    let shape = Shape::Brush(painted(HARD, &[[0.75, 0.25]]));
+    let painted = two.layers.add(shape).unwrap();
+    (two.layers).change(painted, |layer| layer.values[0] = -3.0);
+    assert_eq!(covers(&two), [false, false, true, true]);
+    let id = stack.layers.get()[0].id;
+    two.layers.change(id, |layer| {
+        layer.mask.shape = color_mask(&[[0.0, 0.5, 0.0]], strokes);
+    });
+    assert_eq!(covers(&two), [false, true, false, true]);
+    two.layers.change(id, |layer| {
+        layer.mask.shape = color_mask(&[RED], Strokes::default());
+    });
+    assert_eq!(covers(&two), [true, false, false, false]);
+}
+
+#[test]
+#[ignore]
+fn colors_are_picked_for_a_mask_and_corrected() {
+    let mut h = gpu_app(&test_photo(Orientation::Normal));
+    let colors = |app: &App| {
+        let layer = app.layers.find(app.selected);
+        layer.map_or(0, |layer| layer.mask.shape.colors().len())
+    };
+    let strokes = |app: &App| match &app.layers.find(app.selected).unwrap().mask.shape {
+        Shape::Color { strokes, .. } => strokes.iter().count(),
+        other => panic!("{other:?}"),
+    };
+    // Shown in black and white, which must not matter.
+    h.state_mut().values[BLACK_WHITE] = 1.0;
+    choose_layer(&mut h, "Color range");
+    assert_eq!(h.state().picking, Some(Picking::Mask));
+    let (red, green) = ([0.4, 0.45], [0.6, 0.45]);
+    let at = |h: &Harness<'_, App>, place: [f32; 2]| canvas(h).lerp_inside(Vec2::from(place));
+    let place = at(&h, red);
+    click(&mut h, place);
+    wait_until(&mut h, |app| colors(app) == 1);
+    assert_eq!(h.state().picking, None);
+    let hue = |h: &Harness<'_, App>, i: usize| {
+        let app = h.state();
+        app.layers.find(app.selected).unwrap().mask.shape.colors()[i].hue
+    };
+    assert!((hue(&h, 0) - 29.0).abs() < 1.0);
+
+    // All else is darker until the layer is used.
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    let shown = pixel(&mut h, 0.6, 0.45)[1];
+    h.state_mut().change_selected(|values| values[0] = 0.5);
+    h.run();
+    let usual = pixel(&mut h, 0.6, 0.45)[1];
+    assert!(shown < usual / 2, "{shown} {usual}");
+    h.render().unwrap().save("target/color-mask.png").unwrap();
+
+    // Moves the photo until "Paint" is chosen.
+    let drag_in = |h: &mut Harness<'_, App>, place: [f32; 2]| {
+        let [from, to] = [at(h, place), at(h, [place[0], place[1] + 0.03])];
+        drag(h, from, to, Modifiers::NONE);
+        h.run();
+    };
+    drag_in(&mut h, green);
+    assert_eq!(strokes(h.state()), 0);
+    h.get_by_label("Paint").click();
+    h.run();
+    h.state_mut().painting.brush = HARD;
+    drag_in(&mut h, green);
+    assert_eq!(strokes(h.state()), 1);
+    h.render()
+        .unwrap()
+        .save("target/color-mask-brush.png")
+        .unwrap();
+    // The colors can still change, which stops painting.
+    h.get_by_label("Pick mask color").click();
+    h.run_steps(5);
+    assert!(h.state().picking == Some(Picking::Mask) && !h.state().can_paint());
+    let place = at(&h, green);
+    click(&mut h, place);
+    wait_until(&mut h, |app| colors(app) == 2);
+    assert_eq!(strokes(h.state()), 1);
+    assert!((hue(&h, 1) - 142.0).abs() < 2.0);
+
+    // Each of them is one step.
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!((colors(h.state()), strokes(h.state())), (1, 1));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!((colors(h.state()), strokes(h.state())), (1, 0));
+
+    // Another kind of mask or another layer stops picking.
+    h.get_by_label("Pick mask color").click();
+    h.run_steps(5);
+    assert_eq!(h.state().picking, Some(Picking::Mask));
+    h.get_by_label("Brush").click();
+    h.run_steps(5);
+    assert_eq!(h.state().picking, None);
+    // Not the tab, which is further to the right.
+    let places = h.get_all_by_label("Color").map(|node| node.rect().center());
+    let button = places.min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    slow_click(&mut h, button);
+    h.run_steps(5);
+    h.run_steps(5);
+    assert_eq!(h.state().picking, Some(Picking::Mask));
+    h.get_by_label("Background").click();
+    h.run_steps(5);
+    assert_eq!(h.state().picking, None);
+}
+
+/// How long the GPU needs for a 4K screen, with all else that is needed to read it back.
+/// `cargo test color_mask_speed -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn color_mask_speed() {
+    let renderer = renderer();
+    let photo = grey_photo(|x, y| (x + y) as f32 / 1000.0);
+    let photo = renderer.upload(&photo).unwrap();
+    let mut brighter = UNEDITED;
+    brighter[0] = 0.1;
+    let stack = |count: usize, shape: &Shape| {
+        let mut stack = Stack::from(UNEDITED);
+        for _ in 0..count {
+            let id = stack.layers.add(shape.clone()).unwrap();
+            (stack.layers).change(id, |layer| layer.values = brighter);
+        }
+        stack
+    };
+    let colors = color_mask(&[RED; 8], painted(HARD, &[[0.5, 0.5]]));
+    let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)].map(uncropped);
+    for (name, stack) in [
+        ("no layer", stack(0, &EVERYWHERE)),
+        ("1 gradient", stack(1, &EVERYWHERE)),
+        ("1 mask of colors", stack(1, &colors)),
+        ("15 gradients", stack(15, &EVERYWHERE)),
+        ("15 masks of colors", stack(15, &colors)),
+    ] {
+        let mut times: Vec<Duration> = (0..5)
+            .map(|_| {
+                let start = Instant::now();
+                let size = [3840, 2160];
+                renderer.picture(&photo, corners, &stack, size).unwrap();
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!("{name}: {:.1?}", times[times.len() / 2]);
+    }
+}
+
+/// Writes a photo to `target/color-mask-*.png`, as it is and with what is not in the mask of
+/// one of its colors dark. `PLACE` is where to pick it, and `ZOOM` is for a part of the photo
+/// around it.
+/// `RAW_FILE=photo.arw PLACE=0.4,0.5 cargo test color_mask_of_a_real -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn color_mask_of_a_real_photo() {
+    let Some(path) = std::env::var_os("RAW_FILE").map(PathBuf::from) else {
+        println!("RAW_FILE not set, skipped");
+        return;
+    };
+    let place = std::env::var("PLACE").unwrap_or("0.5,0.5".to_owned());
+    let place: Vec<f32> = place.split(',').map(|v| v.parse().unwrap()).collect();
+    let zoom: f32 = std::env::var("ZOOM").map_or(1.0, |zoom| zoom.parse().unwrap());
+    let renderer = renderer();
+    let photo = renderer.upload(&raw::load(&path).unwrap()).unwrap();
+    let size = photo.size();
+    let width = 1200;
+    let height = (width as f32 * size.y / size.x) as u32;
+    let mut stack = layered(color_mask(&[], Strokes::default()), UNEDITED);
+    let id = stack.layers.get()[0].id;
+    let look = |stack: &Stack, output: Output, reach: Vec2| {
+        let middle = vec2(place[0], place[1]);
+        let corner = (middle - reach / 2.0).clamp(Vec2::ZERO, vec2(1.0, 1.0) - reach);
+        let corners = [vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)];
+        renderer
+            .picture_of(
+                &photo,
+                corners.map(|at| uncropped(corner + at * reach)),
+                stack,
+                [width, height],
+                output,
+            )
+            .unwrap()
+    };
+    let (readback, done) = renderer.pick(&Area {
+        photo: &photo,
+        corners: [[0.0, 0.0], [0.004, 0.0], [0.0, 0.004]]
+            .map(|[x, y]| uncropped(vec2(place[0] + x, place[1] + y))),
+        in_frame: Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)),
+        stack: &stack,
+        output: Output::MaskColors,
+    });
+    while done.try_recv().is_err() {
+        renderer.poll();
+    }
+    let bytes = readback.pixels();
+    let color = [0, 4, 8].map(|i| f32::from_ne_bytes(bytes[i..i + 4].try_into().unwrap()));
+    stack.layers.change(id, |layer| {
+        layer.mask.shape = color_mask(&[color], Strokes::default())
+    });
+    println!("{:?}", stack.layers.get()[0].mask.shape);
+    for (name, output) in [("photo", Output::Photo), ("mask", Output::Mask(id))] {
+        let bytes = look(&stack, output, Vec2::splat(1.0 / zoom));
+        image::RgbaImage::from_raw(width, height, bytes)
+            .unwrap()
+            .save(format!("target/color-mask-{name}.png"))
+            .unwrap();
+    }
 }
 
 /// `cargo test --release brush_speed -- --ignored --nocapture`
