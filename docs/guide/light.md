@@ -7,8 +7,19 @@ Bright or dark, soft or full of contrast: these tools are in the tab "Light".
 - [Tone mapping](#tone-mapping) brings a bright sky and a dark ground together.
 - [Tone curve](#tone-curve) gives you full control.
 
-RAW photos start with a natural look, similar to the JPEGs of a camera. From there, work from top to
-bottom: first the exposure, then the rest.
+Work from top to bottom: first the exposure, then the rest.
+
+## The look of your camera
+
+RAW photos start with the look of your camera. Almost every RAW file contains a JPEG made by the
+camera: the picture you saw on its screen. The app compares the photo with this JPEG, and matches its
+brightness, contrast and colors. This happens for each photo, so it also works with the picture style
+you had set. You still edit the full RAW data.
+
+- If the camera was set to black and white, the app matches only the brightness and contrast. The photo
+  keeps its colors. To remove them, use [black and white](color.md#black-and-white).
+- Cameras can brighten only parts of a photo, such as the shadows. The app does not imitate that.
+- If there is no JPEG, or it looks too different, the photo starts with a natural standard look.
 
 ## Let the app start
 

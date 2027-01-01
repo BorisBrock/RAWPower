@@ -177,6 +177,9 @@ const MARGIN: f32 = 0.1;
 /// Part of the cells to use: those with the least detail, which need not match exactly.
 const SMOOTH: f32 = 0.85;
 const MIN_CELLS: usize = 200;
+/// Black and white JPEGs must have tones that differ by that much on the screen. Otherwise,
+/// they tell too little about the curve, such as a photo of a wall.
+const MIN_RANGE: f32 = 0.2;
 /// The JPEG shows something else if the brightness on the screen is typically that far off.
 const MAX_ERROR: f32 = 0.05;
 /// Phones brighten parts of the photo, which no look can do. Still, one that halves the
@@ -190,6 +193,16 @@ struct Pair {
     shown: [f32; 3],
     /// How much it counts, 1 on average.
     weight: f32,
+}
+
+impl Pair {
+    fn without_colors(&self) -> Self {
+        let [r, g, b] = self.photo;
+        Self {
+            photo: [0.2126 * r + 0.7152 * g + 0.0722 * b; 3],
+            ..*self
+        }
+    }
 }
 
 /// Lets rare colours count more, or a blue sky would decide what happens to yellow rocks.
@@ -213,8 +226,8 @@ fn weigh(pairs: &mut [Pair]) {
 }
 
 impl Look {
-    /// The one that makes the photo look like the JPEG. `None` if there is no such look, for
-    /// example because the JPEG is black and white.
+    /// The one that makes the photo look like the JPEG. `None` if there is no such look. If
+    /// the JPEG is black and white, only its brightness is used, and the colours stay.
     pub fn find(sensor: &Sensor, reference: &Reference) -> Option<Self> {
         Self::fit(&pairs(sensor, reference)?)
     }
@@ -222,9 +235,29 @@ impl Look {
     fn fit(pairs: &[Pair]) -> Option<Self> {
         let range = |[r, g, b]: [f32; 3]| r.max(g).max(b) - r.min(g).min(b);
         let colorful = pairs.iter().filter(|pair| range(pair.shown) > 0.02).count();
-        if pairs.len() < MIN_CELLS || colorful * 100 < pairs.len() {
+        if pairs.len() < MIN_CELLS {
             return None;
         }
+        if colorful * 100 < pairs.len() {
+            return Self::fit_grey(pairs);
+        }
+        Self::fit_all(pairs)
+    }
+
+    /// For a JPEG without colours.
+    fn fit_grey(pairs: &[Pair]) -> Option<Self> {
+        let mut tones: Vec<_> = pairs.iter().map(|pair| pair.shown[1]).collect();
+        tones.sort_by(f32::total_cmp);
+        let at = |percent: usize| tones[tones.len() * percent / 100];
+        if at(95) - at(5) < MIN_RANGE {
+            return None;
+        }
+        let pairs: Vec<_> = pairs.iter().map(Pair::without_colors).collect();
+        let curve = Self::fit_all(&pairs)?.curve;
+        Some(Self { curve, ..NO_LOOK })
+    }
+
+    fn fit_all(pairs: &[Pair]) -> Option<Self> {
         let mut values = START;
         let mut error = total_error(pairs, &values);
         // Levenberg-Marquardt: big steps far away from the solution, and exact ones near it.
@@ -642,12 +675,32 @@ mod tests {
     }
 
     #[test]
+    fn black_and_white_only_tells_the_brightness() {
+        let wanted = Look {
+            curve: ToneCurve {
+                power: 1.3,
+                middle: 0.2,
+            },
+            ..NO_LOOK
+        };
+        let mut pairs = example(wanted);
+        for pair in &mut pairs {
+            pair.shown = wanted.shown(pair.without_colors().photo);
+        }
+        let found = Look::fit(&pairs).unwrap();
+        assert_eq!(found.matrix, IDENTITY);
+        assert!((found.curve.power - 1.3).abs() < 0.03, "{found:?}");
+        assert!((found.curve.middle - 0.2).abs() < 0.02, "{found:?}");
+        // A wall, or a photo with the lens cap on.
+        for pair in &mut pairs {
+            pair.shown = [0.1; 3];
+        }
+        assert_eq!(Look::fit(&pairs), None);
+    }
+
+    #[test]
     fn other_pictures_are_not_imitated() {
         let mut pairs = example(NO_LOOK);
-        for pair in &mut pairs {
-            pair.shown = [pair.shown[1]; 3];
-        }
-        assert_eq!(Look::fit(&pairs), None, "black and white");
         for (i, pair) in pairs.iter_mut().enumerate() {
             pair.shown = [3, 5, 11].map(|step| (i * step % 17) as f32 / 17.0);
         }
