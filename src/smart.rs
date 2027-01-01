@@ -1,14 +1,15 @@
-//! Masks that neural networks find: the subject of a photo, or what the user clicks.
+//! Masks that neural networks find: the subject of a photo, its sky, or what the user clicks.
 //!
-//! BiRefNet finds the subject. SAM first looks at the whole photo, and then finds the object
+//! BiRefNet finds the subject, and EfficientSAM3 the sky. SAM first looks at the whole photo, and then finds the object
 //! at a place or in a rectangle within a moment. Rectangles work much better for large things,
-//! as a place could also mean a part of them. Both work with small pictures, so the edges of their masks are
+//! as a place could also mean a part of them. All work with small pictures, so the edges of their masks are
 //! adapted to a larger one afterwards. The networks are downloaded once the user agrees.
 //!
 //! An object can also be removed from the photo, see `remover`.
 
 use std::{
     collections::VecDeque,
+    fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
@@ -31,19 +32,40 @@ use crate::{
     tools::{DISTORTION_OFF, Values},
 };
 
-/// Width and height of the pictures for both networks. They are stretched to it.
+/// Width and height of the pictures for BiRefNet and SAM. They are stretched to it.
 const INPUT: usize = 1024;
 /// The networks were trained with colors around these averages, and with these ranges.
 const AVERAGES: [f32; 3] = [0.485, 0.456, 0.406];
 const RANGES: [f32; 3] = [0.229, 0.224, 0.225];
 /// Width and height of the masks from SAM.
 const COARSE: usize = 256;
+/// The same for EfficientSAM3, and for its masks. One of their pixels is 3.5 of the picture.
+const SKY_INPUT: usize = 1008;
+const SKY_COARSE: usize = 288;
+/// The network is unsure at the edges of a picture, so the photo is mirrored there. This is the
+/// width of that border, in the picture and in the mask.
+const BORDER: usize = 28;
+const COARSE_BORDER: usize = 8;
+/// Width and height of the mask without the border.
+const SKY_INNER: usize = SKY_COARSE - 2 * COARSE_BORDER;
+/// What the network is less sure about is not sky.
+const SURE: f32 = 0.6;
+/// How far from its edges the colors of the sky are compared, as a part of the long edge.
+const SKY_REACH: f32 = 0.02;
+/// With less contrast between the sky and what is in front of it, colors tell nothing, and with
+/// more, they decide alone. As squared distances.
+const SKY_CONTRAST: [f32; 2] = [0.01, 0.035];
+/// The prompt is the word "sky", as the numbers that another network made of it: this many
+/// tokens, and numbers for each of them.
+const PROMPT: [usize; 2] = [16, 256];
+/// Examples of the sky could also be given, which are not used.
+const EXAMPLES: usize = 8;
 /// The parts of a mask below and above are not in between any more. Otherwise, there would be
 /// a faint veil over the rest of the photo.
 const CLEAR: [f32; 2] = [0.1, 0.9];
 /// Edges in the photo with less contrast than this do not count, as squared brightness.
 const CONTRAST: f32 = 2e-4;
-/// If less of the photo is covered, there is no subject.
+/// If less of the photo is covered, there is no subject or sky.
 const LEAST: f32 = 2e-4;
 /// This much around a selected object is replaced as well, as a part of the long edge. The mask
 /// is not more exact.
@@ -55,6 +77,9 @@ const WHOLE: Corners = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
 const SUBJECT_FILE: &str = "birefnet-v2-lite/model_fp16.onnx";
 const ENCODER_FILE: &str = "sam-2.1-small/vision_encoder_fp16.onnx";
 const DECODER_FILE: &str = "sam-2.1-small/prompt_encoder_mask_decoder_fp16.onnx";
+const SKY_ENCODER_FILE: &str = "efficientsam3-ev-m/image_encoder.onnx";
+const SKY_DECODER_FILE: &str = "efficientsam3-ev-m/decoder.onnx";
+const SKY_PROMPT_FILE: &str = "efficientsam3-ev-m/sky_prompt.bin";
 
 /// The names of the files with the weights are also in the other files.
 const SUBJECT: [(&str, Source); 1] = [(
@@ -99,6 +124,32 @@ const OBJECT: [(&str, Source); 4] = [
         },
     ),
 ];
+const SKY: [(&str, Source); 3] = [
+    (
+        SKY_ENCODER_FILE,
+        Source {
+            url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/efficientsam3_ev_m_image_encoder.onnx",
+            bytes: 85_436_582,
+            sha256: "2ed08306579138120dbf9f1110fd31784d1c20fe1b67fa2187a0a2a6d7c82729",
+        },
+    ),
+    (
+        SKY_DECODER_FILE,
+        Source {
+            url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/efficientsam3_ev_m_decoder.onnx",
+            bytes: 129_858_624,
+            sha256: "16accc22a07ee99c73ef8a14e286ec567f94c116e0d8efa1a3a6c0bc9a2596a8",
+        },
+    ),
+    (
+        SKY_PROMPT_FILE,
+        Source {
+            url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/efficientsam3_sky_prompt.bin",
+            bytes: 16_448,
+            sha256: "b8dc43661db640f2e3881466252d154906d90896eb3ed9dbc747bec87a97d180",
+        },
+    ),
+];
 
 /// What the user can ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +158,8 @@ pub enum Smart {
     Subject,
     /// A layer for everything else.
     Surroundings,
+    /// A layer for the sky.
+    Sky,
     /// A layer for objects that the user clicks.
     Object,
     /// The same for the layer that is selected.
@@ -117,12 +170,13 @@ pub enum Smart {
 
 impl Smart {
     /// Those that add a layer.
-    pub const LAYERS: [Self; 3] = [Self::Subject, Self::Surroundings, Self::Object];
+    pub const LAYERS: [Self; 4] = [Self::Subject, Self::Surroundings, Self::Sky, Self::Object];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Subject => "Subject",
             Self::Surroundings => "Surroundings",
+            Self::Sky => "Sky",
             Self::Object | Self::Click => "Object",
             Self::Remove => "Remove",
         }
@@ -133,6 +187,7 @@ impl Smart {
         match self {
             Self::Subject => "Subject auto-detection",
             Self::Surroundings => "Surroundings auto-detection",
+            Self::Sky => "Sky auto-detection",
             Self::Object | Self::Click => "Assisted object selection",
             Self::Remove => "Object removal",
         }
@@ -142,6 +197,7 @@ impl Smart {
         match self {
             Self::Subject => "Find what is in the foreground",
             Self::Surroundings => "Find everything behind the subject",
+            Self::Sky => "Find the sky, without what stands in front of it",
             Self::Object | Self::Click => {
                 "Click things in the photo, or drag a rectangle around them"
             }
@@ -149,8 +205,9 @@ impl Smart {
         }
     }
 
-    pub fn finds_subject(self) -> bool {
-        matches!(self, Self::Subject | Self::Surroundings)
+    /// Without clicks.
+    pub fn is_automatic(self) -> bool {
+        matches!(self, Self::Subject | Self::Surroundings | Self::Sky)
     }
 
     /// For the question before the download.
@@ -162,6 +219,13 @@ impl Smart {
                 megabytes: 72,
                 license: "MIT and DINOv3 License",
                 page: "https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K",
+            },
+            Self::Sky => &Network {
+                name: "EfficientSAM3",
+                task: "Finding the sky",
+                megabytes: 215,
+                license: "Apache 2.0 and SAM License",
+                page: "https://huggingface.co/Simon7108528/EfficientSAM3",
             },
             Self::Object | Self::Click => &Network {
                 name: "SAM 2.1 small",
@@ -196,8 +260,9 @@ pub enum Status {
     Idle,
     /// From 0 to 1.
     Downloading(f32),
-    /// Looking for the subject. Clicks on objects are shown in the photo instead.
+    /// Looking for the subject or the sky. Clicks on objects are shown in the photo instead.
     Working {
+        smart: Smart,
         /// The graphics card cannot be used.
         slow: bool,
     },
@@ -217,10 +282,8 @@ pub struct Click {
 pub enum Wish {
     /// The user will probably click soon.
     Prepare,
-    Subject {
-        /// The layer is for the surroundings.
-        inverted: bool,
-    },
+    /// A whole layer, for something that `is_automatic`.
+    Layer(Smart),
     Object(Click),
     Remove(Order),
 }
@@ -269,6 +332,7 @@ impl Shared {
 pub struct MaskFinder {
     ctx: Context,
     subject: Download,
+    sky: Download,
     object: Download,
     removal: Download,
     shared: Arc<Shared>,
@@ -294,6 +358,7 @@ impl MaskFinder {
         Self {
             ctx: ctx.clone(),
             subject: download(&SUBJECT),
+            sky: download(&SKY),
             object: download(&OBJECT),
             // Also needs the mask of the object.
             removal: download(&[&OBJECT[..], &remover::FILES].concat()),
@@ -307,6 +372,7 @@ impl MaskFinder {
     fn download(&self, smart: Smart) -> &Download {
         match smart {
             Smart::Subject | Smart::Surroundings => &self.subject,
+            Smart::Sky => &self.sky,
             Smart::Object | Smart::Click => &self.object,
             Smart::Remove => &self.removal,
         }
@@ -337,16 +403,22 @@ impl MaskFinder {
 
     /// Without the removal of objects, which is not in this panel.
     pub fn status(&self) -> Status {
-        for download in [&self.subject, &self.object] {
+        for download in [&self.subject, &self.sky, &self.object] {
             if let Model::Downloading(progress) = download.model() {
                 return Status::Downloading(progress);
             }
         }
         let state = self.shared.lock();
-        let is_subject = |job: &Job| matches!(job.wish, Wish::Subject { .. });
-        match state.jobs.iter().any(is_subject) {
-            true => Status::Working { slow: state.slow },
-            false => Status::Idle,
+        let layer = |job: &Job| match job.wish {
+            Wish::Layer(smart) => Some(smart),
+            _ => None,
+        };
+        match state.jobs.iter().find_map(layer) {
+            Some(smart) => Status::Working {
+                smart,
+                slow: state.slow,
+            },
+            None => Status::Idle,
         }
     }
 
@@ -383,6 +455,7 @@ impl MaskFinder {
 
     pub fn cancel(&mut self) {
         self.subject.cancel();
+        self.sky.cancel();
         self.object.cancel();
         self.leave_photo();
     }
@@ -452,7 +525,7 @@ fn work(
         }));
         let result = result.unwrap_or_else(|_| Err("internal error".to_owned()));
         let mut state = shared.lock();
-        state.slow = networks.subject.slow || networks.encoder.slow;
+        state.slow = networks.subject.slow || networks.encoder.slow || networks.sky.slow;
         state.slow_removal = networks.remover.is_slow();
         // It is not there any more if it was cancelled.
         if state.round == round {
@@ -468,7 +541,7 @@ fn work(
     }
 }
 
-/// What both networks need to know about a photo, and what they have found out.
+/// What all networks need to know about a photo, and what they have found out.
 struct View {
     /// Of the photo, and whether its lens is corrected.
     photo: (u64, Values),
@@ -477,6 +550,7 @@ struct View {
     /// The brightness of the photo in that size, from 0 to 1.
     guide: Vec<f32>,
     subject: Option<Option<Arc<Found>>>,
+    sky: Option<Option<Arc<Found>>>,
     /// What SAM knows about it: three lists of numbers, and their shapes.
     features: Option<Vec<Feature>>,
 }
@@ -487,6 +561,10 @@ struct Networks {
     encoder: Runner,
     /// Always on the processor, which is fast enough.
     decoder: Runner,
+    /// Looks at the photo.
+    sky: Runner,
+    /// Finds the sky in what the other one has seen.
+    sky_decoder: Runner,
     remover: Remover,
     /// The last photo.
     view: Option<View>,
@@ -500,6 +578,8 @@ impl Networks {
             subject: runner(false),
             encoder: runner(false),
             decoder: runner(true),
+            sky: runner(false),
+            sky_decoder: runner(false),
             remover: Remover::new(&engine, folder),
             view: None,
         }
@@ -619,6 +699,33 @@ impl Networks {
         Ok(view.mask(&mask, COARSE))
     }
 
+    /// A square with `SKY_INNER` pixels on each side, or nothing if there is no sky.
+    fn sky_mask(
+        &mut self,
+        renderer: &Renderer,
+        photo: &GpuPhoto,
+        values: Values,
+    ) -> Result<Option<Vec<f32>>, String> {
+        let prompt = fs::read(self.folder.join(SKY_PROMPT_FILE)).map_err(|e| e.to_string())?;
+        let prompt: Vec<f32> = prompt
+            .chunks_exact(4)
+            .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            .collect();
+        is_valid(&prompt, PROMPT[0] * PROMPT[1] + PROMPT[0])?;
+        let inner = SKY_INPUT - 2 * BORDER;
+        let input = sky_input(&Self::picture(renderer, photo, values, [inner; 2])?);
+        let model = self.folder.join(SKY_ENCODER_FILE);
+        let features = self.sky.run(&model, |session| encode_sky(session, &input));
+        // Frees the memory of the graphics card.
+        self.sky.close();
+        let features = features?;
+        let model = self.folder.join(SKY_DECODER_FILE);
+        let decode = |session: &mut ort::session::Session| decode_sky(session, &features, &prompt);
+        let mask = self.sky_decoder.run(&model, decode);
+        self.sky_decoder.close();
+        mask
+    }
+
     fn find_mask(
         &mut self,
         renderer: &Renderer,
@@ -627,7 +734,23 @@ impl Networks {
         wish: &Wish,
     ) -> Result<Option<Arc<Found>>, String> {
         match wish {
-            Wish::Subject { .. } => {
+            Wish::Layer(Smart::Sky) => {
+                if let Some(found) = &self.view(renderer, photo, values)?.sky {
+                    return Ok(found.clone());
+                }
+                let mask = self.sky_mask(renderer, photo, values)?;
+                let view = self.view(renderer, photo, values)?;
+                let found = match mask {
+                    Some(mask) => {
+                        let picture = Self::picture(renderer, photo, values, view.size)?;
+                        view.finish(&view.sky_mask(&mask, &picture))
+                    }
+                    None => None,
+                };
+                view.sky = Some(found.clone());
+                Ok(found)
+            }
+            Wish::Layer(_) => {
                 if let Some(found) = &self.view(renderer, photo, values)?.subject {
                     return Ok(found.clone());
                 }
@@ -683,6 +806,25 @@ fn input(picture: &[u8]) -> Vec<f32> {
     (0..3).flat_map(channel).collect()
 }
 
+/// The same for EfficientSAM3, which was trained with other ranges. Mirrored at the edges.
+fn sky_input(picture: &[u8]) -> Vec<f32> {
+    let inner = SKY_INPUT - 2 * BORDER;
+    let mirrored = |i: usize| match i.checked_sub(BORDER) {
+        None => BORDER - i,
+        Some(i) if i < inner => i,
+        Some(i) => 2 * inner - 2 - i,
+    };
+    let places: Vec<usize> = (0..SKY_INPUT).map(mirrored).collect();
+    let mut input = Vec::with_capacity(3 * SKY_INPUT * SKY_INPUT);
+    for channel in 0..3 {
+        for y in &places {
+            let row = &picture[y * inner * 4..][..inner * 4];
+            input.extend((places.iter()).map(|x| f32::from(row[x * 4 + channel]) / 127.5 - 1.0));
+        }
+    }
+    input
+}
+
 /// The shape and the numbers of what a network has found out about a photo.
 type Feature = (Vec<usize>, Vec<f32>);
 
@@ -698,6 +840,87 @@ fn encode(session: &mut ort::session::Session, input: &[f32]) -> Result<Vec<Feat
         Ok((shape, values.to_vec()))
     });
     list.collect()
+}
+
+/// The results of the encoder for the sky that its decoder needs.
+const SKY_FEATURES: [&str; 4] = ["fpn_0", "fpn_1", "fpn_2", "pos_2"];
+
+fn encode_sky(session: &mut ort::session::Session, input: &[f32]) -> Result<Vec<Feature>, String> {
+    let input = Tensor::from_array(([1, 3, SKY_INPUT, SKY_INPUT], input.to_vec()));
+    let input = input.map_err(|e| e.to_string())?;
+    let output = session.run(ort::inputs!["image" => input]);
+    let output = output.map_err(|e| e.to_string())?;
+    let list = SKY_FEATURES.iter().map(|name| {
+        let (shape, values) = numbers(output.get(name).ok_or("missing result")?)?;
+        is_valid(values, shape.iter().product())?;
+        Ok((shape, values.to_vec()))
+    });
+    list.collect()
+}
+
+/// Everything in the photo that is likely the sky, without the border.
+fn decode_sky(
+    session: &mut ort::session::Session,
+    features: &[Feature],
+    prompt: &[f32],
+) -> Result<Option<Vec<f32>>, String> {
+    let error = |e: ort::Error| e.to_string();
+    let feature = |i: usize| {
+        let (shape, values) = &features[i];
+        Tensor::from_array((shape.clone(), values.clone())).map_err(error)
+    };
+    let [tokens, width] = PROMPT;
+    let (words, unused) = prompt.split_at(tokens * width);
+    let words = Tensor::from_array(([tokens, 1, width], words.to_vec()));
+    let unused = Tensor::from_array(([1, tokens], unused.to_vec()));
+    let boxes = Tensor::from_array(([EXAMPLES, 1, 4], vec![0.0_f32; EXAMPLES * 4]));
+    let labels = Tensor::from_array(([EXAMPLES, 1], vec![0_i64; EXAMPLES]));
+    let no_examples = Tensor::from_array(([1, EXAMPLES], vec![1.0_f32; EXAMPLES]));
+    let output = session
+        .run(ort::inputs![
+            SKY_FEATURES[0] => feature(0)?,
+            SKY_FEATURES[1] => feature(1)?,
+            SKY_FEATURES[2] => feature(2)?,
+            SKY_FEATURES[3] => feature(3)?,
+            "language_features" => words.map_err(error)?,
+            "language_padding" => unused.map_err(error)?,
+            "exemplar_boxes" => boxes.map_err(error)?,
+            "exemplar_labels" => labels.map_err(error)?,
+            "exemplar_mask" => no_examples.map_err(error)?,
+        ])
+        .map_err(error)?;
+    let result = |name: &str| numbers(output.get(name).ok_or("missing result")?);
+    // Whether there is any sky, and for each mask, whether it shows it.
+    let (_, presence) = result("presence_logit")?;
+    let (_, scores) = result("pred_logits")?;
+    let (_, masks) = result("pred_masks")?;
+    is_valid(presence, 1)?;
+    is_valid(scores, scores.len())?;
+    is_valid(masks, scores.len() * SKY_COARSE * SKY_COARSE)?;
+    Ok(join_sky(presence[0], scores, masks))
+}
+
+/// Puts the masks together that the network is sure about, and cuts off the border.
+fn join_sky(presence: f32, scores: &[f32], masks: &[f32]) -> Option<Vec<f32>> {
+    let masks = masks.chunks_exact(SKY_COARSE * SKY_COARSE).zip(scores);
+    let sure = masks.filter(|(_, score)| likely(**score) * likely(presence) > SURE);
+    let mut joined: Option<Vec<f32>> = None;
+    for (mask, _) in sure {
+        let inner = COARSE_BORDER..SKY_COARSE - COARSE_BORDER;
+        let rows = mask.chunks_exact(SKY_COARSE).skip(COARSE_BORDER);
+        let pixels = rows.take(SKY_INNER).flat_map(|row| &row[inner.clone()]);
+        let joined = joined.get_or_insert_with(|| vec![f32::MIN; SKY_INNER * SKY_INNER]);
+        joined
+            .iter_mut()
+            .zip(pixels)
+            .for_each(|(a, b)| *a = a.max(*b));
+    }
+    joined
+}
+
+/// From what a network returns to a part from 0 to 1.
+fn likely(value: f32) -> f32 {
+    1.0 / (1.0 + (-value).exp())
 }
 
 /// The most likely of the three masks for a place or rectangle.
@@ -754,6 +977,7 @@ impl View {
             size,
             guide: picture(size)?.chunks_exact(4).map(brightness).collect(),
             subject: None,
+            sky: None,
             features: None,
         })
     }
@@ -761,7 +985,7 @@ impl View {
     /// How likely each pixel belongs to it, from what a network returns: a square with this many
     /// pixels on each side, where positive numbers belong to the mask.
     fn mask(&self, result: &[f32], side: usize) -> Vec<f32> {
-        let mask: Vec<f32> = result.iter().map(|v| 1.0 / (1.0 + (-v).exp())).collect();
+        let mask: Vec<f32> = result.iter().map(|v| likely(*v)).collect();
         // The edges are not known more exactly than this.
         let reach = self.size[0].max(self.size[1]) as f32 / side as f32;
         follow(
@@ -770,6 +994,66 @@ impl View {
             self.size[0],
             reach,
         )
+    }
+
+    /// The same for the sky, whose edges are often twigs and leaves, much finer than what the
+    /// network knows. So near the edges, the colors decide: is a pixel more like the sky nearby,
+    /// or like what stands in front of it? `picture` has the size of the view.
+    fn sky_mask(&self, result: &[f32], picture: &[u8]) -> Vec<f32> {
+        let side = SKY_INNER;
+        let [width, height] = self.size;
+        let coarse: Vec<f32> = result.iter().map(|v| likely(*v)).collect();
+        // The least or most of each pixel and its neighbors.
+        let around = |start: f32, choose: fn(f32, f32) -> f32| -> Vec<f32> {
+            let near = |i: usize| i.saturating_sub(1)..(i + 2).min(side);
+            let pixel = |i: usize| {
+                let places = near(i / side).flat_map(|y| near(i % side).map(move |x| y * side + x));
+                places.map(|i| coarse[i]).fold(start, choose)
+            };
+            (0..side * side).map(pixel).collect()
+        };
+        let sky = enlarge(&around(1.0, f32::min), side, self.size);
+        let other = enlarge(&around(0.0, f32::max), side, self.size);
+
+        let color = |i: usize| [0, 1, 2].map(|c| f32::from(picture[i * 4 + c]) / 255.0);
+        // The colors of what is surely the sky or not, and how much of it there is nearby.
+        let reach = width.max(height) as f32 * SKY_REACH;
+        let average = |is_sure: &(dyn Fn(usize) -> bool + Sync)| {
+            let pixel = |i: usize| match is_sure(i) {
+                true => {
+                    let [red, green, blue] = color(i);
+                    [red, green, blue, 1.0]
+                }
+                false => [0.0; 4],
+            };
+            let pixels = (0..width * height).into_par_iter().map(pixel).collect();
+            blur(pixels, width, reach)
+        };
+        let skies = average(&|i| sky[i] > 0.7);
+        let others = average(&|i| other[i] < 0.3);
+        let rough = self.mask(result, side);
+        let ramp =
+            |value: f32, [low, high]: [f32; 2]| ((value - low) / (high - low)).clamp(0.0, 1.0);
+        let pixel = |i: usize| {
+            let (a, b) = (skies[i], others[i]);
+            let amount = a[3].min(b[3]);
+            if amount <= 1e-4 {
+                return rough[i];
+            }
+            let pixel = color(i);
+            let (mut along, mut contrast) = (0.0, 0.0);
+            for c in 0..3 {
+                let (from, to) = (b[c] / b[3], a[c] / a[3]);
+                along += (pixel[c] - from) * (to - from);
+                contrast += (to - from) * (to - from);
+            }
+            let by_color = ramp(along / contrast.max(1e-6), [0.25, 0.75]);
+            // Clouds may have any color.
+            let by_color = by_color.max(ramp(sky[i], [0.8, 0.95]));
+            let trust = ramp(amount, [0.0, 0.05]) * ramp(contrast, SKY_CONTRAST);
+            rough[i] + (by_color - rough[i]) * trust
+        };
+        (0..width * height).into_par_iter().map(pixel).collect()
     }
 
     fn has_enough(&self, mask: &[f32]) -> bool {
@@ -846,6 +1130,7 @@ mod tests {
             size,
             guide: guide.collect(),
             subject: None,
+            sky: None,
             features: None,
         };
         let side = 40;
@@ -872,6 +1157,85 @@ mod tests {
     }
 
     #[test]
+    fn the_sky_ends_at_twigs() {
+        // Blue sky above dark ground at 300, and a twig of 2 pixels that the network missed.
+        let size = [600, 600];
+        let is_dark = |x: usize, y: usize| y >= 300 || (y >= 285 && (200..202).contains(&x));
+        let picture: Vec<u8> = (0..600 * 600)
+            .flat_map(|i| match is_dark(i % 600, i / 600) {
+                true => [30, 30, 20, 255],
+                false => [90, 140, 220, 255],
+            })
+            .collect();
+        let view = View {
+            photo: (0, crate::tools::UNEDITED),
+            size,
+            guide: picture
+                .chunks_exact(4)
+                .map(|p| f32::from(p[2]) / 255.0)
+                .collect(),
+            subject: None,
+            sky: None,
+            features: None,
+        };
+        // It ends 12 pixels too early.
+        let edge = 288.0 * SKY_INNER as f32 / 600.0;
+        let rough = |i: usize| edge - (i / SKY_INNER) as f32 - 0.5;
+        let result: Vec<f32> = (0..SKY_INNER * SKY_INNER).map(rough).collect();
+        let mask = view.sky_mask(&result, &picture);
+        let at = |x: usize, y: usize| mask[y * 600 + x];
+        assert!(at(300, 100) > 0.9 && at(300, 298) > 0.9, "{}", at(300, 298));
+        assert!(at(300, 302) < 0.1 && at(300, 500) < 0.1);
+        assert!(at(201, 295) < 0.1, "{}", at(201, 295));
+    }
+
+    #[test]
+    fn only_sure_masks_become_the_sky() {
+        let size = SKY_COARSE * SKY_COARSE;
+        let mask = |pixel: fn(usize, usize) -> bool| {
+            (0..size).map(move |i| match pixel(i % SKY_COARSE, i / SKY_COARSE) {
+                true => 5.0,
+                false => -5.0,
+            })
+        };
+        // The first row without the border, the last column of it, and everything.
+        let masks = mask(|_, y| y == COARSE_BORDER)
+            .chain(mask(|x, _| x == SKY_COARSE - COARSE_BORDER - 1))
+            .chain(mask(|_, _| true));
+        let masks: Vec<f32> = masks.collect();
+        let sky = join_sky(9.0, &[2.0, 2.0, -2.0], &masks).unwrap();
+        assert_eq!(sky.len(), SKY_INNER * SKY_INNER);
+        for (i, value) in sky.iter().enumerate() {
+            let is_sky = i < SKY_INNER || i % SKY_INNER == SKY_INNER - 1;
+            assert_eq!(*value > 0.0, is_sky, "{i}");
+        }
+        assert_eq!(join_sky(-2.0, &[2.0, 2.0, -2.0], &masks), None);
+    }
+
+    #[test]
+    fn photos_are_mirrored_at_the_edges() {
+        let inner = SKY_INPUT - 2 * BORDER;
+        let value = |x: usize, y: usize| [(x % 251) as u8, (y % 241) as u8, 0, 255];
+        let picture: Vec<u8> = (0..inner * inner)
+            .flat_map(|i| value(i % inner, i / inner))
+            .collect();
+        let input = sky_input(&picture);
+        assert_eq!(input.len(), 3 * SKY_INPUT * SKY_INPUT);
+        let at = |x: usize, y: usize| {
+            let i = y * SKY_INPUT + x;
+            [0, 1].map(|c| ((input[c * SKY_INPUT * SKY_INPUT + i] + 1.0) * 127.5).round() as u8)
+        };
+        let expected = |x: usize, y: usize| [value(x, y)[0], value(x, y)[1]];
+        assert_eq!(at(BORDER, BORDER), expected(0, 0));
+        assert_eq!(at(0, BORDER + 7), expected(BORDER, 7));
+        let last = SKY_INPUT - 1;
+        assert_eq!(
+            at(last, last),
+            expected(inner - 1 - BORDER, inner - 1 - BORDER)
+        );
+    }
+
+    #[test]
     fn squares_are_enlarged_evenly() {
         let values = [0.0, 1.0, 0.0, 1.0];
         let wide = enlarge(&values, 2, [8, 3]);
@@ -885,7 +1249,7 @@ mod tests {
     #[ignore]
     fn the_mask_networks_are_available() {
         let folder = std::env::temp_dir().join(format!("raw-power-masks-{}", std::process::id()));
-        for (name, source) in SUBJECT.iter().chain(&OBJECT) {
+        for (name, source) in SUBJECT.iter().chain(&OBJECT).chain(&SKY) {
             crate::network::download(source, &folder.join(name), |_| true).unwrap();
         }
         std::fs::remove_dir_all(&folder).unwrap();

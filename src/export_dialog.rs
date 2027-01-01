@@ -25,7 +25,7 @@ use crate::{
     tools::card,
 };
 
-const WIDTH: f32 = 540.0;
+const WIDTH: f32 = 580.0;
 const NAME_WIDTH: f32 = 90.0;
 /// More would not fit into the card.
 const MAX_ERRORS: usize = 3;
@@ -35,6 +35,8 @@ const MAX_ERRORS: usize = 3;
 pub enum Scope {
     #[default]
     Current,
+    /// All that are selected in the list.
+    Selected,
     /// All that pass the filter.
     Shown,
 }
@@ -139,12 +141,13 @@ impl ExportDialog {
         fs::rename(&temporary, file)
     }
 
-    /// Shows the dialog if it is open. `shown` is the number of photos in the
-    /// list, and whether these are all. `size` is the one of the current photo, and
-    /// `folder` the one it is in.
+    /// Shows the dialog if it is open. `selected` is the number of selected photos, and
+    /// `shown` that of the photos in the list, and whether these are all. `size` is the
+    /// one of the current photo, and `folder` the one it is in.
     pub fn show(
         &mut self,
         ctx: &Context,
+        selected: usize,
         shown: (usize, bool),
         size: Option<[u32; 2]>,
         folder: Option<&Path>,
@@ -190,7 +193,7 @@ impl ExportDialog {
                 .max_height(ctx.content_rect().height() - 130.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    card(ui, |ui| photos(ui, scope, shown));
+                    card(ui, |ui| photos(ui, scope, selected, shown));
                     card(ui, |ui| picture(ui, options, size));
                     card(ui, |ui| choose = target(ui, options, is_connected, albums));
                 });
@@ -198,6 +201,7 @@ impl ExportDialog {
             ui.allocate_ui_with_layout(vec2(WIDTH, 26.0), layout, |ui| {
                 let count = match scope {
                     Scope::Current => 1,
+                    Scope::Selected => selected,
                     Scope::Shown => shown.0,
                 };
                 let name = match count {
@@ -283,21 +287,32 @@ fn choose<T: Choice>(ui: &mut Ui, row: &str, value: &mut T) {
     });
 }
 
-fn photos(ui: &mut Ui, scope: &mut Scope, (count, all): (usize, bool)) {
+fn photos(ui: &mut Ui, scope: &mut Scope, selected: usize, (count, all): (usize, bool)) {
     row(ui, "Photos", |ui| {
         let shown = if all {
             format!("All photos ({count})")
         } else {
             format!("All shown by the filter ({count})")
         };
-        choices(
-            ui,
-            scope,
-            &[
+        let several = format!("All selected photos ({selected})");
+        // Large numbers may need a second line.
+        ui.horizontal_wrapped(|ui| {
+            for (choice, name) in [
                 (Scope::Current, "This photo"),
+                (Scope::Selected, several.as_str()),
                 (Scope::Shown, shown.as_str()),
-            ],
-        );
+            ] {
+                // A single one is the same as "This photo".
+                let is_enabled = choice != Scope::Selected || selected > 1;
+                let button = Button::new(name).selected(*scope == choice);
+                let button = ui.add_enabled(is_enabled, button).on_disabled_hover_text(
+                    "Hold Ctrl and click photos in the list to select them",
+                );
+                if button.clicked() {
+                    *scope = choice;
+                }
+            }
+        });
     });
 }
 

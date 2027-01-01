@@ -951,6 +951,7 @@ impl App {
         });
         let answer = self.export_dialog.show(
             ctx,
+            self.library.selected_count(),
             self.library.shown_count(),
             size,
             current.parent(),
@@ -986,6 +987,7 @@ impl App {
         self.save();
         let photos = match scope {
             Scope::Current => vec![current],
+            Scope::Selected => self.library.selected_paths(),
             Scope::Shown => self.library.shown_paths(),
         };
         let with_edits = |photo: PathBuf| {
@@ -1338,9 +1340,8 @@ impl App {
             if let Some((_, smart)) = &self.wanted_smart {
                 let smart = *smart;
                 match finder.model(smart) {
-                    Model::Ready if smart.finds_subject() => {
-                        let inverted = smart == Smart::Surroundings;
-                        finder.add(path, photo, values, Wish::Subject { inverted });
+                    Model::Ready if smart.is_automatic() => {
+                        finder.add(path, photo, values, Wish::Layer(smart));
                         self.wanted_smart = None;
                     }
                     Model::Ready => {
@@ -1388,18 +1389,19 @@ impl App {
                 });
             }
             (_, Err(error)) => self.warning = Some(format!("Could not make the mask: {error}")),
-            (Wish::Subject { inverted }, Ok(Some(Outcome::Mask(found)))) => {
-                let smart = match inverted {
-                    true => Smart::Surroundings,
-                    false => Smart::Subject,
-                };
+            (Wish::Layer(smart), Ok(Some(Outcome::Mask(found)))) => {
                 let stroke = Stroke::from_found(found, false);
                 self.add_smart_layer(smart, [stroke].into_iter().collect());
                 // To correct it.
                 self.painting.brush.click = false;
             }
-            (Wish::Subject { .. }, Ok(_)) => {
-                self.warning = Some("No subject was found in this photo".to_owned());
+            (Wish::Layer(smart), Ok(_)) => {
+                let what = if smart == Smart::Sky {
+                    "sky"
+                } else {
+                    "subject"
+                };
+                self.warning = Some(format!("No {what} was found in this photo"));
             }
             (Wish::Object(click), Ok(Some(Outcome::Mask(found)))) => {
                 self.layers.change(click.layer, |layer| {

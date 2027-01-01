@@ -15,7 +15,7 @@ and leave the rest as it is.
 1.  Below the histogram, click "+ Add layer" and choose a mask. If the photo already has layers,
     the button is only a "+".
 2.  Make the layer cover the right part:
-    - "Subject auto-detection" and "Surroundings auto-detection"
+    - "Subject auto-detection", "Surroundings auto-detection" and "Sky auto-detection"
       [find it on their own](#let-the-app-find-the-mask).
     - With "Assisted object selection", [click it](#select-an-object).
     - With "Linear gradient" and "Radial gradient", drag the points in the photo.
@@ -26,6 +26,7 @@ and leave the rest as it is.
 |---|---|---|
 | Subject auto-detection | People, animals, things in front | What is in the foreground |
 | Surroundings auto-detection | A darker or calmer background | Everything but the subject |
+| Sky auto-detection | A darker or bluer sky | The sky, but not what stands in front of it |
 | Assisted object selection | One of several things | What you click |
 | Linear gradient | Sky, foreground | Everything on one side, and fades out between the two outer lines |
 | Radial gradient | Faces, single objects | The inside of an oval, and fades out towards its edge |
@@ -61,11 +62,14 @@ red until you use a tool.
 
 ## Let the app find the mask
 
-The auto-detection finds what is in the foreground, even fur and feathers. This
+The auto-detection finds what is in the foreground, even fur and feathers, or the sky. This
 takes a few seconds, and you can go on editing.
 
 The app decides itself what the subject is. If it is wrong, correct the mask
 [with the brush](#paint-a-mask), or select an object instead.
+
+The sky ends exactly at roofs and leaves. But the small gaps inside a tree are often left out. Paint
+over them if you can see a difference. If a bright wall looks like the sky, erase it from the mask.
 
 ### Select an object
 
@@ -85,10 +89,11 @@ These masks need neural networks. The app asks before it downloads them:
 
 | For | Network | Size | License |
 |---|---|---|---|
-| Auto-detection | [BiRefNet-V2 lite](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K) | 72 MB | MIT and DINOv3 License |
+| Subject and surroundings | [BiRefNet-V2 lite](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K) | 72 MB | MIT and DINOv3 License |
+| Sky | [EfficientSAM3](https://huggingface.co/Simon7108528/EfficientSAM3) | 215 MB | Apache 2.0 and [SAM License](https://github.com/facebookresearch/sam3/blob/main/LICENSE) |
 | Assisted object selection | [SAM 2.1 small](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX) | 92 MB | Apache 2.0 |
 
-The DINOv3 License does not allow some uses, such as military ones.
+The DINOv3 License and the SAM License do not allow some uses, such as military ones.
 
 !!! info "Your photos stay with you"
 

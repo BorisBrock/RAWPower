@@ -111,7 +111,7 @@ The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written
 by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The neural networks
 are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise reduction, MIT and
-Meta's DINOv3 License for finding the subject, Apache 2.0 for selecting objects, and the CreativeML
-Open RAIL++-M for removing them.
+Meta's DINOv3 License for finding the subject, Apache 2.0 and Meta's SAM License for finding the sky,
+Apache 2.0 for selecting objects, and the CreativeML Open RAIL++-M for removing them.
 
 The photos on this page are by Boris Brock, and are not under the license of Raw Power.

@@ -1,7 +1,7 @@
 # Concept: Smart masks and removing objects
 
 > **Status:** the masks "Subject", "Surroundings" and "Object" are implemented, see
-> [What was built](#7-what-was-built). The other sections are the analysis from before.
+> [What was built](#7-what-was-built), and later also ["Sky"](#8-sky). The other sections are the analysis from before.
 >
 > **Decided:** only masks. Removing objects is dropped for now: LaMa is large, and not reliable
 > enough. What this document says about it is kept as a record. Newer research is in
@@ -221,6 +221,21 @@ The proposal in section 4, with these differences:
 The code is in `smart.rs` (networks and masks), `network.rs` (download and running, shared with noise
 reduction) and `brush.rs` (`Found`).
 
+## 8. Sky
+
+Added in January 2027. BiRefNet only knows a foreground, so it cannot find the sky.
+
+- **EfficientSAM3,** a small version of SAM 3 that understands words. It was made from SAM 3, so Meta's SAM
+  License probably applies besides its own Apache 2.0. RapidRAW uses it too, and we load its ONNX files:
+  215 MB. The word "sky" comes as a file with numbers, so the network for text is not needed.
+- **Test with 15 photos with sky and 5 without:** it found the sky in 13. It missed a pergola and a
+  canopy of leaves, where only small pieces are visible. In a dark room, it took the ceiling for the sky.
+- **Edges by color.** Its masks have 288 × 288 pixels, and the guided filter left a visible gap along
+  walls. So near the edges, each pixel is compared with the average colors of the sky and of the
+  other things nearby. Where these are too similar, the guided filter is still used.
+- **Known limits:** gaps inside bare trees are left out, and a bit of a grey building in front of a
+  grey sky may be included.
+
 ## Sources
 
 - [krita-vision-tools](https://github.com/Acly/krita-vision-tools),
@@ -235,6 +250,8 @@ reduction) and `brush.rs` (`Found`).
   [BEN2](https://huggingface.co/onnx-community/BEN2-ONNX),
   [RMBG 2.0](https://huggingface.co/briaai/RMBG-2.0),
   [Depth Anything 3](https://huggingface.co/depth-anything/DA3-SMALL)
+- Sky: [EfficientSAM3](https://github.com/SimonZeng7108/efficientsam3),
+  [the files for ONNX](https://huggingface.co/CyberTimon/RapidRAW-Models)
 - Removing: [LaMa](https://huggingface.co/Carve/LaMa-ONNX),
   [MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN),
   [ObjectClear](https://github.com/zjx0101/ObjectClear),

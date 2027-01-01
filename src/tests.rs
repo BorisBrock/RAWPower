@@ -5775,6 +5775,44 @@ fn all_shown_photos_can_be_exported_and_problems_are_listed() {
 }
 
 #[test]
+fn selected_photos_can_be_exported() {
+    let folder = rating_folder("export-selected");
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    // Hides the first one.
+    h.state_mut().library.toggle_rejected();
+    h.run_steps(3);
+    // A single one is the same as "This photo".
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(5);
+    h.get_by_label("All selected photos (1)").click();
+    h.run_steps(3);
+    h.get_by_label("Export 1 photo");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+
+    click_with(&mut h, "c.ARW", Modifiers::COMMAND);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.run_steps(5);
+    // Starts with a single photo, as before.
+    h.get_by_label("Export 1 photo");
+    h.get_by_label("All selected photos (2)").click();
+    h.run_steps(3);
+    // All choices are in one line.
+    let shown = h.get_by_label_contains("All shown by the filter").rect();
+    assert_eq!(shown.top(), h.get_by_label("This photo").rect().top());
+    h.get_by_label("Export 2 photos").click();
+    h.run_steps(3);
+    // The tests run without a graphics card, so all of them fail.
+    wait_until(&mut h, |app| !app.exporter.is_running());
+    let status = h.state().exporter.status();
+    let mut names: Vec<_> = status.failed.iter().map(|(name, _)| name).collect();
+    names.sort();
+    assert_eq!(names, ["b.ARW", "c.ARW"]);
+    assert_eq!(status.total, 2);
+}
+
+#[test]
 fn immich_is_set_up_from_the_export() {
     let folder = rating_folder("export-immich");
     let file = folder.0.join("config/immich.json");
@@ -8004,6 +8042,7 @@ fn smart_masks_ask_before_downloading() {
     let title = "Download the network for masks?";
     for (name, file) in [
         ("Subject auto-detection", "subject"),
+        ("Sky auto-detection", "sky"),
         ("Assisted object selection", "object"),
     ] {
         choose_layer(&mut h, name);
@@ -8155,7 +8194,7 @@ fn smart_masks_of_a_real_photo() {
             let app = h.state();
             assert_eq!(app.warning, None);
             let status = app.mask_finder.as_ref().unwrap().status();
-            if let crate::smart::Status::Working { slow } = status {
+            if let crate::smart::Status::Working { slow, .. } = status {
                 assert!(!slow, "the graphics card failed");
                 if !std::mem::replace(&mut was_busy, true) {
                     h.render().unwrap().save("target/smart-busy.png").unwrap();
@@ -8233,6 +8272,57 @@ fn smart_masks_of_a_real_photo() {
     let bytes = fs::metadata(crate::sidecar::sidecar(&photo)).unwrap().len();
     println!("sidecar: {} KB", bytes / 1000);
     assert_eq!(crate::sidecar::load(&photo).unwrap().layers.get().len(), 3);
+}
+
+/// The same for the sky. Writes target/smart-sky.png, and smart-sky-detail.png around `AT=x,y`.
+/// `RAW_FILE=photo.arw NETWORKS=~/.local/share/raw-power/models cargo test
+/// the_sky_of_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn the_sky_of_a_real_photo() {
+    let (Some(raw), Some(networks)) = (std::env::var_os("RAW_FILE"), std::env::var_os("NETWORKS"))
+    else {
+        println!("RAW_FILE or NETWORKS not set, skipped");
+        return;
+    };
+    let photo = PathBuf::from(raw);
+    let mut h = gpu_harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .enable_smart_masks(&ctx, &PathBuf::from(networks));
+    h.state_mut().open(&ctx, photo.clone());
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&photo)
+    });
+    h.run_steps(5);
+    let before = h.state().layers.get().len();
+    choose_layer(&mut h, "Sky auto-detection");
+    let start = Instant::now();
+    while h.state().layers.get().len() == before {
+        let app = h.state();
+        assert_eq!(app.warning, None);
+        let status = app.mask_finder.as_ref().unwrap().status();
+        if let crate::smart::Status::Working { slow, .. } = status {
+            assert!(!slow, "the graphics card failed");
+        }
+        assert!(start.elapsed() < Duration::from_secs(50), "timeout");
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    println!("Sky: {:.2?}", start.elapsed());
+    h.hover_at(pos2(5.0, 5.0));
+    h.run_steps(5);
+    h.render().unwrap().save("target/smart-sky.png").unwrap();
+    let at = std::env::var("AT").unwrap_or("0.5,0.3".to_owned());
+    let at: Vec<f32> = at.split(',').map(|v| v.parse().unwrap()).collect();
+    h.state_mut().view.set_zoom(0.35);
+    h.state_mut().view.move_to(Vec2::new(at[0], at[1]));
+    h.run_steps(5);
+    h.render()
+        .unwrap()
+        .save("target/smart-sky-detail.png")
+        .unwrap();
+    assert_eq!(h.state().layers.get()[before].name, "Sky");
 }
 
 #[test]

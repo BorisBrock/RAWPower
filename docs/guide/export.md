@@ -5,8 +5,12 @@ print it. The original stays as it is. Instead of saving a file, you can also se
 photo to your own [Immich](#export-to-immich) server.
 
 1.  Click "Export…" above the photo, or press ++ctrl+e++.
-2.  Choose "This photo", or all photos in the list. To export only the best ones,
-    [filter](rate.md#filter) the list by stars first.
+2.  Choose which photos to export:
+    - "This photo" is the one you see.
+    - "All selected photos" are those you have selected in the list. To select several, hold
+      ++ctrl++ and click each of them, before you open the dialog.
+    - The last choice is all photos in the list. To export only the best ones,
+      [filter](rate.md#filter) the list by stars first.
 3.  Check the settings, and click "Export" or press ++enter++.
 
 You can go on editing in the meantime. The progress is shown below the list of

@@ -537,6 +537,11 @@ impl Library {
         selected.map(|index| self.photos[index].clone()).collect()
     }
 
+    /// How many photos `selected_paths` has.
+    pub fn selected_count(&self) -> usize {
+        self.all_selected().len()
+    }
+
     /// Selects only the photo in the main view again. Returns whether there were others.
     pub fn select_one(&mut self) -> bool {
         !std::mem::take(&mut self.chosen).is_empty()

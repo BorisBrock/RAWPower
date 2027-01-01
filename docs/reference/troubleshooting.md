@@ -104,6 +104,10 @@ It takes very long
 :   Nothing stands out clearly enough. [Select an object](../guide/layers.md#select-an-object)
     or paint the mask.
 
+"No sky was found in this photo"
+:   This happens if only small pieces of the sky are visible, such as between leaves. Use a
+    [linear gradient](../guide/layers.md#add-a-layer) or paint the mask.
+
 "No object was found at this place"
 :   Drag a rectangle around the whole object instead of clicking it.
 

@@ -1094,17 +1094,21 @@ pub fn add_button(
 
 /// What a neural network does at the moment. Returns whether to stop it.
 pub fn smart_status(ui: &mut Ui, status: Status) -> bool {
-    let slow = match status {
+    let (smart, slow) = match status {
         Status::Idle => return false,
         Status::Downloading(progress) => {
             let text = format!("Downloading… {:.0}%", progress * 100.0);
             return progress_row(ui, progress, text);
         }
-        Status::Working { slow } => slow,
+        Status::Working { smart, slow } => (smart, slow),
+    };
+    let text = match smart {
+        Smart::Sky => "Finding the sky…",
+        _ => "Finding the subject…",
     };
     let cancel = ui.horizontal(|ui| {
         ui.add(Spinner::new().size(14.0).color(theme::accent()));
-        ui.label(RichText::new("Finding the subject…").color(theme::text_dim()));
+        ui.label(RichText::new(text).color(theme::text_dim()));
         let layout = Layout::right_to_left(Align::Center);
         ui.with_layout(layout, |ui| ui.button("Cancel").clicked())
             .inner
