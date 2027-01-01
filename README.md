@@ -63,10 +63,35 @@ Edits are always next to the photos, so no catalog can break or get lost.
 - [Export](https://borisbrock.github.io/RawPower/guide/export/): JPEG, JPEG XL, AVIF, TIFF and PNG, one photo or all of them, also to your own [Immich](https://immich.app) server
 - [AI agents](https://borisbrock.github.io/RawPower/guide/ai-agents/): an MCP server, with which Claude, Codex and others can edit a folder
 
-Your originals are never changed: the edits are in a small file next to each photo. The neural
-networks are downloaded when you first need them, and run on your own computer. Raw Power never
-uploads your photos, unless you export them to your own Immich server. Only if you connect an AI
-agent, it sends small pictures to its provider.
+Your originals are never changed: the edits are in a small file next to each photo. Raw Power never
+uploads your photos, unless you export them to your own Immich server.
+
+## Why I made it
+
+The big photo editors do not run on Linux, and more and more apps are only available as a subscription.
+That was a no-go for me. There are free and open alternatives, but I found many of them too technical and
+too complicated to use.
+
+So I decided to make the editor I was missing: incredibly powerful, but still super easy to use. It
+supports every kind of workflow and runs on your own computer, without a cloud in the background. And it
+is free and open source.
+
+## AI is optional
+
+You can edit a photo from start to finish without AI. Light, color, crop, healing, gradients, brushes
+and even "Auto adjust" are normal algorithms.
+
+Four tools use neural networks: noise reduction, automatic masks, object selection and object removal.
+
+- **Nothing without your consent:** the app asks before it downloads a network
+- **On your computer:** the networks run locally, and you need no account or subscription
+- **Only one tool invents things:** object removal. To stay with what the camera saw, do not use it
+
+Without AI, there is no noise reduction yet. An
+[AI agent](https://borisbrock.github.io/RawPower/guide/ai-agents/) can only edit your photos if you set it
+up yourself. It then sends small pictures to its provider, unless its model runs on your computer.
+
+Raw Power itself is developed with the help of an AI, [Claude Code](https://claude.com/claude-code).
 
 ## Install
 
@@ -96,6 +121,23 @@ The interface uses [egui](https://github.com/emilk/egui), and the graphics card 
 
 Something does not work? See [Troubleshooting](https://borisbrock.github.io/RawPower/reference/troubleshooting/),
 or [report it](https://github.com/BorisBrock/RawPower/issues).
+
+## Thank you
+
+- **My friends and family**, for testing and for their sample photos
+- **[rawler](https://github.com/dnglab/dnglab)**, which reads the RAW files, and
+  **[lensfun](https://lensfun.github.io)**, for its lens database
+- **[egui](https://github.com/emilk/egui)**, **[wgpu](https://wgpu.rs)**,
+  **[ONNX Runtime](https://onnxruntime.ai)**, **[ort](https://ort.pyke.io)** and
+  **[libjxl](https://github.com/libjxl/libjxl)**, on which the app is built
+- **[LightCraft](https://github.com/storytold/lightcraft)**, for the basis of several tools
+- **[RapidRAW](https://github.com/CyberTimon/RapidRAW)**, for ideas and for hosting networks that Raw Power uses
+- The makers of **[Okeinla](https://github.com/AyedaOk/okeinla)**,
+  **[BiRefNet](https://github.com/ZhengPeng7/BiRefNet)**,
+  **[SAM 2](https://github.com/facebookresearch/sam2)**,
+  **[EfficientSAM3](https://github.com/SimonZeng7108/efficientsam3)** and
+  **[OSOR](https://github.com/Zhouqm-Git/osor)**, for the neural networks
+- **You**, for using Raw Power, and for every bug report and idea
 
 ## License
 
