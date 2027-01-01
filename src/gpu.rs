@@ -42,15 +42,11 @@ use crate::{
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// For `Surroundings::fine_guides`.
-const FINE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 80;
-/// Tells the shader about `Values::version`.
-const VERSION: usize = 79;
-const _: () = assert!(SETTINGS.len() <= VERSION && VERSION < MAX_SETTINGS);
+const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
 /// Orientation, visible part, background, frame, haze, what else there is to draw, the size of
 /// the frame, and the curve of the camera.
 const PLACE: usize = 36;
@@ -1008,7 +1004,7 @@ impl Renderer {
         let fine_size = [width, around.fine_guides.len() / width];
         [
             upload(around.guides.as_flattened(), size, FORMAT),
-            upload(around.fine_guides.as_flattened(), fine_size, FINE_FORMAT),
+            upload(around.fine_guides.as_flattened(), fine_size, FORMAT),
             upload(glow.as_flattened(), size, FORMAT),
         ]
     }
@@ -1894,7 +1890,6 @@ impl GpuPhoto {
     fn settings(&self, values: &Values) -> [f32; MAX_SETTINGS] {
         let mut settings = [0.0; MAX_SETTINGS];
         settings[..SETTINGS.len()].copy_from_slice(&shader_values(values));
-        settings[VERSION] = f32::from(values.version);
         if self.is_preview {
             // Its pixels are bigger, and the camera has already sharpened them.
             settings[SHARPENING] = 0.0;

@@ -33,8 +33,7 @@ use crate::{
     people::{self, Eyes, Face, People, Skin, Who},
     remover::{self, Order, Remover, Target},
     tools::{
-        CLARITY, DISTORTION_OFF, EXPOSURE, NEWEST_VERSION, SATURATION, TEMPERATURE, TINT, UNEDITED,
-        Values, balance,
+        CLARITY, DISTORTION_OFF, EXPOSURE, SATURATION, TEMPERATURE, TINT, UNEDITED, Values, balance,
     },
 };
 
@@ -1000,7 +999,7 @@ fn eye_layers(eyes: Eyes, size: [usize; 2]) -> Vec<EyeLayer> {
         let mask: Vec<f32> = (eyes.circles.iter().map(|v| (v / darkest).min(1.0))).collect();
         let mut values = edited(&[(EXPOSURE, (f64::from(darkest) * 100.0).round() / 100.0)]);
         // The color that the circles have on their own.
-        if let Some(balance) = balance(eyes.tone.map(|v| 0.18 * v.exp2()), NEWEST_VERSION) {
+        if let Some(balance) = balance(eyes.tone.map(|v| 0.18 * v.exp2())) {
             balance.apply(&mut values);
             // Dark circles are bluish or purple. The other way round, the cheek is just red.
             values[TEMPERATURE] = values[TEMPERATURE].clamp(0.0, MOST_COLOR);

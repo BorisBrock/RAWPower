@@ -680,42 +680,9 @@ pub struct Values {
     pub color_edits: ColorEdits,
     /// Only for the whole photo.
     pub lut: Option<LutName>,
-    /// The tools in `IMPROVED` work as in this version, which keeps the look of photos that
-    /// were edited with earlier ones.
-    pub version: u8,
 }
 
-pub const NEWEST_VERSION: u8 = 3;
-/// Settings that have another effect than in earlier versions, and the last version that
-/// changed it.
-const IMPROVED: [(usize, u8); 5] = [
-    (HIGHLIGHTS, 3),
-    (SHADOWS, 3),
-    (TEMPERATURE, 2),
-    (TINT, 2),
-    (VIBRANCE, 2),
-];
-
 impl Values {
-    pub fn uses_improved_tools(&self) -> bool {
-        IMPROVED.iter().any(|(setting, _)| self[*setting] != 0.0)
-    }
-
-    /// Whether a setting is used that works as in an earlier version.
-    fn is_outdated(&self, setting: usize) -> bool {
-        let is_old = |(improved, version): &(usize, u8)| {
-            *improved == setting && self.version < *version && self[setting] != 0.0
-        };
-        IMPROVED.iter().any(is_old)
-    }
-
-    /// Uses the new tools once there is no look to keep any more.
-    pub fn forget_version(&mut self) {
-        if !(0..SETTINGS.len()).any(|setting| self.is_outdated(setting)) {
-            self.version = NEWEST_VERSION;
-        }
-    }
-
     /// With its full effect, unless the user has already chosen how strong it is.
     pub fn set_lut(&mut self, lut: Option<LutName>) {
         self.lut = lut;
@@ -732,7 +699,6 @@ pub const UNEDITED: Values = Values {
     curves: curve::UNEDITED,
     color_edits: ColorEdits::NONE,
     lut: None,
-    version: NEWEST_VERSION,
 };
 
 /// What a photo starts with. Layers and JPEGs start with `UNEDITED`.
@@ -1238,23 +1204,10 @@ pub fn copied_tools(values: &Values, start: &Values) -> Vec<(&'static str, bool)
 
 /// `to` with the edits of these tools from `from`.
 pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
-    let mut kept = *to;
     let mut result = *to;
     for tool in TOOLS.iter().filter(|tool| names.contains(&tool.name)) {
-        tool.clear(&mut kept);
         tool.copy(from, &mut result);
     }
-    // This is the same for all tools, so those that were not chosen decide, unless they work
-    // the same in both versions.
-    let (low, high) = (to.version.min(from.version), to.version.max(from.version));
-    let differs = |(setting, version): &(usize, u8)| {
-        kept[*setting] != 0.0 && (low + 1..=high).contains(version)
-    };
-    result.version = match IMPROVED.iter().any(differs) {
-        true => to.version,
-        false => from.version,
-    };
-    result.forget_version();
     result
 }
 
@@ -1417,18 +1370,6 @@ impl PanelPhoto<'_> {
         }
     }
 
-    /// For the whole photo, as layers build on the background.
-    fn update_tools(&mut self) {
-        self.values.version = NEWEST_VERSION;
-        if let Some(background) = self.background.as_deref_mut() {
-            background.version = NEWEST_VERSION;
-        }
-        let ids: Vec<LayerId> = self.layers.get().iter().map(|layer| layer.id).collect();
-        for id in ids {
-            (self.layers).change(id, |layer| layer.values.version = NEWEST_VERSION);
-        }
-    }
-
     fn swap_background(&mut self) {
         if let Some(background) = self.background.as_deref_mut() {
             std::mem::swap(self.values, background);
@@ -1464,8 +1405,7 @@ const MORE_MAGENTA: f64 = -0.5;
 const MAX_MIRED: f64 = 200.0;
 
 /// For a color in linear light, before the white balance. `None` if it is too dark to tell.
-/// `version` is that of `Values`.
-pub fn balance(color: [f32; 3], version: u8) -> Option<Balance> {
+pub fn balance(color: [f32; 3]) -> Option<Balance> {
     let highest = color.into_iter().fold(0.0, f32::max);
     if highest < 1e-4 {
         return None;
@@ -1476,13 +1416,6 @@ pub fn balance(color: [f32; 3], version: u8) -> Option<Balance> {
         (value * 100.0).round().clamp(-100.0, 100.0) + 0.0
     };
     // The inverse of `balance_light` in `develop.wgsl`.
-    if version < 2 {
-        let [r, g, b] = color.map(f64::log2);
-        return Some(Balance {
-            temperature: slider((b - r) / 2.0 / 0.4),
-            tint: slider((g - (r + b) / 2.0) / 0.4),
-        });
-    }
     let [l, m, s] = TO_CONES.map(|row| {
         let cone: f64 = row.iter().zip(color).map(|(a, b)| a * b).sum();
         cone.log2()
@@ -2582,21 +2515,9 @@ fn rows(ui: &mut Ui, photo: &PanelPhoto, choose: fn(&Info) -> &Vec<Row>, missing
 }
 
 fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
-    if (settings.iter()).any(|setting| photo.values.is_outdated(*setting)) {
-        ui.horizontal(|ui| {
-            let text = RichText::new("Works as in earlier versions").size(11.0);
-            ui.label(text.color(theme::text_dim()));
-            let hint = "Use the improved tools. This changes the look of the photo";
-            if ui.small_button("Update").on_hover_text(hint).clicked() {
-                photo.update_tools();
-            }
-        });
-    }
     // Layers only change what the background has left over.
     let light = match photo.picture {
-        Picture::Photo(loaded) if photo.layer == BACKGROUND && photo.values.version > 1 => {
-            loaded.kelvin()
-        }
+        Picture::Photo(loaded) if photo.layer == BACKGROUND => loaded.kelvin(),
         _ => None,
     };
     // Nothing brings the colors back above a background without any.

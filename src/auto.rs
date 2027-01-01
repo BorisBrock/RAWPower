@@ -197,7 +197,6 @@ impl Adjustment {
     /// Replaces the values of all sliders in `ADJUSTED`.
     pub fn apply(&self, values: &mut Values) {
         clear(values);
-        values.forget_version();
         for (setting, value) in ADJUSTED.into_iter().zip(self.0) {
             values[setting] = value;
         }

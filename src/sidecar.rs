@@ -30,7 +30,7 @@ use crate::{
     layers::{BACKGROUND, Layer, Layers, Mask, Shape, Stack},
     lut::LutName,
     perspective::{FOCALS, Guide, MAX_ASPECT, MAX_TILT, Perspective},
-    tools::{NEWEST_VERSION, SETTINGS, UNEDITED, Values, unedited},
+    tools::{SETTINGS, UNEDITED, Values, unedited},
     variants,
 };
 
@@ -186,17 +186,12 @@ fn parse_edits(photo: &Path, edits: Option<&Value>) -> Edits {
     }
 }
 
-/// Edits without this entry were made before some tools were improved, and keep their look. A
-/// higher `VERSION` would keep earlier versions of the app from opening any of the edits.
-const TOOLS: &str = "tools";
 /// The name of the LUT.
 const LUT: &str = "lut";
 
 /// Without a value, or with one that makes no sense, a setting is as in `start`.
 fn parse_values(edits: Option<&Value>, start: &Values) -> Values {
-    let tools = edits.and_then(|edits| edits.get(TOOLS)?.as_u64());
-    let mut values = Values {
-        version: tools.map_or(1, |tools| tools.clamp(1, NEWEST_VERSION.into()) as u8),
+    Values {
         settings: std::array::from_fn(|i| {
             edits
                 .and_then(|edits| edits.get(SETTINGS[i].key)?.as_f64())
@@ -211,9 +206,7 @@ fn parse_values(edits: Option<&Value>, start: &Values) -> Values {
             .and_then(|edits| edits.get("color_edits"))
             .map_or(ColorEdits::NONE, parse_color_edits),
         lut: edits.and_then(|edits| LutName::new(edits.get(LUT)?.as_str()?)),
-    };
-    values.forget_version();
-    values
+    }
 }
 
 /// Replaces the values in `edits`, and keeps everything else. Leaves out those as in `start`.
@@ -224,11 +217,6 @@ fn insert_values(edits: &mut Map<String, Value>, values: &Values, start: &Values
         } else {
             edits.insert(setting.key.to_owned(), json!(value));
         }
-    }
-    if values.uses_improved_tools() && values.version > 1 {
-        edits.insert(TOOLS.to_owned(), json!(values.version));
-    } else {
-        edits.remove(TOOLS);
     }
     for (name, curve) in CURVES.into_iter().zip(&values.curves) {
         if *curve == Curve::NEUTRAL {
@@ -1361,33 +1349,6 @@ mod tests {
             saver.save(photo.to_owned(), values(3.5, 0.0));
             assert!(matches!(next(&saver), Done::Saved(path, Ok(())) if path == photo));
             assert_eq!(load(photo).unwrap(), values(3.5, 0.0));
-        });
-    }
-
-    #[test]
-    fn edits_from_earlier_versions_keep_their_look() {
-        with_photo("tools", |photo| {
-            let text = r#"{"version": 1, "edits": {"highlights": -50, "layers": [{
-                "mask": {"shapes": [{"type": "linear", "from": [0, 0], "to": [0, 1]}]},
-                "edits": {"exposure": 1}
-            }]}}"#;
-            fs::write(sidecar(photo), text).unwrap();
-            let mut edits = load(photo).unwrap();
-            assert_eq!(edits.values.version, 1);
-            // It has none of the improved tools.
-            assert_eq!(edits.layers.get()[0].values.version, NEWEST_VERSION);
-            edits.values[crate::tools::EXPOSURE] = 1.0;
-            save(photo, &edits).unwrap();
-            assert_eq!(load(photo).unwrap(), edits);
-
-            for version in [2, 3] {
-                edits.values.version = version;
-                save(photo, &edits).unwrap();
-                assert_eq!(load(photo).unwrap(), edits);
-                let text = fs::read_to_string(sidecar(photo)).unwrap();
-                let saved: Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(saved["edits"]["tools"], version);
-            }
         });
     }
 

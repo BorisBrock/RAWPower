@@ -35,7 +35,7 @@ const JPEG_QUALITY: u8 = 85;
 /// Increase when thumbnails are made differently.
 const CACHE_VERSION: u32 = 3;
 /// Increase when edited thumbnails are made differently, or edits look different.
-const EDITED_VERSION: u32 = 2;
+const EDITED_VERSION: u32 = 3;
 /// A crop with fewer pixels of the thumbnail is made from a larger preview instead.
 const MIN_CROPPED: u32 = 240;
 /// Longest side of that preview.

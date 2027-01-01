@@ -51,9 +51,9 @@ use crate::{
     theme::{self, Accent, Look, Theme},
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GLOW, GRADING,
-        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, RAW_SHARPENING,
-        SETTINGS, SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab,
-        ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
+        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, RAIL_WIDTH, RAW_SHARPENING, SETTINGS,
+        SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel,
+        UNEDITED, Values, WIDTH, WRINKLES,
     },
     variants,
     workspace::{LIBRARY, TOOLS},
@@ -1415,24 +1415,6 @@ fn edits_are_pasted_to_several_photos() {
     assert_eq!(crate::sidecar::load(&path("b.ARW")).unwrap(), b);
     assert_eq!(crate::sidecar::load(&path("c.ARW")).unwrap(), c);
     assert_eq!(fs::read_to_string(damaged).unwrap(), "{");
-}
-
-#[test]
-fn pasting_some_tools_keeps_the_look_of_the_others() {
-    let (mut old, mut new) = (UNEDITED, UNEDITED);
-    old[crate::tools::HIGHLIGHTS] = -50.0;
-    old.version = 1;
-    new[crate::tools::VIBRANCE] = 20.0;
-    let paste = |to, from, tool| crate::tools::with_tools(to, from, &[tool]);
-    // The tone stays, so it still has to work as before.
-    assert_eq!(paste(&old, &new, "Vibrance & saturation").version, 1);
-    assert_eq!(paste(&old, &new, "Tone").version, NEWEST_VERSION);
-    assert_eq!(paste(&new, &old, "Tone").version, NEWEST_VERSION);
-    assert_eq!(paste(&UNEDITED, &old, "Tone").version, 1);
-    assert_eq!(paste(&UNEDITED, &old, "Sharpening").version, NEWEST_VERSION);
-    // Vibrance is the same in both, so the tone can keep its look.
-    let old = Values { version: 2, ..old };
-    assert_eq!(paste(&new, &old, "Tone").version, 2);
 }
 
 #[test]
@@ -7878,49 +7860,8 @@ fn the_mask_and_the_colors_of_a_layer_can_be_shown() {
     assert_eq!(pixel(&mut h, 0.4, 0.4), before);
 }
 
-/// Writes the photo to `target/improved-*.png`: without edits, with the old tools, and the new ones.
-/// `RAW_FILE=photo.arw cargo test --release improved_tools_on -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn improved_tools_on_a_real_photo() {
-    let Some(path) = std::env::var_os("RAW_FILE").map(PathBuf::from) else {
-        println!("RAW_FILE not set, skipped");
-        return;
-    };
-    let photo = raw::load(&path).unwrap();
-    println!("{:?} K", photo.kelvin);
-    let renderer = renderer();
-    let loaded = renderer.upload(&photo).unwrap();
-    let size = loaded.size();
-    let height = (800.0 * size.y / size.x) as u32;
-    let name = path.file_stem().unwrap().to_string_lossy();
-    for (tool, settings) in [
-        ("tone", &[(3, -100.0), (4, 100.0)][..]),
-        ("warm", &[(5, 40.0)]),
-        ("cold", &[(5, -40.0)]),
-        ("vibrance", &[(7, 80.0)]),
-    ] {
-        let mut result = image::RgbImage::new(2400, height);
-        for i in 0..3 {
-            let mut values = UNEDITED;
-            for (setting, value) in settings.iter().filter(|_| i > 0) {
-                values[*setting] = *value;
-            }
-            values.version = if i == 1 { 1 } else { NEWEST_VERSION };
-            let picture = renderer.export(&loaded, [800, height], uncropped, &values.into());
-            for (at, pixel) in picture.unwrap().pixels.iter().enumerate() {
-                let (x, y) = (at as u32 % 800 + 800 * i, at as u32 / 800);
-                result.put_pixel(x, y, image::Rgb(pixel.map(|v| (v * 255.0).round() as u8)));
-            }
-        }
-        result
-            .save(format!("target/improved-{name}-{tool}.png"))
-            .unwrap();
-    }
-}
-
 /// Writes the photo to `target/light-*.png`: with only the exposure of its saved edits, then also
-/// with highlights and shadows, first as in the version before and then as they are now.
+/// with highlights and shadows.
 /// `RAW_FILE=photo.arw cargo test light_on_a_real_photo -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -7947,26 +7888,18 @@ fn light_on_a_real_photo() {
         ("highlights", -100.0, 0.0),
         ("both", -100.0, 100.0),
     ] {
-        for old in [true, false] {
-            let mut values = UNEDITED;
-            values[crate::tools::EXPOSURE] = exposure;
-            values[crate::tools::HIGHLIGHTS] = highlights;
-            values[crate::tools::SHADOWS] = shadows;
-            if old {
-                values.version = 2;
-            }
-            let picture = renderer.export(&loaded, [width, height], uncropped, &values.into());
-            let pixels = picture.unwrap().pixels;
-            let bytes = pixels.iter().flatten();
-            let bytes = bytes.map(|v| (v * 255.0).round() as u8).collect();
-            image::RgbImage::from_raw(width, height, bytes)
-                .unwrap()
-                .save(format!(
-                    "target/light-{name}-{edit}-{}.png",
-                    if old { "before" } else { "now" }
-                ))
-                .unwrap();
-        }
+        let mut values = crate::tools::unedited(&path);
+        values[crate::tools::EXPOSURE] = exposure;
+        values[crate::tools::HIGHLIGHTS] = highlights;
+        values[crate::tools::SHADOWS] = shadows;
+        let picture = renderer.export(&loaded, [width, height], uncropped, &values.into());
+        let pixels = picture.unwrap().pixels;
+        let bytes = pixels.iter().flatten();
+        let bytes = bytes.map(|v| (v * 255.0).round() as u8).collect();
+        image::RgbImage::from_raw(width, height, bytes)
+            .unwrap()
+            .save(format!("target/light-{name}-{edit}.png"))
+            .unwrap();
     }
 }
 
@@ -8004,15 +7937,8 @@ fn highlights_and_shadows_keep_details() {
     let before = with_settings(&renderer, &photo, |_| {});
     for (setting, value, first) in [(3, -100.0, 420), (4, 100.0, 80)] {
         let new = with_settings(&renderer, &photo, |values| values[setting] = value);
-        let old = with_settings(&renderer, &photo, |values| {
-            values[setting] = value;
-            values.version = 1;
-        });
-        let [before, new, old] = [&before, &new, &old].map(|pixels| measure(pixels, first));
-        assert!(
-            new.0 > 0.9 * before.0 && old.0 < 0.75 * before.0,
-            "{before:?} {new:?} {old:?}"
-        );
+        let [before, new] = [&before, &new].map(|pixels| measure(pixels, first));
+        assert!(new.0 > 0.9 * before.0, "{before:?} {new:?}");
         // The whole area changes as well.
         let change = (new.1 - before.1) * value.signum() as f32;
         assert!(change > 0.3, "{before:?} {new:?}");
@@ -8021,41 +7947,33 @@ fn highlights_and_shadows_keep_details() {
 
 #[test]
 #[ignore]
-fn highlights_and_shadows_keep_white_and_black() {
+fn highlights_and_shadows_keep_the_order_of_tones() {
     let renderer = &renderer();
     // Wide steps, in stops from the brightest light.
     let steps = |brightest: f32| {
         let photo = grey_photo(|x, _| (brightest - (x / 60) as f32).exp2());
         let photo = renderer.upload(&photo).unwrap();
-        move |version: u8, highlights: f64, shadows: f64| {
+        move |highlights: f64, shadows: f64| {
             let pixels = with_settings(renderer, &photo, |values| {
                 values[crate::tools::HIGHLIGHTS] = highlights;
                 values[crate::tools::SHADOWS] = shadows;
-                values.version = version;
             });
             let step = |i: usize| pixels[200 * 600 + 60 * i + 30][0] * 255.0;
             std::array::from_fn::<f32, 10, _>(step)
         }
     };
     let shown = steps(0.0);
-    let (before, old, new) = (
-        shown(NEWEST_VERSION, 0.0, 0.0),
-        shown(2, -100.0, 100.0),
-        shown(NEWEST_VERSION, -100.0, 100.0),
-    );
-    // White was grey, and black as well.
-    assert!(old[0] < 230.0 && new[0] > 250.0, "{old:?} {new:?}");
-    assert!(new[9] < 0.7 * old[9], "{old:?} {new:?}");
+    let (before, new) = (shown(0.0, 0.0), shown(-100.0, 100.0));
+    // White becomes a very light gray with visible texture, and black stays.
+    assert!((215.0..245.0).contains(&new[0]), "{new:?}");
+    assert!(new[9] < before[9] + 8.0, "{before:?} {new:?}");
     // What is between still changes.
     assert!(new[2] < before[2] - 20.0 && new[5] > before[5] + 20.0);
     assert!(new.is_sorted_by(|a, b| a > b), "{new:?}");
 
     // What was brighter than white becomes visible.
     let shown = steps(1.0);
-    let (before, new) = (
-        shown(NEWEST_VERSION, 0.0, 0.0),
-        shown(NEWEST_VERSION, -100.0, 0.0),
-    );
+    let (before, new) = (shown(0.0, 0.0), shown(-100.0, 0.0));
     assert!(before[1] > 254.0 && new[1] < 245.0, "{before:?} {new:?}");
 }
 
@@ -8077,22 +7995,12 @@ fn white_balance_reaches_from_lamps_to_daylight() {
         ([0.17, 0.18, 0.24], 1.0),
         ([0.2, 0.25, 0.2], 0.0),
     ] {
-        for version in [NEWEST_VERSION, 1] {
-            let mut values = UNEDITED;
-            values.version = version;
-            crate::tools::balance(color, version)
-                .unwrap()
-                .apply(&mut values);
-            assert!(values[5] * sign >= 0.0, "{color:?}");
-            let [r, g, b] = develop(&renderer, &plain(color), &values.into())[0];
-            let is_gray = (r - g).abs().max((b - g).abs()) < 0.012;
-            // The old one could not do that much.
-            assert_eq!(
-                is_gray,
-                !(version == 1 && color == lamp),
-                "{color:?} {r} {g} {b}"
-            );
-        }
+        let mut values = UNEDITED;
+        crate::tools::balance(color).unwrap().apply(&mut values);
+        assert!(values[5] * sign >= 0.0, "{color:?}");
+        let [r, g, b] = develop(&renderer, &plain(color), &values.into())[0];
+        let is_gray = (r - g).abs().max((b - g).abs()) < 0.012;
+        assert!(is_gray, "{color:?} {r} {g} {b}");
     }
     // Gray stays as bright.
     let gray = plain([0.18; 3]);
@@ -8113,7 +8021,7 @@ fn white_balance_reaches_from_lamps_to_daylight() {
 #[ignore]
 fn vibrance_is_gentle_with_skin() {
     let renderer = renderer();
-    let spread = |color: [f32; 3], vibrance: f64, version: u8| {
+    let spread = |color: [f32; 3], vibrance: f64| {
         let photo = Photo {
             pixels: vec![color; 600 * 400],
             ..test_photo(Orientation::Normal)
@@ -8121,17 +8029,13 @@ fn vibrance_is_gentle_with_skin() {
         let photo = renderer.upload(&photo).unwrap();
         let [r, g, b] = with_settings(&renderer, &photo, |values| {
             values[7] = vibrance;
-            values.version = version;
         })[0];
         r.max(g).max(b) - r.min(g).min(b)
     };
-    let change = |color, vibrance, old| spread(color, vibrance, old) - spread(color, 0.0, old);
+    let change = |color, vibrance| spread(color, vibrance) - spread(color, 0.0);
     let (skin, sky) = ([0.45, 0.27, 0.19], [0.19, 0.27, 0.45]);
-    let part = change(skin, 80.0, NEWEST_VERSION) / change(skin, 80.0, 1);
+    let part = change(skin, 80.0) / change(sky, 80.0);
     assert!((0.4..0.65).contains(&part), "{part}");
-    // All others, and less vibrance, are as before.
-    assert_eq!(change(sky, 80.0, NEWEST_VERSION), change(sky, 80.0, 1));
-    assert_eq!(change(skin, -80.0, NEWEST_VERSION), change(skin, -80.0, 1));
 }
 
 #[test]
@@ -8159,26 +8063,6 @@ fn smooth_areas_have_no_steps_on_the_screen() {
             .all(|pair| pair[1] > pair[0] && pair[1] < pair[0] + 0.5),
         "{averages:?}"
     );
-}
-
-#[test]
-#[ignore]
-fn tools_of_earlier_versions_can_be_updated() {
-    let mut h = gpu_app(&test_photo(Orientation::Normal));
-    h.state_mut().tools.tab = Tab::Light;
-    h.state_mut().values[3] = -50.0;
-    h.state_mut().values.version = 1;
-    h.run();
-    h.get_by_label("Update").click();
-    h.run();
-    assert_eq!(h.state().values.version, NEWEST_VERSION);
-    assert_eq!(h.state().values[3], -50.0);
-    assert!(h.query_by_label("Update").is_none());
-    // Without anything to keep, they are updated anyway.
-    h.state_mut().values.version = 1;
-    h.state_mut().values[3] = 0.0;
-    h.run();
-    assert_eq!(h.state().values, raw_start());
 }
 
 #[test]

@@ -88,7 +88,8 @@ bright areas brighter and dark ones darker, or the opposite.
 ### Highlights
 
 Changes the bright areas only, such as the sky. Details stay clear, for example in clouds.
-White stays white when you drag it to the left.
+When you drag it to the left, texture in white areas becomes visible, and pure white becomes a
+very light gray.
 
 <figure class="rp-compare" markdown>
 ![Palms under bright white clouds](../images/edit/highlights-before.webp){ width="800" height="533" loading="lazy" }
@@ -116,15 +117,6 @@ Change the very ends: the brightest and the darkest areas.
 ![The same mountain, with bright clouds and dark rock](../images/edit/whites-blacks-after.webp){ width="800" height="533" loading="lazy" }
 <figcaption>Left: original. Right: Whites +50, Blacks -60.</figcaption>
 </figure>
-
-### Photos from earlier versions { #earlier-versions }
-
-Some tools have been improved: white balance, vibrance, and highlights and shadows, the last two
-even twice. Photos that you have edited with them before keep their look. For these photos, the tools say "Works as in
-earlier versions".
-
-Click "Update" next to it to use the improved tools for the photo and all of its layers. The
-photo will look different, so you may have to adjust the sliders again. ++ctrl+z++ takes it back.
 
 ## Tone mapping
 

@@ -1141,11 +1141,9 @@ impl App {
             gray_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
-        if let Some(mut values) = layer_values {
-            values.forget_version();
+        if let Some(values) = layer_values {
             self.layers.change(layer, |layer| layer.values = values);
         }
-        self.values.forget_version();
         if matches!(request, Ok(Some(_))) {
             // The dialogs and the denoiser come before the tools.
             ui.ctx().request_repaint();
@@ -1354,7 +1352,7 @@ impl App {
 
     /// Makes this color gray, which is from before the white balance.
     fn balance(&mut self, color: [f32; 3]) {
-        let Some(balance) = tools::balance(color, self.selected_values().version) else {
+        let Some(balance) = tools::balance(color) else {
             // Too dark to tell, so the user can try another place.
             self.picking = Some(Picking::Gray);
             return;
