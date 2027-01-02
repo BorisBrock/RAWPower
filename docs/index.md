@@ -55,6 +55,7 @@ Short answers, with pictures. Your originals are never changed, so just try ever
     [Clarity](guide/detail.md#add-clarity) ·
     [Haze](guide/detail.md#remove-haze) ·
     [Sharpening](guide/detail.md#sharpen) ·
+    [Purple fringes](guide/detail.md#remove-purple-fringes) ·
     [Noise reduction](guide/detail.md#remove-noise)
 
 -   :lucide-sparkles:{ .lg .middle } __[Effects](guide/effects.md)__

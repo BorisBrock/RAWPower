@@ -80,6 +80,7 @@ struct ColorEdit {
     even: vec4f,
 }
 
+const TAU = 6.283185;
 const LENS_KNOTS = 61u;
 const CURVE_STEPS = 256u;
 const MAX_COLOR_EDITS = 30u;
@@ -158,6 +159,7 @@ const TONE_DETAIL = 75u;
 const SMOOTHNESS = 76u;
 const SMOOTH_SIZE = 77u;
 const WRINKLES = 78u;
+const DEFRINGE = 79u;
 
 // How much more visible structures become for each stop that highlights are darkened.
 const HIGHLIGHT_STRUCTURE = 0.6;
@@ -209,6 +211,7 @@ var<private> part: f32 = 1.0;
 struct Sums {
     denoise: f32,
     sharpening: f32,
+    defringe: f32,
     clarity: f32,
     texture: f32,
     dehaze: f32,
@@ -336,6 +339,7 @@ fn mask_color(uv: vec2f, step: f32) -> vec3f {
 fn add_to_sums() {
     sums.denoise += value(DENOISE);
     sums.sharpening += value(SHARPENING);
+    sums.defringe += value(DEFRINGE);
     sums.clarity += value(CLARITY);
     sums.texture += value(TEXTURE);
     sums.dehaze += value(DEHAZE);
@@ -441,6 +445,79 @@ fn corrected(place: vec2f, correction: vec4f) -> vec3f {
     let change = left * clamp(wanted, -MAX_SHARPENING, MAX_SHARPENING);
     // Changes only the brightness, and black pixels not by much.
     return color * pow(clamp(1.0 + change / lightness(color), 0.5, 2.0), 2.2);
+}
+
+// How far to look around for the bright area that causes a purple fringe, and for what it covers,
+// as parts of the long edge.
+const FRINGE_RINGS = array<f32, 3>(0.0007, 0.0016, 0.0032);
+const FRINGE_PLACES = 8u;
+// The same for all smaller photos, as fringes are at least a few pixels wide.
+const FRINGE_EDGE = 2200.0;
+// How much brighter that area is, in stops.
+const FRINGE_CONTRAST = vec2f(0.4, 1.4);
+// Hues in Oklab, in degrees: where fringes start, are certain, and end.
+const FRINGE_HUES = vec4f(262.0, 282.0, 335.0, 358.0);
+// Weaker colours are left alone.
+const FRINGE_LEAST = vec2f(0.01, 0.04);
+
+// How much a colour in Oklab looks like a purple fringe, from 0 to 1.
+fn purple(lab: vec3f) -> f32 {
+    let hue = (degrees(atan2(lab.z, lab.y + 1e-9)) + 360.0) % 360.0;
+    return smoothstep(FRINGE_HUES.x, FRINGE_HUES.y, hue)
+        * (1.0 - smoothstep(FRINGE_HUES.z, FRINGE_HUES.w, hue))
+        * smoothstep(FRINGE_LEAST.x, FRINGE_LEAST.y, length(lab.yz) / max(lab.x, 1e-3));
+}
+
+// Takes the purple away that lenses add to dark things in front of bright ones. What is purple
+// itself stays, as it is also purple further away from the edge.
+fn defringe(color: vec3f, place: vec2f, correction: vec4f) -> vec3f {
+    if sums.defringe <= 0.0 {
+        return color;
+    }
+    let lab = to_oklab(color);
+    let likely = purple(lab);
+    if likely <= 0.0 {
+        return color;
+    }
+    let size = vec2f(textureDimensions(photo));
+    let own = log2(luminance(color));
+    let strength = length(lab.yz) / max(lab.x, 1e-3);
+    var edge = 0.0;
+    // The colours around it, for a brightness of 1: of areas as dark as this, and of all.
+    var similar = vec3f(0.0);
+    var all = vec3f(0.0);
+    for (var ring = 0u; ring < 3u; ring++) {
+        let reach = FRINGE_RINGS[ring] * max(max(size.x, size.y), FRINGE_EDGE);
+        // Each place stands for its part of the ring.
+        let level = max(log2(max(0.4 * reach, zoom)), 0.0);
+        for (var i = 0u; i < FRINGE_PLACES; i++) {
+            let angle = TAU * (f32(i) + 0.5 * f32(ring & 1u)) / f32(FRINGE_PLACES);
+            let offset = reach * vec2f(cos(angle), sin(angle)) / size;
+            let other = color_at(place + offset, correction, level);
+            let light = log2(luminance(other));
+            let other_lab = to_oklab(other);
+            let tint = other_lab.yz / max(other_lab.x, 1e-3);
+            let other_purple = purple(other_lab);
+            // The bright side of something purple is no reason for a fringe.
+            let same = other_purple * smoothstep(0.3, 0.6, length(tint) / strength);
+            let brighter = smoothstep(FRINGE_CONTRAST.x, FRINGE_CONTRAST.y, light - own);
+            edge = max(edge, brighter * (1.0 - same));
+            if ring == 0u {
+                continue;
+            }
+            // Other fringes are close, so what is not purple tells more.
+            let weight = 1.0 - 0.8 * other_purple;
+            all += weight * vec3f(tint, 1.0);
+            similar += weight * (1.0 - smoothstep(0.3, 1.3, light - own)) * vec3f(tint, 1.0);
+        }
+    }
+    let sum = similar + 0.01 * all;
+    var tint = lab.x * sum.xy / max(sum.z, 1e-4);
+    // Never stronger than before.
+    tint *= min(1.0, length(lab.yz) / max(length(tint), 1e-5));
+    let amount = min(sums.defringe, 1.0) * likely * edge;
+    let changed = max(from_oklab(vec3f(lab.x, mix(lab.yz, tint, amount))), vec3f(0.0));
+    return changed * luminance(color) / luminance(changed);
 }
 
 // How bright a colour is to the eye, once it is exposed.
@@ -1451,7 +1528,7 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
         sums.clarity = max(sums.clarity, -1.0);
         sums.texture = max(sums.texture, -1.0);
     }
-    var color = corrected(place, correction);
+    var color = defringe(corrected(place, correction), place, correction);
 
     // How much skin can still be smoothed, as layers may overlap.
     var rough = 1.0;

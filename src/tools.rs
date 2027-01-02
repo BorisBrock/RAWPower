@@ -483,6 +483,7 @@ pub const TONE_DETAIL: usize = 75;
 pub const SMOOTHNESS: usize = 76;
 pub const SMOOTH_SIZE: usize = 77;
 pub const WRINKLES: usize = 78;
+pub const DEFRINGE: usize = 79;
 /// What `SHARPENING` starts with for RAW photos, which are soft, as the sensor has a filter
 /// against moiré.
 pub const RAW_SHARPENING: f64 = 50.0;
@@ -523,7 +524,7 @@ pub const NEW_HDR: f64 = 75.0;
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 79] = [
+pub const SETTINGS: [Setting; 80] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -668,6 +669,11 @@ pub const SETTINGS: [Setting; 79] = [
         "wrinkles",
         "Soften wrinkles",
         "face portrait lines folds age younger forehead eyes",
+    ),
+    Setting::amount(
+        "defringe",
+        "Remove purple",
+        "fringing chromatic aberration ca violet halo edges branches",
     ),
 ];
 
@@ -1002,7 +1008,7 @@ const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// layout of the panel.
 const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
 
-const TOOLS: [Tool; 24] = [
+const TOOLS: [Tool; 25] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -1099,6 +1105,16 @@ const TOOLS: [Tool; 24] = [
         true,
         "sharpness blurry soft",
         Content::Settings(&[SHARPENING]),
+    ),
+    Tool::new(
+        "Purple fringes",
+        Tab::Detail,
+        true,
+        "defringe fringing chromatic aberration ca violet color halo edges lens",
+        Content::Settings(&[DEFRINGE]),
+    )
+    .hint(
+        "Removes purple seams next to something very bright, such as branches in front of the sky",
     ),
     Tool::new(
         "Noise reduction",
@@ -1213,7 +1229,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 28] = [
+const AGENT_NOTES: [(&str, &str); 29] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1249,6 +1265,10 @@ const AGENT_NOTES: [(&str, &str); 28] = [
         "Makes wrinkles less deep, but never removes them. Only in a layer for skin",
     ),
     ("dehaze", "Positive removes haze"),
+    (
+        "defringe",
+        "Removes purple seams next to something very bright. What is purple itself mostly stays",
+    ),
     (
         "denoise",
         "For RAW photos. 100 is usual. Slow, and only done during the export",

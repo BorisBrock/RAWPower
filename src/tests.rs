@@ -50,10 +50,10 @@ use crate::{
     sidecar,
     theme::{self, Accent, Look, Theme},
     tools::{
-        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GLOW, GRADING,
-        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, RAIL_WIDTH, RAW_SHARPENING, SETTINGS,
-        SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel,
-        UNEDITED, Values, WIDTH, WRINKLES,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEFRINGE, DEHAZE, DENOISE, DISTORTION_OFF, FILTER,
+        GLOW, GRADING, GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, RAIL_WIDTH, RAW_SHARPENING,
+        SETTINGS, SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab,
+        ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
     },
     variants,
     workspace::{LIBRARY, TOOLS},
@@ -286,7 +286,7 @@ fn each_slider_changes_only_its_own_value() {
         h.set_size(vec2(SIZE.x, 1700.0));
         h.run();
         let tab = match i {
-            TEXTURE | SMOOTHNESS | SMOOTH_SIZE | WRINKLES => "Detail",
+            TEXTURE | SMOOTHNESS | SMOOTH_SIZE | WRINKLES | DEFRINGE => "Detail",
             TONE_MAPPING.. => "Light",
             11 | 67.. => "Effects",
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
@@ -1380,6 +1380,8 @@ fn edits_are_pasted_to_several_photos() {
     h.event(Event::Copy);
     h.run_steps(3);
     open(&mut h);
+    // The dialog moves to the middle once its size is known.
+    h.run_steps(5);
     // Only the tools with edits are chosen. Without the sharpening, that of b stays.
     h.get_by_role_and_label(Role::CheckBox, "Sharpening")
         .click();
@@ -3687,6 +3689,129 @@ fn smoothness_speed() {
         };
         let time = (0..3).map(time).min().unwrap();
         println!("{count} layers, smoothness {smoothness}, wrinkles {wrinkles}: {time:?}");
+    }
+}
+
+/// How much more red and blue than green there is.
+fn purple([red, green, blue]: [f32; 3]) -> f32 {
+    (red + blue) / 2.0 - green
+}
+
+#[test]
+#[ignore]
+fn purple_fringes_disappear_but_purple_things_stay() {
+    let renderer = renderer();
+    let (sky, dark, violet) = ([0.9; 3], [0.04, 0.035, 0.03], [0.12, 0.05, 0.2]);
+    // From left to right: something dark with a fringe, the sky, and something purple.
+    let photo = Photo {
+        pixels: (0..600 * 400)
+            .map(|i| match i % 600 {
+                0..200 => dark,
+                200..203 => violet,
+                203..400 => sky,
+                _ => violet,
+            })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let shown =
+        |amount: f64, size: [u32; 2]| developed(&renderer, &photo, size, &[(DEFRINGE, amount)]);
+    let (before, half, after) = (shown(0.0, FULL), shown(50.0, FULL), shown(100.0, FULL));
+    let fringe = |pixel: &dyn Fn(usize, usize) -> [f32; 3]| purple(pixel(201, 200));
+    assert!(fringe(&before) > 0.1);
+    assert!(fringe(&half) < 0.7 * fringe(&before));
+    assert!(
+        fringe(&after) < 0.25 * fringe(&before),
+        "{}",
+        fringe(&after)
+    );
+    // All others keep their colors, and the fringe its brightness.
+    for x in (0..198).chain(205..598) {
+        for (a, b) in after(x, 200).iter().zip(before(x, 200)) {
+            assert!((a - b).abs() < 0.03, "{x}: {a} {b}");
+        }
+    }
+    let light = |color: [f32; 3]| {
+        let [red, green, blue] = color.map(|value| value.powf(2.2));
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    };
+    let (a, b) = (light(after(201, 200)), light(before(201, 200)));
+    assert!((a / b - 1.0).abs() < 0.1, "{a} {b}");
+
+    // Also when the photo is zoomed out.
+    let small = [300, 200];
+    assert!(purple(shown(100.0, small)(100, 100)) < 0.4 * purple(shown(0.0, small)(100, 100)));
+}
+
+/// Shows where the removal of purple fringes changes real photos the most, and writes these places
+/// without and with it to target/fringes.
+/// `RAW_FOLDER=photos cargo test fringes_of_real_photos -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn fringes_of_real_photos() {
+    let Some(folder) = std::env::var_os("RAW_FOLDER") else {
+        println!("RAW_FOLDER not set, skipped");
+        return;
+    };
+    let renderer = renderer();
+    fs::create_dir_all("target/fringes").unwrap();
+    let mut files: Vec<_> = (fs::read_dir(folder).unwrap().flatten())
+        .map(|file| file.path())
+        .collect();
+    files.sort();
+    for path in files {
+        let photo = renderer.upload(&raw::load(&path).unwrap()).unwrap();
+        let size = photo.size();
+        let develop = |amount: f64, size: Vec2, from: Vec2, part: Vec2| {
+            let mut values = crate::tools::unedited(&path);
+            values[DEFRINGE] = amount;
+            let to_photo = |at: Vec2| uncropped(from + at * part);
+            let size = [size.x as u32, size.y as u32];
+            renderer
+                .export(&photo, size, to_photo, &values.into())
+                .unwrap()
+        };
+        let pair = |size: Vec2, from: Vec2, part: Vec2| {
+            [0.0, 100.0].map(|amount| develop(amount, size, from, part))
+        };
+        let small = (size * (1600.0 / size.max_elem())).floor();
+        let whole = pair(small, Vec2::ZERO, Vec2::splat(1.0));
+        let changes: Vec<f32> = (whole[0].pixels.iter().zip(&whole[1].pixels))
+            .map(|(a, b)| a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum())
+            .collect();
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let changed = changes.iter().filter(|change| **change > 0.06).count();
+        let part = 100.0 * changed as f32 / changes.len() as f32;
+        println!("{name}: {part:.2}% of the pixels changed");
+        let save = |[a, b]: [crate::resize::Picture; 2], what: &str| {
+            let (width, height) = (a.width as u32, a.height as u32);
+            image::RgbImage::from_fn(2 * width, height, |x, y| {
+                let picture = if x < width { &a } else { &b };
+                let pixel = picture.pixels[(y * width + x % width) as usize];
+                image::Rgb(pixel.map(|value| (value * 255.0).round() as u8))
+            })
+            .save(format!("target/fringes/{name}-{what}.png"))
+            .unwrap();
+        };
+        // The square tile with the most changes, at 100%.
+        let width = small.x as usize;
+        let tile = (500.0 * small.x / size.x) as usize;
+        let sum = |x: usize, y: usize| -> f32 {
+            (y..y + tile)
+                .map(|y| changes[y * width + x..][..tile].iter().sum::<f32>())
+                .sum()
+        };
+        let places = (0..small.y as usize - tile).step_by(tile / 2);
+        let (x, y) = places
+            .flat_map(|y| (0..width - tile).step_by(tile / 2).map(move |x| (x, y)))
+            .max_by(|a, b| sum(a.0, a.1).total_cmp(&sum(b.0, b.1)))
+            .unwrap();
+        let from = vec2(x as f32, y as f32) / small;
+        save(whole, "whole");
+        save(
+            pair(Vec2::splat(500.0), from, Vec2::splat(500.0) / size),
+            "near",
+        );
     }
 }
 

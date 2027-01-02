@@ -13,7 +13,8 @@ Dark corners
 :   Corners that are darker than the middle.
 
 Color fringes
-:   Purple or green edges, mostly near the corners.
+:   Purple or green edges, mostly near the corners. For purple seams next to something very
+    bright, anywhere in the photo, use [Purple fringes](detail.md#remove-purple-fringes).
 
 ## Where the data comes from
 

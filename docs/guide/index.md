@@ -55,6 +55,7 @@ You can also type the problem into the search above the tools, such as "too dark
 | Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
 | There is noise or grain | [Noise reduction](detail.md#remove-noise) |
 | Fine details look soft | [Sharpening](detail.md#sharpen) |
+| Branches or edges have a purple seam | [Purple fringes](detail.md#remove-purple-fringes) |
 
 </div>
 
@@ -97,7 +98,7 @@ top to bottom.
 |---|---|
 | **[Light](light.md)** | [Look of RAW photos](light.md#raw-look) · [Auto adjust](light.md#let-the-app-start) · [Exposure](light.md#exposure) · [Brightness and contrast](light.md#brightness-and-contrast) · [Highlights](light.md#highlights) · [Shadows](light.md#shadows) · [Whites and blacks](light.md#whites-and-blacks) · [Tone mapping](light.md#tone-mapping) · [Tone curve](light.md#tone-curve) |
 | **[Color](color.md)** | [White balance](color.md#white-balance) · [Vibrance & saturation](color.md#vibrance-and-saturation) · [Color mixer](color.md#color-mixer) · [Color editor](color.md#color-editor) · [Black and white](color.md#black-and-white) · [Color grading](color.md#color-grading) |
-| **[Detail](detail.md)** | [Texture](detail.md#bring-out-or-smooth-texture) · [Smooth skin](detail.md#smooth-skin) · [Clarity](detail.md#add-clarity) · [Remove haze](detail.md#remove-haze) · [Sharpening](detail.md#sharpen) · [Noise reduction](detail.md#remove-noise) · [Retouch](retouch.md) |
+| **[Detail](detail.md)** | [Texture](detail.md#bring-out-or-smooth-texture) · [Smooth skin](detail.md#smooth-skin) · [Clarity](detail.md#add-clarity) · [Remove haze](detail.md#remove-haze) · [Sharpening](detail.md#sharpen) · [Purple fringes](detail.md#remove-purple-fringes) · [Noise reduction](detail.md#remove-noise) · [Retouch](retouch.md) |
 | **[Effects](effects.md)** | [Glow](effects.md#glow) · [Vignette](effects.md#vignette) · [LUTs](effects.md#luts) · [Grain](effects.md#grain) |
 | **Shape** | [Crop](crop.md) · [Straighten](crop.md#level-the-horizon) · [Perspective](crop.md#correct-leaning-buildings) · [Lens correction](lens.md) |
 

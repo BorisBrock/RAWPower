@@ -7,6 +7,7 @@ Fine structures, haze, sharpness and noise: these tools are in the tab "Detail".
 - [Clarity](#add-clarity) gives larger structures more contrast, such as clouds or stone.
 - [Remove haze](#remove-haze) clears the distance.
 - [Sharpening](#sharpen) makes edges crisp.
+- [Purple fringes](#remove-purple-fringes) removes purple seams along bright edges.
 - [Noise reduction](#remove-noise) cleans up photos taken in dim light.
 
 "Retouch" is there as well, and has its own page: [Remove spots and objects](retouch.md).
@@ -119,6 +120,23 @@ a sharpening of 50. JPEGs start with 0.
 - The further you zoom out, the less of it you see, like in a small exported photo.
 - When you make a photo smaller, the
   [sharpening of the export](export.md#size-and-sharpening) is added to this one.
+
+## Remove purple fringes
+
+Many lenses leave a purple or blue seam where something dark is in front of something very bright,
+such as branches against the sky. It is strongest with a wide open aperture, such as f/1.4.
+
+1.  Zoom to 100% and look at such an edge.
+2.  Drag "Remove purple" in the tool "Purple fringes" to the right, until the seam is gone.
+
+**Good to know**
+
+- It also works with JPEGs.
+- Only the color changes. The edge stays as bright and sharp as before.
+- Things that are purple themselves mostly keep their color. If one gets paler next to something
+  bright, use a [layer](layers.md) and paint only over the fringes.
+- Very wide fringes only get weaker.
+- Green edges stay. Those near the corners are often corrected by the [lens correction](lens.md).
 
 ## Remove noise
 

@@ -55,7 +55,7 @@ Edits are always next to the photos, so no catalog can break or get lost.
 
 - [A natural look](https://borisbrock.github.io/RawPower/guide/light/#raw-look): RAW photos start with clear contrast, crisp details and the colors of your camera
 - [Light](https://borisbrock.github.io/RawPower/guide/light/): exposure, highlights, shadows, tone curves and tone mapping
-- [Detail](https://borisbrock.github.io/RawPower/guide/detail/): noise reduction for RAW photos, texture, clarity and haze removal
+- [Detail](https://borisbrock.github.io/RawPower/guide/detail/): noise reduction for RAW photos, texture, clarity, haze and purple fringe removal
 - [Shape](https://borisbrock.github.io/RawPower/guide/crop/): crop, straighten and perspective, and [lens correction](https://borisbrock.github.io/RawPower/guide/lens/)
 - [Merging](https://borisbrock.github.io/RawPower/guide/merge/): HDR, focus stacks, stars, panoramas, fireworks, and places without the people in front of them
 - [Sorting](https://borisbrock.github.io/RawPower/guide/rate/): stars, filters and groups of similar photos
