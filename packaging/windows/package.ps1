@@ -15,10 +15,7 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item $app -ItemType Directory | Out-Null
 
 Copy-Item "$build\release\raw-power.exe" $app
-# These may be links to the cache of the ort crate, so copy what is inside.
-foreach ($dll in 'webgpu_dawn.dll', 'dxcompiler.dll') {
-    [IO.File]::WriteAllBytes("$app\$dll", [IO.File]::ReadAllBytes("$build\release\$dll"))
-}
+Copy-Item "$build\release\onnxruntime.dll", "$build\release\dxcompiler.dll" $app
 # The C++ runtime, which is not part of Windows.
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $runtime = & $vswhere -latest -products * -find 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll' |

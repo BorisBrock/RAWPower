@@ -80,7 +80,7 @@ the right version of Rust is installed automatically. Without it, you need 1.92 
 newer.
 
 You also need [CMake](https://cmake.org) and a C++ compiler, for the library that
-writes JPEG XL files.
+writes JPEG XL files, and `curl`, which Windows already has.
 
 On Linux, you also need the development files of OpenSSL. The lens database is
 optional, but without it most lenses [cannot be corrected](../guide/lens.md).
@@ -88,13 +88,13 @@ optional, but without it most lenses [cannot be corrected](../guide/lens.md).
 === "Debian and Ubuntu"
 
     ```sh
-    sudo apt install cmake g++ libssl-dev liblensfun-data-v1
+    sudo apt install cmake curl g++ libssl-dev liblensfun-data-v1
     ```
 
 === "Fedora"
 
     ```sh
-    sudo dnf install cmake gcc-c++ openssl-devel lensfun
+    sudo dnf install cmake curl gcc-c++ openssl-devel lensfun
     ```
 
 === "Windows"
@@ -139,8 +139,8 @@ If you [move the app](#move-the-app), change the path after `Exec=` in
 ### Move the app
 
 The finished app is in `.build/linux/release` or `.build\windows\release`. If you copy it somewhere else, copy the
-library `webgpu_dawn` from the same folder as well, and on Windows also
-`dxcompiler.dll`. The app does not start without `webgpu_dawn`.
+library from the same folder as well. It is `libonnxruntime.so.1` on Linux, and `onnxruntime.dll` and
+`dxcompiler.dll` on Windows. Without it, the AI features do not work.
 
 ### Update
 

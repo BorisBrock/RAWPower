@@ -15,7 +15,8 @@ dirs = "6"
 flate2 = "1.1"
 half = "2.6"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-ort = { version = "=2.0.0-rc.15", features = ["webgpu"] } # Its API still changes.
+# Its API still changes. Loads the library that `build.rs` fetches, which must fit to the version.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-31", "load-dynamic", "std", "tracing", "webgpu"] }
 png = "0.18"
 pollster = "0.4"
 ravif = { version = "0.13", default-features = false, features = ["threading"] } # "asm" needs nasm.
@@ -36,6 +37,10 @@ ureq = { version = "3.3", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] } # Used by others anyway.
+
+[build-dependencies]
+dirs = "6"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

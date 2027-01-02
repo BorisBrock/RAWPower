@@ -1,5 +1,12 @@
 # Concept: No crash on old processors
 
+> **Implemented** in January 2027. What differs from this concept: Windows does not need
+> `DirectML.dll`, and the help needed small changes, as the library has a new name. The rest is the
+> analysis from before.
+>
+> Tested on an emulated Intel Ivy Bridge: the app crashed there before, and starts now. Microsoft's
+> library even ran a tiny network there, so the idea in section 7 looks possible.
+
 | Question | Answer |
 |---|---|
 | What is wrong? | Without AVX2, the app crashes at startup, even if nobody uses AI. |

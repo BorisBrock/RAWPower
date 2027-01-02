@@ -5,9 +5,6 @@
 If Windows shows a warning or blocks the app, follow
 [these steps](../start/install.md#windows-warns-about-the-app).
 
-If you moved the app, the library `webgpu_dawn` is probably missing. Copy it to the
-folder of the app, as described [here](../start/install.md#move-the-app).
-
 If the build fails on Linux with a message about OpenSSL, install its
 [development files](../start/install.md#1-prepare-your-system).
 
@@ -101,6 +98,12 @@ The file with the edits is probably no longer next to the photo. See
 It takes very long
 :   If the graphics card cannot be used, the processor does the work. Updating the
     driver of your graphics card may help. The method "Classic" is much faster.
+
+## AI features do not work
+
+"failed to load from"
+:   If you moved the app, the library ONNX Runtime is probably missing. Copy it to the folder of the
+    app, as described [here](../start/install.md#move-the-app).
 
 ## AI features need a newer processor
 

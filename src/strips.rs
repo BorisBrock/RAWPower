@@ -325,7 +325,7 @@ mod tests {
     #[test]
     fn strips_give_the_same_result() {
         let network = network();
-        let environment = ort::init().build().unwrap();
+        let environment = crate::network::load().unwrap();
         let expected = run(&environment, &network);
         assert_eq!(expected.len(), SIDE * SIDE / 4);
         // One row in each strip, several, or no strips.

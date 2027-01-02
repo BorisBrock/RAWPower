@@ -218,18 +218,33 @@ fn fetch(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result
     output.sync_all().map_err(|e| e.to_string())
 }
 
-/// Whether the processor can run networks. Without this check, the app would crash, as ONNX Runtime
-/// uses these instructions without asking, unless somebody has built it on their own.
+/// Whether the processor can run networks. Without this check, the app might crash, as ONNX Runtime
+/// may use these instructions without asking.
 pub fn check_processor() -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
-    if ort::sys::USING_PYKE_BINARIES
-        && !(is_x86_feature_detected!("avx2")
-            && is_x86_feature_detected!("bmi2")
-            && is_x86_feature_detected!("fma"))
+    if !(is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("bmi2")
+        && is_x86_feature_detected!("fma"))
     {
         return Err("AI features need a newer processor, with AVX2".to_owned());
     }
     Ok(())
+}
+
+/// Loads ONNX Runtime, which `build.rs` puts next to the app. It is not linked, as its code would then
+/// run when the app starts, and crash on processors that `check_processor` rejects.
+pub fn load() -> Result<Environment, String> {
+    let name = match std::env::consts::OS {
+        "windows" => "onnxruntime.dll",
+        "macos" => "libonnxruntime.1.dylib",
+        _ => "libonnxruntime.so.1",
+    };
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    // The full path, as the system may have another version. Tests are one folder deeper.
+    let folder = app.ancestors().nth(if cfg!(test) { 2 } else { 1 });
+    let file = folder.unwrap_or(Path::new("")).join(name);
+    let builder = ort::init_from(file).map_err(|e| e.to_string())?;
+    builder.build().map_err(|e| e.to_string())
 }
 
 /// What all networks share. Copies are the same one.
@@ -246,7 +261,7 @@ impl Engine {
         let mut environment = (self.environment.lock()).unwrap_or_else(PoisonError::into_inner);
         let environment = match &mut *environment {
             Some(environment) => environment,
-            empty => empty.insert(ort::init().build().map_err(|e| e.to_string())?),
+            empty => empty.insert(load()?),
         };
         open_session(environment, model, slow)
     }

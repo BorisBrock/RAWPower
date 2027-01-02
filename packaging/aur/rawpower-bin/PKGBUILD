@@ -20,7 +20,7 @@ package() {
   cd "RawPower-$pkgver-linux-x64"
   # The app looks for the library in its own folder.
   install -Dm755 raw-power -t "$pkgdir/usr/lib/raw-power"
-  install -Dm644 libwebgpu_dawn.so -t "$pkgdir/usr/lib/raw-power"
+  install -Dm644 libonnxruntime.so.1 -t "$pkgdir/usr/lib/raw-power"
   install -d "$pkgdir/usr/bin"
   ln -s /usr/lib/raw-power/raw-power "$pkgdir/usr/bin/raw-power"
   install -Dm644 raw-power.desktop -t "$pkgdir/usr/share/applications"

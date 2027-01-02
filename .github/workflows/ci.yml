@@ -43,7 +43,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # ONNX Runtime, which the build downloads.
-          cache-directories: ~/.cache/ort.pyke.io
+          cache-directories: ~/.cache/raw-power-build
           # Pull requests use the cache of main, instead of storing their own.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets -- -D warnings

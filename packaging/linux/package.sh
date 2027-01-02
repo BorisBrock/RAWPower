@@ -15,9 +15,8 @@ mkdir -p "$app"
 
 # The app looks for libraries in its own folder first.
 install -m755 "$build/release/raw-power" "$app/"
-install -m644 "$build/release/libwebgpu_dawn.so" "$app/"
+install -m644 "$build/release/libonnxruntime.so.1" "$app/"
 strip "$app/raw-power"
-strip --strip-unneeded "$app/libwebgpu_dawn.so"
 # Not every distribution has the same version of OpenSSL.
 ldd "$app/raw-power" | awk '/lib(ssl|crypto)\.so/ { print $3 }' | while read -r library; do
   install -m644 "$library" "$app/"
