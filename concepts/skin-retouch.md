@@ -3,7 +3,7 @@
 > **Status:** all four steps were implemented in January 2027, see [What was built](#7-what-was-built).
 > For step 3, see [Natural smoothness](#8-natural-smoothness), for step 4, [Find blemishes](#9-find-blemishes),
 > and then [Eyes and dark circles](#10-eyes-and-dark-circles)
-> and [Wrinkles](#11-wrinkles) as well.
+> and [Wrinkles](#11-wrinkles) as well. [Improvements](#12-improvements) replaces parts of 8 and 11.
 
 **Verdict: yes, most of it, and with small networks.** Finding faces and skin takes about 22 MB of
 downloads and well under a second. Much of the rest exists already: layers, "Texture", the color
@@ -295,6 +295,27 @@ skin, the lines beside the mouth, below the eyes and on the forehead get softer.
 skin, the effect is weaker, but without flaws.
 
 **Known limits:** single strands of hair get a little brighter. Very deep folds change less.
+
+## 12. Improvements
+
+After a test with nine RAW portraits, these parts were changed:
+
+- **A layer for skin is needed.** Without one, the tool has no sliders, but buttons to find skin or to select
+  the layer. In other layers, it has both, as masks can also be painted.
+- **"Face size" is no slider anymore.** It is still measured when the layer is made. As a slider, nobody could
+  know the right value. "Reset" also deleted it, and copied edits took it to other photos.
+- **Wrinkles** hardly changed before, as only the dark middle of a line got brighter. But a wrinkle is a dark
+  line *between two bright ones*. Now both are evened out, in 4 sizes and 8 directions, with their color. Deep
+  shapes of the larger sizes stay, as without this rule the nose became flat.
+- **"Reduce redness"** is new. Blood absorbs green and some blue light, but hardly any red. So each pixel gets
+  more green, until there is as much as in the skin around it. That is measured at 32 places, up to
+  most of a face away. Those that are less red count more, as a whole chin or cheek can be red. Gray and dark
+  places count less, or a beard would make the skin green.
+- **Smoothness is gentler.** At 100, 90% of the pores stay instead of about 70%, and some of each blotch. In an
+  artificial photo, 69% of the blotches are left at 100.
+
+**Known limits:** a beard still gets a bit softer. Painted masks have no face size, so a quarter of the long edge
+is used. **Not tested enough:** redness in dark skin, and in groups with very different skin.
 
 ## Sources
 

@@ -1646,7 +1646,8 @@ mod tests {
             );
         }
         let text = call(&mut agent, "describe_settings", json!({})).unwrap();
-        for setting in &SETTINGS {
+        // The app sets the size of the face.
+        for setting in SETTINGS.iter().filter(|s| s.key != "smoothness_size") {
             let line = format!("- {}: ", setting.key);
             assert!(text[0]["text"].as_str().unwrap().contains(&line), "{line}");
         }

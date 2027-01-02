@@ -8,7 +8,7 @@ Fine structures, haze, sharpness and noise: these tools are in the tab "Detail".
 - [Noise reduction](#remove-noise) cleans up photos taken in dim light.
 - [Sharpening](#sharpen) makes edges crisp.
 - [Defringe](#remove-purple-fringes) removes purple seams along bright edges.
-- [Skin smoothing](#smooth-skin) evens out blotches and softens wrinkles, but keeps the pores.
+- [Skin smoothing](#smooth-skin) evens out blotches, redness and wrinkles, but keeps the pores.
 
 "Retouch" is there as well, and has its own page: [Remove spots and objects](retouch.md).
 
@@ -148,23 +148,35 @@ such as branches against the sky. It is strongest with a wide open aperture, suc
 
 ## Smooth skin
 
-"Skin smoothing" makes blotches, small shadows and redness weaker. Pores and the shape of the
-face stay, so it still looks like skin. Wrinkles have [their own slider](#soften-wrinkles).
+"Skin smoothing" makes blotches, redness and wrinkles weaker. Pores and the shape of the face stay,
+so it still looks like skin.
 
-1.  Add a layer with [Skin auto-detection](layers.md#select-skin). The eyes, the mouth and the hair
-    stay as they are.
-2.  Open "Skin smoothing" in the tab "Detail", and drag "Smoothness" to the right. Start with 50.
+1.  Open "Skin smoothing" in the tab "Detail", and click "Find skin". This adds a layer with
+    [Skin auto-detection](layers.md#select-skin). The eyes, the mouth and the hair stay as they are.
+2.  Drag "Smoothness" to the right. Start with 50.
 
-- **"Face size"** is set by the app. Change it only if you have painted the mask yourself, or if large
-  blotches stay: drag it to the right for a larger face.
+The sliders only appear in a layer. If there is already one for skin, click its name in the tool, such as
+"Edit “Skin”".
+
 - **Single pimples** become weaker, but do not disappear. [Remove them](retouch.md#remove-pimples) first.
-- **A red nose or cheeks:** [even out the color](color.md#even-out-skin) as well.
 - **A beard** counts as skin. Erase it with the brush.
+- **If you have painted the mask yourself,** the app does not know how large the face is. The result is better
+  with a layer from "Find skin".
+
+### Reduce redness
+
+"Reduce redness" makes red areas and pimples look like the skin around them. Use it for red cheeks, a red
+nose or chin, and skin with many pimples. Start with 50.
+
+- **Not all red should go,** or the face looks pale. 100 is only for very red skin.
+- **Pimples right next to the lips** change less, as the mask leaves the lips out. Paint over them with the
+  brush, or [remove them](retouch.md#remove-pimples).
+- **For a certain color of the skin,** use [the color editor](color.md#even-out-skin).
 
 ### Soften wrinkles
 
-"Soften wrinkles" makes lines and folds in a face less deep. They never disappear completely, and the
-pores stay, so the person still looks like themselves.
+"Soften wrinkles" makes lines and folds in a face less deep, such as on the forehead and next to the eyes.
+The pores stay. At 50, the person still looks like themselves. At 100, fine lines are nearly gone.
 
 1.  Add a layer with [Skin auto-detection](layers.md#select-skin), and choose one person.
 2.  Open "Skin smoothing" in the tab "Detail", and drag "Soften wrinkles" to the right. Start with 50.

@@ -19,7 +19,6 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
-    brush::Part,
     color_editor::{self, ColorEdits, Pick},
     crop::{Crop, CropTool},
     curve::{self, Curve, Curves, End},
@@ -484,6 +483,7 @@ pub const SMOOTHNESS: usize = 76;
 pub const SMOOTH_SIZE: usize = 77;
 pub const WRINKLES: usize = 78;
 pub const DEFRINGE: usize = 79;
+pub const REDNESS: usize = 80;
 /// What `SHARPENING` starts with for RAW photos, which are soft, as the sensor has a filter
 /// against moiré.
 pub const RAW_SHARPENING: f64 = 50.0;
@@ -524,7 +524,7 @@ pub const NEW_HDR: f64 = 75.0;
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 80] = [
+pub const SETTINGS: [Setting; 81] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -675,6 +675,11 @@ pub const SETTINGS: [Setting; 80] = [
         "Purple",
         "remove fringing chromatic aberration ca violet halo edges branches",
     ),
+    Setting::amount(
+        "redness",
+        "Reduce redness",
+        "face portrait red skin pimples acne rosacea couperose blotches spots cheeks nose",
+    ),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -731,7 +736,7 @@ impl<I: SliceIndex<[f64]>> IndexMut<I> for Values {
     }
 }
 
-/// `SMOOTH_SIZE` for a face, whose size is a part of the long edge of the photo.
+/// `SMOOTH_SIZE` for a face, which only the app sets. The size is a part of the long edge of the photo.
 pub fn smooth_size(face: f32) -> f64 {
     let size = 100.0 * (f64::from(face.max(1e-6)) / FACE).log(FACE_RANGE);
     size.round().clamp(-100.0, 100.0)
@@ -830,6 +835,7 @@ enum Content {
     BlackWhite(&'static [usize]),
     Grading(&'static [usize]),
     Lut(&'static [usize]),
+    Skin(&'static [usize]),
     Curve,
     ColorEditor,
     Crop,
@@ -878,6 +884,7 @@ impl Tool {
     fn settings(&self) -> &'static [usize] {
         match self.content {
             Content::Settings(settings)
+            | Content::Skin(settings)
             | Content::WhiteBalance(settings)
             | Content::Lens(settings)
             | Content::Denoise(settings)
@@ -1134,9 +1141,9 @@ const TOOLS: [Tool; 25] = [
         Tab::Detail,
         true,
         "face portrait retouch beauty blemish pimple redness complexion",
-        Content::Settings(&[SMOOTHNESS, WRINKLES, SMOOTH_SIZE]),
+        Content::Skin(&[SMOOTHNESS, REDNESS, WRINKLES]),
     )
-    .hint("Evens out blotches and softens wrinkles, but keeps pores. Best in a layer for skin"),
+    .hint("Makes blotches, redness and wrinkles weaker, but keeps pores. Needs a layer for skin"),
     Tool::new(
         "Vignette",
         Tab::Effects,
@@ -1262,12 +1269,12 @@ const AGENT_NOTES: [(&str, &str); 29] = [
         "Evens out blotches of skin, but keeps pores and wrinkles. Only in a layer for skin",
     ),
     (
-        "smoothness_size",
-        "Set by the app for the size of the face. Only with smoothness or wrinkles",
+        "wrinkles",
+        "Makes wrinkles less deep. 50 looks natural. Only in a layer for skin",
     ),
     (
-        "wrinkles",
-        "Makes wrinkles less deep, but never removes them. Only in a layer for skin",
+        "redness",
+        "Makes red areas and pimples like the skin around them. Only in a layer for skin",
     ),
     ("dehaze", "Positive removes haze"),
     (
@@ -1950,8 +1957,10 @@ impl ToolsPanel {
             ui.label(text.color(theme::text_dim()));
         }
         match (&tool.content, shown) {
+            (Content::Skin(_), Shown::Only(settings)) => return skin_content(ui, settings, photo),
             (_, Shown::Only(settings)) => show_settings(ui, settings, photo),
             (Content::Settings(settings), Shown::All) => show_settings(ui, settings, photo),
+            (Content::Skin(settings), Shown::All) => return skin_content(ui, settings, photo),
             (Content::BlackWhite(_), Shown::All) => black_white_content(ui, photo.values),
             (Content::Grading(_), Shown::All) => {
                 grading::show(ui, &mut photo.values[GRADING..GRADING_BLENDING]);
@@ -1996,12 +2005,7 @@ impl ToolsPanel {
             }
             (Content::ColorEditor, Shown::All) => {
                 let layer = photo.layers.find(photo.layer);
-                let has_skin = layer.is_some_and(|layer| match &layer.mask.shape {
-                    layers::Shape::Brush(strokes) => {
-                        Part::ALL.iter().any(|part| strokes.shows(*part).is_some())
-                    }
-                    _ => false,
-                });
+                let has_skin = layer.is_some_and(layers::Layer::has_skin);
                 let editor = color_editor::Tool {
                     edits: &mut photo.values.color_edits,
                     selected: &mut self.color_edit,
@@ -2143,6 +2147,55 @@ impl ToolsPanel {
             *photo.compare = false;
         }
     }
+}
+
+/// The sliders, and how to get a layer for skin if this is none.
+fn skin_content(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) -> Option<Request> {
+    let mut request = None;
+    let layer = photo.layers.find(photo.layer);
+    if !layer.is_some_and(layers::Layer::has_skin) {
+        let skins: Vec<_> = (photo.layers.get().iter())
+            .filter(|layer| layer.has_skin())
+            .map(|layer| (layer.id, layer.name.clone()))
+            .collect();
+        let text = match (layer.is_some(), skins.is_empty()) {
+            (false, true) => "This only works on skin, and needs a layer for it.",
+            (false, false) => "This only works on skin. Choose a layer for it:",
+            (true, _) => "This layer was not made for skin. All that its mask covers will change.",
+        };
+        ui.label(RichText::new(text).color(theme::text_dim()).size(11.0));
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in &skins {
+                let button = Button::new(format!("Edit “{name}”")).truncate();
+                if ui.add(button).on_hover_text("Select this layer").clicked() {
+                    *photo.selected = *id;
+                }
+            }
+            let text = match skins.is_empty() {
+                true => "Find skin",
+                false => "Find more skin",
+            };
+            let problem = photo.smart_problem.or_else(|| {
+                let is_full = photo.layers.is_full();
+                is_full.then_some("There cannot be more layers")
+            });
+            let clicked = ui
+                .add_enabled(problem.is_none(), Button::new(text))
+                .on_hover_text("Add a layer with the skin of a person, found by the app")
+                .on_disabled_hover_text(problem.unwrap_or_default())
+                .clicked();
+            if clicked {
+                request = Some(Request::Smart(Smart::Skin));
+            }
+        });
+        // Sliders would change the whole photo. But what is already set can be changed.
+        let is_used = settings.iter().any(|i| photo.values[*i] != 0.0);
+        if photo.layer == BACKGROUND && !is_used {
+            return request;
+        }
+    }
+    show_settings(ui, settings, photo);
+    request
 }
 
 /// Returns whether the user wants to import some. `pointed` becomes the one below the pointer.

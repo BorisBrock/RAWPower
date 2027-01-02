@@ -51,7 +51,7 @@ You can also type the problem into the search above the tools, such as "too dark
 | Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
 | Skin looks rough | [Skin smoothing](detail.md#smooth-skin), in a layer [for skin](layers.md#select-skin) |
 | Wrinkles look too deep | [Soften wrinkles](detail.md#soften-wrinkles) |
-| Skin has red or uneven spots | [Even out skin](color.md#even-out-skin) |
+| Skin is red or has many pimples | [Reduce redness](detail.md#reduce-redness) |
 | Fog or haze hides the distance | [Dehaze](detail.md#remove-haze) to the right |
 | There is noise or grain | [Noise reduction](detail.md#remove-noise) |
 | Fine details look soft | [Sharpening](detail.md#sharpen) |

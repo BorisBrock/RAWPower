@@ -314,6 +314,16 @@ pub struct Layer {
     pub values: Values,
 }
 
+impl Layer {
+    /// Whether the app has found skin for it.
+    pub fn has_skin(&self) -> bool {
+        let Shape::Brush(strokes) = &self.mask.shape else {
+            return false;
+        };
+        Part::ALL.iter().any(|part| strokes.shows(*part).is_some())
+    }
+}
+
 /// The layers above the background, the lowest first. Copies are cheap, as they are
 /// shared until one of them changes.
 #[derive(Clone, Default, Debug)]

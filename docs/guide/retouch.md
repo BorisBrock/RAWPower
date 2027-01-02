@@ -64,7 +64,7 @@ To look for weaker ones, click "Find blemishes" again. For another person, do th
 - **Only faces** are searched. Click pimples on the neck or body yourself. The same is true for very
   small faces, and for light spots without any red.
 - **Some are left** if there is no even skin close to them to copy from.
-- **Redness** in larger areas is no blemish. [Even out the color](color.md#even-out-skin) instead.
+- **Redness** in larger areas is no blemish. [Reduce redness](detail.md#reduce-redness) instead.
 
 For softer skin, use [Skin smoothing](detail.md#smooth-skin) afterwards.
 
