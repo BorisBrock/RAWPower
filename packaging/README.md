@@ -22,6 +22,8 @@ with a changelog from the commits since the last release, and updates the AUR.
 - Tags such as `v1.2.0-rc1` become a pre-release, and do not go to the AUR.
 - To try the packages without a release, start the workflow by hand under Actions > Release.
   The files are then attached to the run.
+- There is only a release if the Windows app starts, which
+  [`test-start.ps1`](windows/test-start.ps1) checks with Direct3D 12.
 
 ## Lens database
 

@@ -102,6 +102,7 @@ use eframe::egui::{
     text_selection::LabelSelectionState, vec2,
 };
 use eframe::egui_wgpu::{RenderState, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use eframe::wgpu::Dx12Compiler;
 use export::{Exporter, Job};
 use export_dialog::{Answer, ExportDialog, Scope};
 use gpu::{Corners, GpuPhoto, Output, PICKED, Renderer};
@@ -3968,10 +3969,16 @@ impl eframe::App for App {
 fn wgpu_options() -> WgpuConfiguration {
     let default = WgpuSetupCreateNew::default();
     let descriptor = default.device_descriptor.clone();
+    let mut instance_descriptor = default.instance_descriptor.clone();
+    // Direct3D 12 uses an old compiler by default, which rejects `develop.wgsl`. This one is the
+    // `dxcompiler.dll` that `build.rs` puts next to the app.
+    instance_descriptor.backend_options.dx12.shader_compiler =
+        Dx12Compiler::from_env().unwrap_or_else(Dx12Compiler::default_dynamic_dxc);
     WgpuConfiguration {
         // Queue a single frame, so the thumb closely follows the pointer.
         desired_maximum_frame_latency: Some(1),
         wgpu_setup: WgpuSetup::CreateNew(WgpuSetupCreateNew {
+            instance_descriptor,
             // Allow photos as large as the graphics card supports.
             device_descriptor: Arc::new(move |adapter| {
                 let mut descriptor = descriptor(adapter);
@@ -4014,6 +4021,33 @@ fn serve_agent(folder: Option<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// Windows shows nothing that the app prints, so it would just disappear.
+fn show_crash(error: &str) {
+    if !cfg!(windows) {
+        return;
+    }
+    let dialog = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(TITLE)
+        .set_description(format!(
+            "Raw Power has to close because of an error.\n\n{error}"
+        ));
+    // On its own thread, as the window may be in the middle of something.
+    let _ = thread::spawn(move || dialog.show()).join();
+}
+
+/// Errors on other threads do not close the app.
+fn show_panics() {
+    let main = thread::current().id();
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        print(panic);
+        if thread::current().id() == main {
+            show_crash(&panic.to_string());
+        }
+    }));
+}
+
 /// Usage: raw-power [folder or photo], or raw-power --mcp [folder] for AI agents
 fn main() -> eframe::Result {
     let argument = |index| std::env::args_os().nth(index).map(PathBuf::from);
@@ -4024,6 +4058,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    show_panics();
     let files = shared_files();
     // Until the app is closed, and everything is saved.
     let _lock = lock::hold(&files.lock);
@@ -4080,4 +4115,5 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+    .inspect_err(|error| show_crash(&error.to_string()))
 }

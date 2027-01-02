@@ -74,6 +74,10 @@ jobs:
           path: .build/windows/packages/*
           if-no-files-found: error
           include-hidden-files: true
+      # Last, so that the files can be looked at if it fails. There is no release then.
+      - run: packaging\windows\test-start.ps1
+        shell: pwsh
+        timeout-minutes: 5
 
   release:
     if: github.ref_type == 'tag'

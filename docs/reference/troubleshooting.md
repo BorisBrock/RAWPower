@@ -5,6 +5,9 @@
 If Windows shows a warning or blocks the app, follow
 [these steps](../start/install.md#windows-warns-about-the-app).
 
+If Windows shows "Raw Power has to close because of an error", update the driver of your graphics
+card. If that does not help, please report the message. Press ++ctrl+c++ to copy it.
+
 If the build fails on Linux with a message about OpenSSL, install its
 [development files](../start/install.md#1-prepare-your-system).
 
