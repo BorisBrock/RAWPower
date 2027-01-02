@@ -29,6 +29,7 @@ use crate::{
 };
 
 const MODEL: Source = Source {
+    name: MODEL_FILE,
     url: "https://huggingface.co/AyedaOk/okeinla/resolve/7d4480d305ac9a425832afb9c110ee0b1af0200a/onnx/model_bayer.onnx",
     bytes: 117_179_233,
     sha256: "76077c2312cae19eb87aa7f5c6879d29324f556d4ba06ed36c50c1f021cc9c7c",

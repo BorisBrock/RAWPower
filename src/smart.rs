@@ -106,6 +106,7 @@ const SKY_PROMPT_FILE: &str = "efficientsam3-ev-m/sky_prompt.bin";
 const SUBJECT: [(&str, Source); 1] = [(
     SUBJECT_FILE,
     Source {
+        name: SUBJECT_FILE,
         url: "https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K/resolve/d7cd1a5619e74af544957590039dcc3268f68eab/onnx/model_fp16.onnx",
         bytes: 72_118_460,
         sha256: "e43369393a48ff4fd4d3ece9bc5fb42fab89a94777a2115787edae3b87891a31",
@@ -115,6 +116,7 @@ const OBJECT: [(&str, Source); 4] = [
     (
         ENCODER_FILE,
         Source {
+            name: ENCODER_FILE,
             url: "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/e0218acf80c8609ba2c7e53ef9666927653193fa/onnx/vision_encoder_fp16.onnx",
             bytes: 422_501,
             sha256: "f236074c31a7ba9d1e00362e8c29cb95bf9dcdd61e208048493902878d9dc4db",
@@ -123,6 +125,7 @@ const OBJECT: [(&str, Source); 4] = [
     (
         "sam-2.1-small/vision_encoder_fp16.onnx_data",
         Source {
+            name: "sam-2.1-small/vision_encoder_fp16.onnx_data",
             url: "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/e0218acf80c8609ba2c7e53ef9666927653193fa/onnx/vision_encoder_fp16.onnx_data",
             bytes: 81_182_784,
             sha256: "557e013522bace72a6b8441f66747f1c4b2a237d1e3c86f84dba86b6d814ec1f",
@@ -131,6 +134,7 @@ const OBJECT: [(&str, Source); 4] = [
     (
         DECODER_FILE,
         Source {
+            name: DECODER_FILE,
             url: "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/e0218acf80c8609ba2c7e53ef9666927653193fa/onnx/prompt_encoder_mask_decoder_fp16.onnx",
             bytes: 229_799,
             sha256: "b36b0f515864220402b18054e37f236e7ef33486a7716fb45d0df17c64332392",
@@ -139,6 +143,7 @@ const OBJECT: [(&str, Source); 4] = [
     (
         "sam-2.1-small/prompt_encoder_mask_decoder_fp16.onnx_data",
         Source {
+            name: "sam-2.1-small/prompt_encoder_mask_decoder_fp16.onnx_data",
             url: "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/e0218acf80c8609ba2c7e53ef9666927653193fa/onnx/prompt_encoder_mask_decoder_fp16.onnx_data",
             bytes: 10_454_016,
             sha256: "33fc89eb7fb87fd638c7232a5bb6f8a1743bd4eee1a4aadca88a141f5b35945f",
@@ -149,6 +154,7 @@ const SKY: [(&str, Source); 3] = [
     (
         SKY_ENCODER_FILE,
         Source {
+            name: SKY_ENCODER_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/efficientsam3_ev_m_image_encoder.onnx",
             bytes: 85_436_582,
             sha256: "2ed08306579138120dbf9f1110fd31784d1c20fe1b67fa2187a0a2a6d7c82729",
@@ -157,6 +163,7 @@ const SKY: [(&str, Source); 3] = [
     (
         SKY_DECODER_FILE,
         Source {
+            name: SKY_DECODER_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/efficientsam3_ev_m_decoder.onnx",
             bytes: 129_858_624,
             sha256: "16accc22a07ee99c73ef8a14e286ec567f94c116e0d8efa1a3a6c0bc9a2596a8",
@@ -165,6 +172,7 @@ const SKY: [(&str, Source); 3] = [
     (
         SKY_PROMPT_FILE,
         Source {
+            name: SKY_PROMPT_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/efficientsam3_sky_prompt.bin",
             bytes: 16_448,
             sha256: "b8dc43661db640f2e3881466252d154906d90896eb3ed9dbc747bec87a97d180",
@@ -287,7 +295,7 @@ impl Smart {
                 task: "Removing objects",
                 megabytes: 2741,
                 license: "CreativeML Open RAIL++-M",
-                page: "https://huggingface.co/CyberTimon/RapidRAW-Models/tree/main/osor-sdxl",
+                page: "https://github.com/Zhouqm-Git/osor",
             },
         }
     }

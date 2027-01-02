@@ -21,9 +21,15 @@ use ort::{
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+/// Our copies of all networks, as others may delete theirs.
+const COPIES: &str = "https://huggingface.co/Bernd3001/raw-power-models/resolve/a8232a85995997116910c89d26eefa6258115afc";
+
 /// A file of a network, in the version it was tested with.
 #[derive(Clone, Copy)]
 pub struct Source {
+    /// Where it is in `COPIES`.
+    pub name: &'static str,
+    /// Where it comes from. Used if our copy cannot be downloaded.
     pub url: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
@@ -160,12 +166,30 @@ pub fn download(
     file: &Path,
     progress: impl Fn(f32) -> bool,
 ) -> Result<(), String> {
+    let copy = format!("{COPIES}/{}", source.name);
+    download_from(&[&copy, source.url], source, file, progress)
+}
+
+/// Tries one address after the other.
+fn download_from(
+    urls: &[&str],
+    source: &Source,
+    file: &Path,
+    progress: impl Fn(f32) -> bool,
+) -> Result<(), String> {
     // Two downloads may need the same file.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let temporary = file.with_extension(format!("{}-{id}.tmp", std::process::id()));
-    let result = fetch(source, &temporary, progress)
-        .and_then(|()| fs::rename(&temporary, file).map_err(|e| e.to_string()));
+    let mut result = Err(String::new());
+    for url in urls {
+        result = fetch(url, source, &temporary, &progress);
+        match &result {
+            Err(error) if error != CANCELLED => eprintln!("Could not download {url}: {error}"),
+            _ => break,
+        }
+    }
+    let result = result.and_then(|()| fs::rename(&temporary, file).map_err(|e| e.to_string()));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
@@ -180,11 +204,18 @@ pub fn tls() -> TlsConfig {
         .build()
 }
 
-fn fetch(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result<(), String> {
+const CANCELLED: &str = "cancelled";
+
+fn fetch(
+    url: &str,
+    source: &Source,
+    file: &Path,
+    progress: impl Fn(f32) -> bool,
+) -> Result<(), String> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     }
-    let response = ureq::get(source.url)
+    let response = ureq::get(url)
         .config()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_per_read(Some(Duration::from_secs(30)))
@@ -208,7 +239,7 @@ fn fetch(source: &Source, file: &Path, progress: impl Fn(f32) -> bool) -> Result
         hash.update(&buffer[..count]);
         done += count as u64;
         if !progress(done as f32 / source.bytes as f32) {
-            return Err("cancelled".to_owned());
+            return Err(CANCELLED.to_owned());
         }
     }
     let sha256: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -376,18 +407,27 @@ mod tests {
         let folder =
             std::env::temp_dir().join(format!("raw-power-download-{}", std::process::id()));
         let file = folder.join("models/a.onnx");
-        let source = |content| Source {
-            url: serve(content),
+        let source = Source {
+            name: "",
+            url: "",
             bytes: 5,
             sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
         };
+        let download = |contents: &[&'static [u8]], go_on: bool| {
+            let urls: Vec<_> = contents.iter().map(|content| serve(content)).collect();
+            download_from(&urls, &source, &file, |_| go_on)
+        };
         for content in [b"jello".as_slice(), b"hell", b"hello!"] {
-            assert!(download(&source(content), &file, |_| true).is_err());
+            assert!(download(&[content], true).is_err());
         }
-        assert!(download(&source(b"hello"), &file, |_| false).is_err());
+        assert!(download(&[b"hello", b"hello"], false).is_err());
         assert_eq!(fs::read_dir(folder.join("models")).unwrap().count(), 0);
-        download(&source(b"hello"), &file, |_| true).unwrap();
-        assert_eq!(fs::read(&file).unwrap(), b"hello");
+        // The second address helps if the first one has something else.
+        for contents in [[b"hello".as_slice(), b"jello"], [b"jello", b"hello"]] {
+            download(&contents, true).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"hello");
+            fs::remove_file(&file).unwrap();
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 }

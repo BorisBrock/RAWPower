@@ -31,6 +31,7 @@ pub const FILES: [(&str, Source); 3] = [
     (
         FACES_FILE,
         Source {
+            name: FACES_FILE,
             url: "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
             bytes: 232_589,
             sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
@@ -39,6 +40,7 @@ pub const FILES: [(&str, Source); 3] = [
     (
         SKIN_FILE,
         Source {
+            name: SKIN_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/mediapipe_selfie_multiclass.onnx",
             bytes: 16_454_469,
             sha256: "a198470a4edec350a33b8182c149e417effc5e61c0506b947f226e7a81b9a08e",
@@ -47,6 +49,7 @@ pub const FILES: [(&str, Source); 3] = [
     (
         LANDMARKS_FILE,
         Source {
+            name: LANDMARKS_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/mediapipe_face_landmarks.onnx",
             bytes: 4_920_998,
             sha256: "6524d596b4d9151b0d8d590844566261f21de5186ac38125bdcd1de6974b0bb4",

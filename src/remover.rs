@@ -35,6 +35,7 @@ pub const FILES: [(&str, Source); 4] = [
     (
         ENCODER_FILE,
         Source {
+            name: ENCODER_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/osor-sdxl/osor_sdxl_encoder_fp16.onnx",
             bytes: 68_380_097,
             sha256: "2cf9377bd72dfc58f3a2b66e749f4358999ee7ef4fb7d89106d658cb155197f2",
@@ -43,6 +44,7 @@ pub const FILES: [(&str, Source); 4] = [
     (
         MAIN_FILE,
         Source {
+            name: MAIN_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/osor-sdxl/osor_sdxl_unet_q8.onnx",
             bytes: 1_002_507,
             sha256: "9659c72c62113eb33b9579b98f2d7c00fee099002a04a72f21fd132499aaf532",
@@ -51,6 +53,7 @@ pub const FILES: [(&str, Source); 4] = [
     (
         "osor-sdxl/osor_sdxl_unet_q8.onnx.data",
         Source {
+            name: "osor-sdxl/osor_sdxl_unet_q8.onnx.data",
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/osor-sdxl/osor_sdxl_unet_q8.onnx.data",
             bytes: 2_573_455_616,
             sha256: "0b3eb2bf1dfc0edb2555077ed6b6c0cbcdee7fcc775d828f5efe1be9b062e087",
@@ -59,6 +62,7 @@ pub const FILES: [(&str, Source); 4] = [
     (
         DECODER_FILE,
         Source {
+            name: DECODER_FILE,
             url: "https://huggingface.co/CyberTimon/RapidRAW-Models/resolve/16c1e0f0a03839bfba2fae0553400440500df561/osor-sdxl/osor_sdxl_decoder_fp16.onnx",
             bytes: 99_041_142,
             sha256: "413db671e5f4b598797e08878436ea16e38142cba8448efefba70e8a95073fce",
