@@ -7041,8 +7041,9 @@ fn ask_to_move(h: &mut Harness<'_, App>, button: &str) {
     assert!(h.query_by_label("Folders").is_none(), "the list is closed");
 }
 
-/// Presses "Move" once the dialog knows everything, and waits until it is done.
-fn move_folder(h: &mut Harness<'_, App>) {
+/// Waits until the dialog knows everything. It is centred, so what it shows moves until then, and
+/// clicks could miss.
+fn wait_for_dialog(h: &mut Harness<'_, App>) {
     let is_ready = |h: &Harness<'_, App>| {
         let button = h.query_by_role_and_label(Role::Button, "Move");
         button.is_some_and(|button| !button.accesskit_node().is_disabled())
@@ -7055,6 +7056,12 @@ fn move_folder(h: &mut Harness<'_, App>) {
         h.step();
     }
     assert!(is_ready(h));
+    h.run_steps(3);
+}
+
+/// Presses "Move" once the dialog knows everything, and waits until it is done.
+fn move_folder(h: &mut Harness<'_, App>) {
+    wait_for_dialog(h);
     h.get_by_role_and_label(Role::Button, "Move").click();
     h.run_steps(2);
     wait_until(h, |app| {
@@ -7172,14 +7179,8 @@ fn rejected_photos_only_move_to_the_archive_if_wanted() {
         h.state_mut().open(&ctx, old.join("a.ARW"));
         wait_for_folder(&mut h, &old);
         ask_to_move(&mut h, "Move to archive…: 2026 - Coast");
+        wait_for_dialog(&mut h);
         let name = "Also move rejected photos (1)";
-        for _ in 0..500 {
-            if h.query_by_label(name).is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-            h.step();
-        }
         h.get_by_label("Rejected photos go to the trash.");
         if is_wanted {
             h.get_by_label(name).click();
