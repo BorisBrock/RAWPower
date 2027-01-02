@@ -8,6 +8,7 @@ use rayon::prelude::*;
 
 use crate::{
     copies,
+    lens::IDENTITY,
     preview::find_previews,
     profile::{ColorSpace, SRGB, ToneCurve, tone_curve},
     raw::Photo,
@@ -73,6 +74,7 @@ pub fn load(path: &Path) -> Result<Photo, String> {
         is_raw: false,
         kelvin: None,
         lens: Err("Cameras have corrected their JPEGs already"),
+        to_camera: IDENTITY,
         can_denoise: Err("Only works with RAW photos"),
     })
 }

@@ -17,7 +17,7 @@ use eframe::egui::{
 use crate::{
     blemishes,
     fill::Fill,
-    gpu::GpuPhoto,
+    gpu::{Bend, GpuPhoto},
     heal::{
         FAINTEST, Finding, Method, Pixels, RADII, Small, Spot, Spots, UNITS, distance_to_path,
         to_units,
@@ -46,18 +46,17 @@ const SPACING: f64 = 0.25;
 pub struct Screen<'a> {
     pub place: Place,
     pub photo: &'a GpuPhoto,
-    /// Whether the distortion of the lens is.
-    pub corrected: bool,
+    /// How the distortion of the lens is corrected.
+    pub bend: Bend,
 }
 
 impl Screen<'_> {
     fn to_sensor(&self, at: Pos2) -> [f64; 2] {
-        self.photo
-            .to_sensor(self.place.to_photo(at), self.corrected)
+        self.photo.to_sensor(self.place.to_photo(at), &self.bend)
     }
 
     fn to_screen(&self, place: [f64; 2]) -> Pos2 {
-        let place = self.photo.on_photo(place, self.corrected);
+        let place = self.photo.on_photo(place, &self.bend);
         self.place.to_screen(place)
     }
 

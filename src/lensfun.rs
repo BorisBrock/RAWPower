@@ -550,7 +550,7 @@ impl Calibration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lens::{IDENTITY, KNOTS, Source};
+    use crate::lens::{KNOTS, Source};
 
     const XML: &str = r#"<!DOCTYPE lensdatabase SYSTEM "lensfun-database.dtd">
         <lensdatabase version="1">
@@ -645,7 +645,6 @@ mod tests {
             fringes: None,
             corners: None,
             has_bright_corners: false,
-            to_camera: IDENTITY,
         };
         profile.correct(camera, &shot, &mut lens);
         lens

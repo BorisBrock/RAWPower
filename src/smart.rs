@@ -33,8 +33,8 @@ use crate::{
     people::{self, Eyes, Face, People, Skin, Who},
     remover::{self, Order, Remover, Target},
     tools::{
-        CLARITY, DARK_CIRCLES, DISTORTION_OFF, EXPOSURE, SATURATION, SMOOTH_SIZE, TEMPERATURE,
-        TINT, UNEDITED, Values, balance, smooth_size,
+        CLARITY, DARK_CIRCLES, EXPOSURE, SATURATION, SMOOTH_SIZE, TEMPERATURE, TINT, UNEDITED,
+        Values, balance, smooth_size,
     },
 };
 
@@ -644,7 +644,7 @@ fn work(
 
 /// What all networks need to know about a photo, and what they have found out.
 struct View {
-    /// Of the photo, and whether its lens is corrected.
+    /// Of the photo, and how its distortion is corrected.
     photo: (u64, Values),
     /// Of the final mask.
     size: [usize; 2],
@@ -723,9 +723,9 @@ impl Networks {
                 if !view.has_enough(&mask) {
                     return Ok(None);
                 }
-                let corrected = values[DISTORTION_OFF] == 0.0;
+                let bend = photo.bend(&values);
                 Marked::new(size, MARGIN, |place| {
-                    let at = photo.on_photo(place, corrected);
+                    let at = photo.on_photo(place, &bend);
                     let is_there = at.iter().all(|v| (0.0..1.0).contains(v));
                     is_there && {
                         let [x, y] = [0, 1].map(|i| (at[i] * view.size[i] as f64) as usize);
@@ -822,16 +822,16 @@ impl Networks {
         let size = photo.size();
         let (mut found, searched) = (self.people).blemishes(size, &picture, &faces, who)?;
         found.sort_by(|a, b| b.strength.total_cmp(&a.strength));
-        let corrected = values[DISTORTION_OFF] == 0.0;
+        let bend = photo.bend(&values);
         let place = |one: &Blemish| {
             let at = [one.place[0] / size.x, one.place[1] / size.y].map(f64::from);
             let radius = f64::from(one.radius / size.max_elem());
-            (photo.to_sensor(at, corrected), radius)
+            (photo.to_sensor(at, &bend), radius)
         };
         let places: Vec<_> = found.iter().map(place).collect();
         // A fold or a nostril would be copied into the skin.
         let is_skin = |place: [f64; 2], radius: f64| {
-            let at = photo.on_photo(place, corrected);
+            let at = photo.on_photo(place, &bend);
             let at = [at[0] as f32 * size.x, at[1] as f32 * size.y];
             let radius = radius as f32 * size.max_elem();
             searched.iter().any(|face| face.is_skin(at, radius))

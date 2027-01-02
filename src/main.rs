@@ -128,8 +128,8 @@ use sidecar::{Done, Edits, Mark, Saver};
 use smart::{EyeLayer, MaskFinder, Outcome, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
-    DENOISE, DENOISE_CLASSIC, DENOISE_FULLY, DISTORTION_OFF, Hidden, NEW_HDR, PanelPhoto, Picture,
-    Request, SMOOTH_SIZE, TONE_MAPPING, ToolsPanel, UNEDITED, Values, smooth_size,
+    DENOISE, DENOISE_CLASSIC, DENOISE_FULLY, Hidden, NEW_HDR, PanelPhoto, Picture, Request,
+    SMOOTH_SIZE, TONE_MAPPING, ToolsPanel, UNEDITED, Values, smooth_size,
 };
 use viewer::{Controls, View};
 
@@ -1542,8 +1542,7 @@ impl App {
         let (Some(finder), Some(path)) = (&mut self.mask_finder, &self.current) else {
             return;
         };
-        let mut values = UNEDITED;
-        values[DISTORTION_OFF] = self.values[DISTORTION_OFF];
+        let values = self.values.only_distortion();
         let photo = self.loader.as_ref().and_then(|loader| loader.get(path));
         let mut added = None;
         if let Some(Ok(photo)) = photo
@@ -1841,8 +1840,7 @@ impl App {
                 (News::Pixels(id, pixels), Some(photo)) if is_current => {
                     let order = self.retouch_tool.order(id, pixels);
                     if let (Some(order), Some(finder)) = (order, &self.mask_finder) {
-                        let mut values = UNEDITED;
-                        values[DISTORTION_OFF] = self.values[DISTORTION_OFF];
+                        let values = self.values.only_distortion();
                         finder.add(&path, photo, values, Wish::Remove(order));
                     }
                 }
@@ -3477,7 +3475,7 @@ impl App {
                             let screen = Screen {
                                 place: Place::new(rect, photo.size(), crop),
                                 photo,
-                                corrected: stack.background[DISTORTION_OFF] == 0.0,
+                                bend: photo.bend(&stack.background),
                             };
                             let spots = &mut self.retouch;
                             (self.retouch_tool).interact(ui, &response, area, &screen, spots);

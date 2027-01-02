@@ -29,7 +29,7 @@ use crate::{
     heal::{History, Pixels},
     histogram::Clipping,
     layers::{BACKGROUND, Layer, LayerId, MAX_COLORS, MAX_LAYERS, Shape, Stack},
-    lens::{IDENTITY, KNOTS, Lens},
+    lens::{IDENTITY, KNOTS, Lens, Manual},
     local::{self, GAINS, Haze, Surroundings},
     lut::{LutName, Luts},
     picker::Area,
@@ -38,22 +38,27 @@ use crate::{
     raw::Photo,
     resize::{Picture, to_linear},
     theme,
-    tools::{DENOISE, GRAIN, LUT_STRENGTH, SETTINGS, SHARPENING, UNEDITED, Values, shader_values},
+    tools::{
+        DENOISE, DISTORTION_OFF, FRINGES_OFF, GRAIN, LUT_STRENGTH, MANUAL_BLUE, MANUAL_DISTORTION,
+        MANUAL_RED, SETTINGS, SHARPENING, UNEDITED, Values, shader_values,
+    },
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
-const MAX_SETTINGS: usize = 84;
+const MAX_SETTINGS: usize = 88;
 const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
 /// Orientation, visible part, background, frame, haze, what else there is to draw, the size of
 /// the frame, and the curve of the camera.
 const PLACE: usize = 36;
 /// Where that size is in `Input::params`.
 const FRAME_SIZE: usize = MAX_SETTINGS + 32;
-/// Two matrices, whose rows are filled up to four values, and the table.
-const LENS: usize = 24 + 4 * KNOTS;
+/// Two matrices, whose rows are filled up to four values.
+const MATRICES: usize = 24;
+/// Those, and the table.
+const LENS: usize = MATRICES + 4 * KNOTS;
 /// Settings, mask, and what else there is to know about a layer.
 const LAYER: usize = MAX_SETTINGS + 12;
 /// All of that, the settings, the tone curves, the color edits, the haze, how many
@@ -423,6 +428,7 @@ impl Renderer {
         let textures = (&texture, &around);
         Ok(GpuPhoto {
             kelvin: photo.kelvin,
+            matrices: Arc::new(matrices(photo.to_camera)),
             ..self.finish(textures, flips, size, curve, lens, photo.can_denoise)
         })
     }
@@ -997,7 +1003,7 @@ impl Renderer {
             is_raw,
             is_preview: false,
             kelvin: None,
-            lens_params: Arc::new(lens_params(lens.as_ref().ok())),
+            matrices: Arc::new(matrices(IDENTITY)),
             lens: lens.map(Arc::new),
             size: if transpose { size.yx() } else { size },
         }
@@ -1540,28 +1546,44 @@ pub struct GpuPhoto {
     is_preview: bool,
     kelvin: Option<f32>,
     lens: Result<Arc<Lens>, &'static str>,
-    lens_params: Arc<[f32; LENS]>,
+    /// To the colours of the sensor and back, in the form the shader needs.
+    matrices: Arc<[f32; MATRICES]>,
     size: Vec2,
 }
 
-/// In the form the shader needs.
-fn lens_params(lens: Option<&Lens>) -> [f32; LENS] {
-    let to_camera = lens.map_or(IDENTITY, |lens| lens.to_camera);
-    let mut params = [0.0; LENS];
-    let (matrices, table) = params.split_at_mut(24);
+/// How places move when the distortion is corrected. See `GpuPhoto::bend`.
+pub struct Bend(Option<[f32; KNOTS]>);
+
+impl Bend {
+    /// For a distance in the corrected photo, the one in the original, divided by it.
+    fn at(&self, distance: f64) -> f64 {
+        let Some(table) = &self.0 else {
+            return 1.0;
+        };
+        let at = distance.clamp(0.0, 1.0) * (KNOTS - 1) as f64;
+        let i = (at as usize).min(KNOTS - 2);
+        let (a, b) = (f64::from(table[i]), f64::from(table[i + 1]));
+        a + (b - a) * (at - i as f64)
+    }
+}
+
+fn matrices(to_camera: [[f32; 3]; 3]) -> [f32; MATRICES] {
+    let mut matrices = [0.0; MATRICES];
     let rows = to_camera.into_iter().chain(pseudo_inverse(to_camera));
     for (target, row) in matrices.chunks_exact_mut(4).zip(rows) {
         target[..3].copy_from_slice(&row);
     }
-    for (i, target) in table.chunks_exact_mut(4).enumerate() {
-        let distortion = lens.and_then(|lens| Some(lens.distortion?[i]));
-        let [red, blue] = lens
-            .and_then(|lens| Some(lens.fringes?[i]))
-            .unwrap_or([1.0; 2]);
-        let corners = lens.and_then(|lens| Some(lens.corners?[i]));
-        target.copy_from_slice(&[distortion.unwrap_or(1.0), red, blue, corners.unwrap_or(1.0)]);
+    matrices
+}
+
+/// The sliders for the lens.
+fn manual(values: &Values) -> Manual {
+    let value = |setting: usize| values[setting] / 100.0;
+    Manual {
+        distortion: value(MANUAL_DISTORTION),
+        red: value(MANUAL_RED),
+        blue: value(MANUAL_BLUE),
     }
-    params
 }
 
 impl GpuPhoto {
@@ -1642,9 +1664,8 @@ impl GpuPhoto {
     }
 
     /// Finds the place on the sensor, as parts of its long edge, for one in the upright
-    /// photo, from 0 to 1. `corrected` tells whether the distortion is. Like in
-    /// `fs_develop`.
-    pub fn to_sensor(&self, place: [f64; 2], corrected: bool) -> [f64; 2] {
+    /// photo, from 0 to 1. Like in `fs_develop`.
+    pub fn to_sensor(&self, place: [f64; 2], bend: &Bend) -> [f64; 2] {
         let [transpose, flip_x, flip_y] = self.flips;
         let [x, y] = if transpose {
             [place[1], place[0]]
@@ -1659,12 +1680,12 @@ impl GpuPhoto {
             (flip(y, flip_y) - 0.5) * size[1] / long,
         ];
         let corner = 0.5 * size[0].hypot(size[1]) / long;
-        let scale = self.distortion(way[0].hypot(way[1]) / corner, corrected);
+        let scale = bend.at(way[0].hypot(way[1]) / corner);
         [0, 1].map(|i| way[i] * scale + 0.5 * size[i] / long)
     }
 
     /// The other way round: finds the place in the upright photo for one on the sensor.
-    pub fn on_photo(&self, place: [f64; 2], corrected: bool) -> [f64; 2] {
+    pub fn on_photo(&self, place: [f64; 2], bend: &Bend) -> [f64; 2] {
         let size = self.sensor_size().map(|v| v as f64);
         let long = size[0].max(size[1]);
         let way = [0, 1].map(|i| place[i] - 0.5 * size[i] / long);
@@ -1673,9 +1694,9 @@ impl GpuPhoto {
         // The distortion is small, so this gets closer very quickly.
         let mut distance = wanted;
         for _ in 0..12 {
-            distance = wanted / self.distortion(distance, corrected);
+            distance = wanted / bend.at(distance);
         }
-        let scale = self.distortion(distance, corrected);
+        let scale = bend.at(distance);
         let [transpose, flip_x, flip_y] = self.flips;
         let flip = |v: f64, flip: bool| if flip { 1.0 - v } else { v };
         let [x, y] = [0, 1].map(|i| way[i] / scale * long / size[i] + 0.5);
@@ -1683,16 +1704,28 @@ impl GpuPhoto {
         if transpose { [y, x] } else { [x, y] }
     }
 
-    /// For a distance in the corrected photo, the one in the original, divided by it.
-    fn distortion(&self, distance: f64, corrected: bool) -> f64 {
-        let table = self.lens.as_ref().ok().filter(|_| corrected);
-        let Some(table) = table.and_then(|lens| lens.distortion) else {
-            return 1.0;
-        };
-        let at = distance.clamp(0.0, 1.0) * (KNOTS - 1) as f64;
-        let i = (at as usize).min(KNOTS - 2);
-        let (a, b) = (f64::from(table[i]), f64::from(table[i + 1]));
-        a + (b - a) * (at - i as f64)
+    /// What the lens and the user do about the distortion.
+    pub fn bend(&self, values: &Values) -> Bend {
+        let lens = (self.lens.as_ref().ok()).filter(|_| values[DISTORTION_OFF] == 0.0);
+        let [width, height] = self.sensor_size().map(|v| v as f64);
+        let own = lens.and_then(|lens| lens.distortion);
+        Bend(manual(values).bend(own, (width, height)))
+    }
+
+    /// In the form the shader needs.
+    fn write_lens(&self, values: &Values, params: &mut [f32]) {
+        let (matrices, table) = params.split_at_mut(MATRICES);
+        matrices.copy_from_slice(&*self.matrices);
+        let lens = self.lens.as_ref().ok();
+        let fringes = (lens.filter(|_| values[FRINGES_OFF] == 0.0)).and_then(|lens| lens.fringes);
+        let corners = lens.and_then(|lens| lens.corners);
+        let (bend, manual) = (self.bend(values).0, manual(values));
+        for (i, target) in table.chunks_exact_mut(4).enumerate() {
+            let [red, blue] = manual.fringes(fringes.map_or([1.0; 2], |table| table[i]));
+            let distortion = bend.map_or(1.0, |table| table[i]);
+            let corners = corners.map_or(1.0, |table| table[i]);
+            target.copy_from_slice(&[distortion, red, blue, corners]);
+        }
     }
 
     /// Draws a part of the photo into `rect`, which has these `corners`.
@@ -1805,7 +1838,7 @@ impl GpuPhoto {
         let (gains, tables) = tables.split_at_mut(GAINS);
         let (layering, layers) = tables.split_at_mut(4);
         gains.copy_from_slice(&self.haze.gains);
-        lens.copy_from_slice(&*self.lens_params);
+        self.write_lens(values, lens);
         if values.curves != curve::UNEDITED {
             place[24] = 1.0;
             curves.copy_from_slice(&curve::shader_table(&values.curves));

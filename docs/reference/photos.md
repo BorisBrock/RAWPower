@@ -38,14 +38,15 @@ JPEGs can be edited with the same tools. Without edits, they look as the camera 
 them. There are some limits:
 
 - They have less room for strong edits, and overexposed areas cannot be recovered.
-- Noise reduction and lens correction are not available.
+- Noise reduction is not available, and the lens is only corrected
+  [by hand](../guide/lens.md#correct-a-lens-yourself).
 - The color spaces sRGB, Adobe RGB and Display P3 are supported. Others are shown
   as sRGB.
 
 ## Merged photos
 
 Several photos can be [merged](../guide/merge.md) to an HDR photo, a focus stack, a photo of the stars,
-a panorama, an empty scene or light trails. It works like a RAW photo, but without noise reduction, and panoramas have no lens correction
+a panorama, an empty scene or light trails. It works like a RAW photo, but without noise reduction, and panoramas have no automatic lens correction
 to change. All of its photos must have the same size, and
 be either RAW photos or JPEGs. For HDR, they must also tell their exposure, as photos from cameras do.
 

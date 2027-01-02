@@ -38,9 +38,50 @@ pub struct Lens {
     pub corners: Option<[f32; KNOTS]>,
     /// The camera has already made the corners brighter in the RAW data.
     pub has_bright_corners: bool,
-    /// Rows of the matrix from linear sRGB to the colours of the sensor, as
-    /// lenses shift those.
-    pub to_camera: [[f32; 3]; 3],
+}
+
+/// What the user adds to that, or uses instead of it. From -1 to 1, and 0 changes nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Manual {
+    /// Positive if lines are bent outwards, like a barrel.
+    pub distortion: f64,
+    pub red: f64,
+    pub blue: f64,
+}
+
+/// How much closer to the middle the corners are at most, before the photo fills the frame again.
+const MAX_BEND: f64 = 0.15;
+/// How much larger or smaller red and blue are at most: 11 pixels in the corners of a photo
+/// with 24 megapixels.
+const MAX_FRINGE: f64 = 0.003;
+
+impl Manual {
+    /// The distortion together with that of the lens, if it is corrected.
+    pub fn bend(&self, own: Option<[f32; KNOTS]>, size: (f64, f64)) -> Option<[f32; KNOTS]> {
+        if self.distortion == 0.0 {
+            return own;
+        }
+        let strength = -MAX_BEND * self.distortion;
+        let both = |distance: f64| {
+            let bent = 1.0 + strength * distance * distance;
+            bent * own.map_or(1.0, |own| at_distance(&own, distance * bent))
+        };
+        fill(both, size).or(own)
+    }
+
+    /// The same for the places of red and blue.
+    pub fn fringes(&self, own: [f32; 2]) -> [f32; 2] {
+        let [red, blue] = [self.red, self.blue].map(|v| (1.0 + MAX_FRINGE * v) as f32);
+        [own[0] * red, own[1] * blue]
+    }
+}
+
+/// Goes on evenly behind the corners, as filling the frame may need what is there.
+fn at_distance(table: &[f32; KNOTS], distance: f64) -> f64 {
+    let at = distance.max(0.0) * (KNOTS - 1) as f64;
+    let i = (at as usize).min(KNOTS - 2);
+    let (a, b) = (f64::from(table[i]), f64::from(table[i + 1]));
+    a + (b - a) * (at - i as f64)
 }
 
 pub const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -55,7 +96,6 @@ pub fn find(
     source: &RawSource,
     metadata: &RawMetadata,
     size: (usize, usize),
-    to_camera: [[f32; 3]; 3],
 ) -> Result<Lens, &'static str> {
     let exif = &metadata.exif;
     let number = |value: &Option<rawler::formats::tiff::Rational>| {
@@ -75,7 +115,6 @@ pub fn find(
         fringes: None,
         corners: None,
         has_bright_corners: false,
-        to_camera,
     };
     let mut problem = "This photo does not tell its lens";
     if let Some(focal) = focal {
@@ -279,6 +318,34 @@ mod tests {
         let mut old = TABLE;
         old[0] = 11;
         assert!(sony_distortion("ILCE-7M3", &old, size).is_none());
+    }
+
+    #[test]
+    fn manual_distortion_is_added_to_that_of_the_lens() {
+        let size = (6000.0, 4000.0);
+        let manual = |distortion: f64| Manual {
+            distortion,
+            ..Manual::default()
+        };
+        let lenses = [-0.1, 0.0, 0.1].map(|k| fill(|r| 1.0 + k * r * r, size).unwrap());
+        for own in [None].into_iter().chain(lenses.map(Some)) {
+            assert_eq!(manual(0.0).bend(own, size), own);
+            for step in (-100..=100).filter(|step| *step != 0) {
+                let bent = manual(f64::from(step) / 100.0).bend(own, size).unwrap();
+                // Otherwise, it was too strong, and nothing was added.
+                assert_ne!(Some(bent), own, "{step}");
+                let at = |distance: f64| at_distance(&bent, distance);
+                let largest = border((6000, 4000)).map(at).fold(0.0, f64::max);
+                assert!((largest - 1.0).abs() < 2e-3, "{step}: {largest}");
+            }
+            // The first step is a small one.
+            let first = manual(0.01).bend(own, size).unwrap();
+            let own = own.unwrap_or([1.0; KNOTS]);
+            assert!((0..KNOTS).all(|i| (first[i] - own[i]).abs() < 0.003));
+        }
+        // Pulls the corners of a barrel outwards.
+        let barrel = manual(1.0).bend(None, size).unwrap();
+        assert!(barrel[KNOTS - 1] < barrel[0]);
     }
 
     #[test]

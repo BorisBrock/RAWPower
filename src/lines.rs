@@ -17,7 +17,7 @@ use eframe::egui::{Context, Vec2, vec2};
 use crate::{
     gpu::{GpuPhoto, Readback, Renderer},
     perspective::{Guide, Line, View, apply, cross, normalized, rotation, solve},
-    tools::{DISTORTION_OFF, UNEDITED, Values},
+    tools::Values,
 };
 
 /// While the GPU is still busy, look again after this time.
@@ -138,8 +138,7 @@ fn copy(
     photo: &GpuPhoto,
     edits: &Values,
 ) -> (Readback, mpsc::Receiver<bool>, [u32; 2]) {
-    let mut values = UNEDITED;
-    values[DISTORTION_OFF] = edits[DISTORTION_OFF];
+    let values = edits.only_distortion();
     // The rows of the copy have no gaps if the width is a multiple of 64.
     let shown = photo.size();
     let scale = SIZE as f32 / shown.max_elem();

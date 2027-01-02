@@ -52,9 +52,9 @@ use crate::{
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DARK_CIRCLES, DEFRINGE, DEHAZE, DENOISE,
         DENOISE_CLASSIC, DISTORTION_OFF, FILTER, GLOW, GRADING, GRAIN, GRAIN_SIZE, Kind,
-        LUT_STRENGTH, MIXER, RAIL_WIDTH, RAW_SHARPENING, REDNESS, SETTINGS, SHARPENING,
-        SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED,
-        Values, WIDTH, WRINKLES,
+        LUT_STRENGTH, MANUAL_BLUE, MANUAL_DISTORTION, MANUAL_RED, MIXER, RAIL_WIDTH,
+        RAW_SHARPENING, REDNESS, SETTINGS, SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE,
+        TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
     },
     variants,
     workspace::{LIBRARY, TOOLS},
@@ -289,6 +289,7 @@ fn each_slider_changes_only_its_own_value() {
         h.run();
         let tab = match i {
             TEXTURE | SMOOTHNESS | WRINKLES | REDNESS | DEFRINGE | DARK_CIRCLES => "Detail",
+            MANUAL_DISTORTION.. => "Shape",
             TONE_MAPPING.. => "Light",
             11 | 67.. => "Effects",
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
@@ -308,6 +309,10 @@ fn each_slider_changes_only_its_own_value() {
         }
         if (TONE_MAPPING..=TONE_DETAIL).contains(&i) {
             h.get_by_label("Tone mapping").click();
+            h.run();
+        }
+        if i >= MANUAL_DISTORTION {
+            h.get_by_label("Manual").click();
             h.run();
         }
         if (MIXER..SHARPENING).contains(&i) {
@@ -2679,6 +2684,7 @@ fn test_photo(orientation: Orientation) -> Photo {
         kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
+        to_camera: IDENTITY,
     }
 }
 
@@ -2885,6 +2891,7 @@ fn exact_ramp(edit: impl Fn(&mut App)) -> Vec<f32> {
         kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
+        to_camera: IDENTITY,
     };
     let mut h = gpu_app(&photo);
     edit(h.state_mut());
@@ -4685,7 +4692,6 @@ fn corrected_corners_have_no_haze_or_detail() {
             fringes: None,
             corners: Some(corners),
             has_bright_corners: false,
-            to_camera: IDENTITY,
         }),
         ..grey_photo(|x, y| {
             let from = (x as f32 - 299.5).hypot(y as f32 - 199.5);
@@ -6127,6 +6133,7 @@ fn screenshot() {
         has_curve: false,
         is_raw: false,
         kelvin: None,
+        to_camera: IDENTITY,
         can_denoise: Ok(()),
         lens: Ok(Lens {
             distortion: Some([1.0; KNOTS]),
@@ -6329,7 +6336,6 @@ fn test_lens() -> Lens {
         fringes: None,
         corners: None,
         has_bright_corners: false,
-        to_camera: IDENTITY,
     }
 }
 
@@ -6389,10 +6395,10 @@ fn lens_corrections_are_applied_and_can_be_turned_off() {
         pixels: vec![[0.09; 3]; width * height],
         lens: Ok(Lens {
             corners: Some(knots(|distance| if distance > 0.5 { 2.0 } else { 1.0 })),
-            // Must not matter for grey.
-            to_camera: [[0.7, 0.2, 0.1], [0.1, 0.8, 0.1], [0.0, 0.3, 0.7]],
             ..test_lens()
         }),
+        // Must not matter for grey.
+        to_camera: [[0.7, 0.2, 0.1], [0.1, 0.8, 0.1], [0.0, 0.3, 0.7]],
         ..test_photo(Orientation::Normal)
     };
     let bright = shown(&grey, None, 0.8);
@@ -6444,6 +6450,55 @@ fn lens_tool_tells_what_it_does() {
     h.state_mut().tools.tab = Tab::Shape;
     h.run();
     h.get_by_label("Unknown lens");
+    // The sliders are there anyway, but out of the way.
+    assert!(h.query_by_label("Corner size").is_none());
+    h.get_by_label("Manual").click();
+    h.run();
+    h.get_by_label("Corner size");
+    h.get_by_label("Manual").click();
+    h.run();
+    assert!(h.query_by_label("Corner size").is_none());
+    h.state_mut().values[MANUAL_RED] = 10.0;
+    h.run();
+    h.get_by_label("Corner size");
+    h.state_mut().values[MANUAL_RED] = 0.0;
+    h.run();
+    h.get_by_label("Corner size");
+}
+
+#[test]
+#[ignore]
+fn lenses_can_be_corrected_by_hand() {
+    let renderer = renderer();
+    let (corners, size) = (MANUAL_DISTORTION + 1, MANUAL_DISTORTION + 2);
+    let grey = |has_curve: bool| Photo {
+        has_curve,
+        ..grey_photo(|_, _| 0.1)
+    };
+    // Also JPEGs, whose lens is never known.
+    for photo in [grey(false), grey(true)] {
+        let plain = developed(&renderer, &photo, FULL, &[]);
+        let bright = developed(&renderer, &photo, FULL, &[(corners, 50.0)]);
+        let dark = developed(&renderer, &photo, FULL, &[(corners, -50.0)]);
+        let large = developed(&renderer, &photo, FULL, &[(corners, 50.0), (size, 100.0)]);
+        let (corner, middle, between) = ((2, 2), (300, 200), (150, 100));
+        let at = |image: &dyn Fn(usize, usize) -> [f32; 3], (x, y)| image(x, y)[1];
+        assert!((at(&bright, middle) - at(&plain, middle)).abs() < 0.01);
+        assert!(at(&bright, corner) > at(&plain, corner) + 0.1);
+        assert!(at(&dark, corner) < at(&plain, corner) - 0.05);
+        assert!(at(&large, between) > at(&bright, between) + 0.03);
+        assert!((at(&large, corner) - at(&bright, corner)).abs() < 0.02);
+    }
+
+    // Left of this line is black. Red shrinks towards the middle, and blue grows.
+    let line = Photo {
+        to_camera: IDENTITY,
+        ..grey_photo(|x, _| if x < 60 { 0.0 } else { 0.5 })
+    };
+    let fringes = [(MANUAL_RED, 100.0), (MANUAL_BLUE, -100.0)];
+    let image = developed(&renderer, &line, FULL, &fringes);
+    let sum = |color: usize| (50..70).map(|x| image(x, 200)[color]).sum::<f32>();
+    assert!(sum(0) < sum(1) - 0.2 && sum(1) < sum(2) - 0.2);
 }
 
 /// Compares the corrected photo with the preview, which the camera has
@@ -10382,8 +10437,8 @@ fn on_screen(h: &Harness<'_, App>, [x, y]: [f32; 2]) -> Pos2 {
     let app = h.state();
     let photo = app.loader.as_ref().unwrap();
     let photo = photo.get(app.current.as_ref().unwrap()).unwrap().unwrap();
-    let corrected = app.values[DISTORTION_OFF] == 0.0;
-    let place = photo.on_photo([x, y].map(|v| f64::from(v) / 1200.0), corrected);
+    let bend = photo.bend(&app.values);
+    let place = photo.on_photo([x, y].map(|v| f64::from(v) / 1200.0), &bend);
     let view = app.view;
     let size = photo.size() * view.zoom();
     let left = h
@@ -10604,7 +10659,7 @@ fn clicks_hit_the_right_place_on_the_sensor() {
         Orientation::Rotate270,
         Orientation::Rotate180,
     ] {
-        for off in [0.0, 1.0] {
+        for (off, manual) in [(0.0, 0.0), (1.0, 0.0), (0.0, 60.0), (1.0, -60.0)] {
             let place = [900.0, 250.0];
             let mut h = gpu_app(&Photo {
                 orientation,
@@ -10612,6 +10667,7 @@ fn clicks_hit_the_right_place_on_the_sensor() {
                 ..sky_with_dust(&[place], 7.0)
             });
             h.state_mut().values[DISTORTION_OFF] = off;
+            h.state_mut().values[MANUAL_DISTORTION] = manual;
             h.run();
             let at = on_screen(&h, place);
             // The shader has to agree.

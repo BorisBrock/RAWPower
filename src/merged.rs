@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use crate::{
     denoise::{self, Image},
     file_name, info, jpeg,
-    lens::{Lens, Source},
+    lens::{IDENTITY, Lens, Source},
     profile::{DEFAULT_CURVE, ToneCurve},
     raw::{self, Exposed, Photo, SameColors},
     thumbnails::prune,
@@ -875,7 +875,7 @@ impl Look {
             distortion: lens.distortion.map_or(Vec::new(), |v| v.to_vec()),
             fringes: lens.fringes.map_or(Vec::new(), |v| v.to_vec()),
             corners: lens.corners.map_or(Vec::new(), |v| v.to_vec()),
-            to_camera: lens.to_camera,
+            to_camera: photo.to_camera,
         });
         Self {
             view: View {
@@ -1583,7 +1583,6 @@ fn to_bytes(photo: &Photo) -> Vec<u8> {
             "fringes": lens.fringes.map(|values| values.as_flattened().to_vec()),
             "corners": lens.corners.map(|values| values.to_vec()),
             "has_bright_corners": lens.has_bright_corners,
-            "to_camera": lens.to_camera.as_flattened(),
         })
     });
     let header = json!({
@@ -1592,6 +1591,7 @@ fn to_bytes(photo: &Photo) -> Vec<u8> {
         "is_raw": photo.is_raw,
         "kelvin": photo.kelvin,
         "lens": lens,
+        "to_camera": photo.to_camera.as_flattened(),
     });
     let header = header.to_string();
     let mut bytes = (header.len() as u32).to_le_bytes().to_vec();
@@ -1610,6 +1610,12 @@ fn from_bytes(bytes: &[u8]) -> Option<Photo> {
             .collect()
     };
     let lens = &header["lens"];
+    // Older ones have it there, if they know the lens.
+    let to_camera = numbers(&header["to_camera"]).or_else(|| numbers(&lens["to_camera"]));
+    let to_camera = match to_camera {
+        Some(values) => values.as_chunks().0.try_into().ok()?,
+        None => IDENTITY,
+    };
     let lens = match lens.is_null() {
         true => Err("There is no lens data in these photos"),
         false => Ok(Lens {
@@ -1623,7 +1629,6 @@ fn from_bytes(bytes: &[u8]) -> Option<Photo> {
                 .and_then(|values| values.as_chunks().0.try_into().ok()),
             corners: numbers(&lens["corners"]).and_then(|v| v.try_into().ok()),
             has_bright_corners: lens["has_bright_corners"] == true,
-            to_camera: (numbers(&lens["to_camera"])?.as_chunks().0.try_into()).ok()?,
         }),
     };
     let curve = numbers(&header["curve"])?;
@@ -1641,6 +1646,7 @@ fn from_bytes(bytes: &[u8]) -> Option<Photo> {
         is_raw: header["is_raw"] != false,
         kelvin: header["kelvin"].as_f64().map(|kelvin| kelvin as f32),
         lens,
+        to_camera,
         can_denoise: NO_DENOISING,
     })
 }
@@ -1757,7 +1763,6 @@ mod tests {
             fringes: Some([[0.999, 1.001]; 61]),
             corners: None,
             has_bright_corners: true,
-            to_camera: [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.25, 1.0]],
         };
         let mut photo = Photo {
             width: 3,
@@ -1772,6 +1777,7 @@ mod tests {
             is_raw: true,
             kelvin: Some(5200.0),
             lens: Ok(lens),
+            to_camera: [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.25, 1.0]],
             can_denoise: Ok(()),
         };
         let read = from_bytes(&to_bytes(&photo)).unwrap();
@@ -1781,6 +1787,7 @@ mod tests {
         assert_eq!((read.curve, read.kelvin), (photo.curve, photo.kelvin));
         let lenses = [&read, &photo].map(|photo| format!("{:?}", photo.lens));
         assert_eq!(lenses[0], lenses[1]);
+        assert_eq!(read.to_camera, photo.to_camera);
         assert!(read.is_raw);
         photo.is_raw = false;
         assert!(!from_bytes(&to_bytes(&photo)).unwrap().is_raw);

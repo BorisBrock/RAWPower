@@ -1,6 +1,6 @@
 struct Params {
     // One value per setting, in the order of `SETTINGS` in tools.rs.
-    values: array<vec4f, 21>,
+    values: array<vec4f, 22>,
     // Orientation: transpose, flip x, flip y; and 1 if the camera has
     // already applied its curve.
     flips: vec4f,
@@ -29,8 +29,8 @@ struct Params {
     // columns, so the colour has to come first when multiplying.
     to_camera: mat3x3f,
     from_camera: mat3x3f,
-    // For distances from the middle to the corner: the distortion, the places of
-    // red and blue, and the brightness. See lens.rs.
+    // For distances from the middle to the corner: the distortion and the places of red and
+    // blue, as the user wants them, and the brightness that the lens needs. See lens.rs.
     lens: array<vec4f, LENS_KNOTS>,
     // The user's tone curves for all colours, red, green and blue. See curve.rs.
     curves: array<vec4f, CURVE_STEPS>,
@@ -47,7 +47,7 @@ struct Params {
 
 struct Layer {
     // The same as those of the background, which are in `Params`.
-    values: array<vec4f, 21>,
+    values: array<vec4f, 22>,
     // The place in the photo becomes a distance from the middle, which is 1 at the end
     // of the mask: factors for x and y for both parts of it, and what to add. For a
     // painted mask, the first one is its place in `brushes`, and then come the middle of the
@@ -128,10 +128,8 @@ const SATURATION = 8u;
 const WHITES = 9u;
 const BLACKS = 10u;
 const VIGNETTE = 11u;
-// 1 turns off a correction of the lens.
-const DISTORTION_OFF = 12u;
+// 1 turns off the correction of the lens.
 const CORNERS_OFF = 13u;
-const FRINGES_OFF = 14u;
 const DENOISE = 15u;
 // Hue, saturation and lightness for each of the colours below.
 const MIXER = 16u;
@@ -163,6 +161,9 @@ const WRINKLES = 78u;
 const DEFRINGE = 79u;
 const REDNESS = 80u;
 const DARK_CIRCLES = 82u;
+// The manual correction of the distortion and the fringes is already in `params.lens`.
+const MANUAL_CORNERS = 84u;
+const MANUAL_CORNERS_SIZE = 85u;
 
 // How much more visible structures become for each stop that highlights are darkened.
 const HIGHLIGHT_STRUCTURE = 0.6;
@@ -356,17 +357,23 @@ fn whole_lens(distance: f32) -> vec4f {
     return mix(params.lens[i], params.lens[i + 1u], at - f32(i));
 }
 
+// How much brighter the corners are at most, in stops.
+const MAX_CORNERS = 2.0;
+
 // What `params.lens` has for a distance from the middle, which is 1 in the
-// corners, except for corrections that are turned off.
+// corners, but with the brightness that the user wants.
 fn lens(distance: f32) -> vec4f {
-    let correction = whole_lens(distance);
-    let off = vec4f(
-        value(DISTORTION_OFF),
-        value(FRINGES_OFF),
-        value(FRINGES_OFF),
-        value(CORNERS_OFF),
-    );
-    return select(correction, vec4f(1.0), off > vec4f(0.5));
+    var correction = whole_lens(distance);
+    if value(CORNERS_OFF) > 0.5 {
+        correction.w = 1.0;
+    }
+    let stops = MAX_CORNERS * value(MANUAL_CORNERS);
+    if stops != 0.0 {
+        // The larger the corners, the earlier it starts.
+        let power = 3.0 * exp2(-1.2 * value(MANUAL_CORNERS_SIZE));
+        correction.w *= exp2(stops * pow(clamp(distance, 0.0, 1.0), power));
+    }
+    return correction;
 }
 
 // How many pixels of the photo there are for one of the screen.
@@ -559,8 +566,9 @@ fn smooth_light(place: vec2f, correction: vec4f, step: f32) -> f32 {
             let clean = textureSampleLevel(denoised, photo_sampler, at, level).rgb;
             color = mix(color, clean, sums.denoise);
         }
-        let light = max(color, vec3f(0.0)) * correction.w;
-        sum += 0.25 * luminance(select(light, inverse_tone_curve(light), params.flips.w > 0.5));
+        let light = max(color, vec3f(0.0));
+        let linear = select(light, inverse_tone_curve(light), params.flips.w > 0.5);
+        sum += 0.25 * luminance(linear * correction.w);
     }
     return sum;
 }
@@ -708,8 +716,8 @@ fn skin_at(at: vec2f, level: f32, correction: vec4f) -> vec3f {
         let clean = textureSampleLevel(denoised, photo_sampler, at, level).rgb;
         color = mix(color, clean, sums.denoise);
     }
-    let light = max(color, vec3f(0.0)) * correction.w;
-    return select(light, inverse_tone_curve(light), params.flips.w > 0.5);
+    let light = max(color, vec3f(0.0));
+    return select(light, inverse_tone_curve(light), params.flips.w > 0.5) * correction.w;
 }
 
 // Blood takes away green light and some blue, but hardly any red. So skin is red where there is less
@@ -916,11 +924,11 @@ fn color_at(place: vec2f, correction: vec4f, level: f32) -> vec3f {
         dot(green, params.to_camera[1]),
         dot(blue, params.to_camera[2]),
     );
-    let color = max(camera * params.from_camera, vec3f(0.0)) * correction.w;
+    let color = max(camera * params.from_camera, vec3f(0.0));
     if params.flips.w > 0.5 {
-        return inverse_tone_curve(color);
+        return inverse_tone_curve(color) * correction.w;
     }
-    return color;
+    return color * correction.w;
 }
 
 fn luminance(color: vec3f) -> f32 {

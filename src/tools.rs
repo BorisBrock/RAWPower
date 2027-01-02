@@ -455,7 +455,7 @@ pub const BLACKS: usize = 10;
 pub const VIGNETTE: usize = 11;
 pub const DISTORTION_OFF: usize = 12;
 const CORNERS_OFF: usize = 13;
-const FRINGES_OFF: usize = 14;
+pub const FRINGES_OFF: usize = 14;
 pub const DENOISE: usize = 15;
 /// The first of the color mixer, which has three for each of its colors.
 pub const MIXER: usize = 16;
@@ -488,6 +488,19 @@ pub const REDNESS: usize = 80;
 pub const DENOISE_CLASSIC: usize = 81;
 /// Only in layers for dark circles.
 pub const DARK_CIRCLES: usize = 82;
+/// The user's own correction of the lens, on top of the automatic one.
+pub const MANUAL_DISTORTION: usize = 83;
+const MANUAL_CORNERS: usize = 84;
+const MANUAL_CORNERS_SIZE: usize = 85;
+pub const MANUAL_RED: usize = 86;
+pub const MANUAL_BLUE: usize = 87;
+const MANUAL_LENS: [usize; 5] = [
+    MANUAL_DISTORTION,
+    MANUAL_CORNERS,
+    MANUAL_CORNERS_SIZE,
+    MANUAL_RED,
+    MANUAL_BLUE,
+];
 /// What `SHARPENING` starts with for RAW photos, which are soft, as the sensor has a filter
 /// against moiré.
 pub const RAW_SHARPENING: f64 = 50.0;
@@ -528,7 +541,7 @@ pub const NEW_HDR: f64 = 75.0;
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 83] = [
+pub const SETTINGS: [Setting; 88] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -690,6 +703,31 @@ pub const SETTINGS: [Setting; 83] = [
         "Brighten dark circles",
         "face portrait eyes bags rings shadows below under tired",
     ),
+    Setting::percent(
+        "manual_distortion",
+        "Distortion",
+        "manual barrel pincushion bent",
+    ),
+    Setting::percent(
+        "manual_corners",
+        "Corner brightness",
+        "manual dark vignetting vignette",
+    ),
+    Setting::percent(
+        "manual_corners_size",
+        "Corner size",
+        "manual dark vignetting vignette midpoint",
+    ),
+    Setting::percent(
+        "manual_red_fringes",
+        "Red / cyan fringes",
+        "manual color colour green edges ca",
+    ),
+    Setting::percent(
+        "manual_blue_fringes",
+        "Blue / yellow fringes",
+        "manual color colour purple edges ca",
+    ),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -713,6 +751,15 @@ impl Values {
             Some(_) if self[LUT_STRENGTH] == 0.0 => self[LUT_STRENGTH] = 100.0,
             Some(_) => {}
         }
+    }
+
+    /// For looking at the unedited photo, with everything in the same place.
+    pub fn only_distortion(&self) -> Self {
+        let mut values = UNEDITED;
+        for setting in [DISTORTION_OFF, MANUAL_DISTORTION] {
+            values[setting] = self[setting];
+        }
+        values
     }
 
     pub fn denoise_method(&self) -> Method {
@@ -1223,8 +1270,17 @@ const TOOLS: [Tool; 25] = [
         "Lens correction",
         Tab::Shape,
         true,
-        "optics chromatic aberration profile lensfun",
-        Content::Lens(&[DISTORTION_OFF, CORNERS_OFF, FRINGES_OFF]),
+        "optics chromatic aberration profile lensfun manual",
+        Content::Lens(&[
+            DISTORTION_OFF,
+            CORNERS_OFF,
+            FRINGES_OFF,
+            MANUAL_DISTORTION,
+            MANUAL_CORNERS,
+            MANUAL_CORNERS_SIZE,
+            MANUAL_RED,
+            MANUAL_BLUE,
+        ]),
     ),
     Tool::new(
         "Camera & exposure",
@@ -1271,7 +1327,24 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 31] = [
+const AGENT_NOTES: [(&str, &str); 35] = [
+    (
+        "manual_distortion",
+        "Added to the automatic correction. Positive if lines bend outwards, like a barrel",
+    ),
+    (
+        "manual_corners",
+        "Added to the automatic correction. Positive brightens the corners",
+    ),
+    (
+        "manual_corners_size",
+        "How far “manual_corners” reaches to the middle; does nothing on its own",
+    ),
+    (
+        "manual_red_fringes",
+        "Positive makes red smaller, as “manual_blue_fringes” does with blue, to remove colored \
+         edges near the corners",
+    ),
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1581,6 +1654,8 @@ pub struct ToolsPanel {
     layers: List,
     /// Whether the list of layers and the settings of the mask are shown.
     pub layers_open: bool,
+    /// Whether the sliders for the lens are shown.
+    manual_lens_open: bool,
     layout: PanelLayout,
     /// Where the layout is saved.
     file: Option<PathBuf>,
@@ -1657,6 +1732,7 @@ impl Default for ToolsPanel {
             glide: Glide::default(),
             layers: List::default(),
             layers_open: false,
+            manual_lens_open: false,
             layout: PanelLayout::default(),
             file: None,
         }
@@ -2086,7 +2162,10 @@ impl ToolsPanel {
                     return Some(Request::ImportLuts);
                 }
             }
-            (Content::Lens(_), Shown::All) => lens_content(ui, photo),
+            (Content::Lens(_), Shown::All) => {
+                lens_content(ui, photo);
+                manual_lens(ui, photo, &mut self.manual_lens_open);
+            }
             (Content::Denoise(_), Shown::All) => return denoise_content(ui, photo),
             (Content::Crop, Shown::All) => {
                 return crop_content(ui, photo).then_some(Request::Crop);
@@ -2584,6 +2663,28 @@ fn lens_content(ui: &mut Ui, photo: &mut PanelPhoto) {
             };
             ui.label(dim(source).size(11.0));
         });
+    }
+}
+
+/// For lenses that are not in the database, or do not fit.
+fn manual_lens(ui: &mut Ui, photo: &mut PanelPhoto, open: &mut bool) {
+    let in_use = MANUAL_LENS.iter().any(|i| photo.values[*i] != 0.0);
+    // Stays open when a slider returns to zero.
+    *open |= in_use;
+    let (rect, response) = header(ui, ui.available_width(), "Manual", Some(*open));
+    ui.painter().text(
+        rect.left_center() + vec2(16.0, 0.0),
+        Align2::LEFT_CENTER,
+        "Manual",
+        FontId::proportional(13.0),
+        theme::text(),
+    );
+    let response = response.on_hover_text("If the lens is unknown, or its data does not fit");
+    if response.clicked() && !in_use {
+        *open ^= true;
+    }
+    if *open {
+        show_settings(ui, &MANUAL_LENS, photo);
     }
 }
 

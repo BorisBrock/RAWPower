@@ -77,9 +77,11 @@ The file with the edits is probably no longer next to the photo. See
 
 "This lens is not in the lens database"
 :   A [newer version of the database](../guide/lens.md#use-newer-data) may include it.
+    You can also [correct it yourself](../guide/lens.md#correct-a-lens-yourself).
 
 "This photo does not tell its lens"
-:   This is normal for old lenses without electronic contacts.
+:   This is normal for old lenses without electronic contacts. You can
+    [correct them yourself](../guide/lens.md#correct-a-lens-yourself).
 
 ## Noise reduction does not work
 

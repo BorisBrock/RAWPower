@@ -48,6 +48,9 @@ pub struct Photo {
     pub kelvin: Option<f32>,
     /// How to correct the lens, or why that is not possible.
     pub lens: Result<Lens, &'static str>,
+    /// Rows of the matrix from linear sRGB to the colours of the sensor, as
+    /// lenses shift those.
+    pub to_camera: [[f32; 3]; 3],
     /// Or why `denoised` cannot work.
     pub can_denoise: Result<(), &'static str>,
 }
@@ -549,14 +552,12 @@ fn decode(path: &Path, colors: Option<SameColors>, find_lost: bool) -> Result<Ex
             return Err("There is no colour profile for this camera.".to_owned());
         }
     };
+    let to_camera = colors::srgb_to_camera(&raw).map_or(IDENTITY, |to_camera| {
+        multiply(&to_camera, &pseudo_inverse(look.matrix))
+    });
     let lens = match &metadata {
         // Others may have been corrected already.
-        Some(metadata) if is_mosaic => {
-            let to_camera = colors::srgb_to_camera(&raw).map_or(IDENTITY, |to_camera| {
-                multiply(&to_camera, &pseudo_inverse(look.matrix))
-            });
-            lens::find(&source, metadata, (width, height), to_camera)
-        }
+        Some(metadata) if is_mosaic => lens::find(&source, metadata, (width, height)),
         _ => Err("There is no lens data in this photo"),
     };
     if find_lost && lost.len() != pixels.len() {
@@ -572,6 +573,7 @@ fn decode(path: &Path, colors: Option<SameColors>, find_lost: bool) -> Result<Ex
         is_raw: true,
         kelvin: colors::kelvin(&raw),
         lens,
+        to_camera,
         can_denoise,
     };
     Ok(Exposed {

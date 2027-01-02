@@ -327,6 +327,7 @@ mod tests {
             is_raw: false,
             kelvin: None,
             lens: Err(""),
+            to_camera: crate::lens::IDENTITY,
             can_denoise: Ok(()),
         }
     }
