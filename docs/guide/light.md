@@ -4,8 +4,8 @@ Bright or dark, soft or full of contrast: these tools are in the tab "Light".
 
 - [Auto adjust](#let-the-app-start) finds a starting point.
 - [Tone](#tone) has the sliders you need most often.
-- [Tone mapping](#tone-mapping) brings a bright sky and a dark ground together.
 - [Tone curve](#tone-curve) gives you full control.
+- [Tone mapping](#tone-mapping) brings a bright sky and a dark ground together.
 
 Work from top to bottom: first the exposure, then the rest.
 
@@ -119,28 +119,6 @@ Change the very ends: the brightest and the darkest areas.
 <figcaption>Left: original. Right: Whites +50, Blacks -60.</figcaption>
 </figure>
 
-## Tone mapping
-
-Makes very bright and very dark areas visible at the same time. It is meant for
-[photos merged from several exposures](merge.md), but works with every photo. You find it in the
-tab "Light".
-
-<figure class="rp-compare" markdown>
-![Black leaves in front of the sun](../images/edit/tone-mapping-before.webp){ width="800" height="533" loading="lazy" }
-![The same leaves in red, and the sun is still bright](../images/edit/tone-mapping-after.webp){ width="800" height="533" loading="lazy" }
-<figcaption>Left: original. Right: Tone mapping with a strength of 100.</figcaption>
-</figure>
-
-Strength
-:   How far bright and dark areas are brought together. The middle tones stay. The contrast of small
-    details stays as well, so the photo does not look flat. New HDR photos start with 75.
-
-Details
-:   Makes structures clearer or softer. Only works together with "Strength".
-
-A single photo has little hidden light in its bright areas. There, the tool mostly brightens the
-shadows.
-
 ## Tone curve
 
 Changes any range of tones exactly as you want. You find it in the tab "Light".
@@ -201,3 +179,25 @@ cast, choose red, green and blue one after the other, and click "Auto levels" fo
 
 The curve is applied after all other tools, except for a [LUT](effects.md#luts) and
 [grain](effects.md#grain).
+
+## Tone mapping
+
+Makes very bright and very dark areas visible at the same time. It is meant for
+[photos merged from several exposures](merge.md), but works with every photo. You find it in the
+tab "Light".
+
+<figure class="rp-compare" markdown>
+![Black leaves in front of the sun](../images/edit/tone-mapping-before.webp){ width="800" height="533" loading="lazy" }
+![The same leaves in red, and the sun is still bright](../images/edit/tone-mapping-after.webp){ width="800" height="533" loading="lazy" }
+<figcaption>Left: original. Right: Tone mapping with an amount of 100.</figcaption>
+</figure>
+
+Amount
+:   How far bright and dark areas are brought together. The middle tones stay. The contrast of small
+    details stays as well, so the photo does not look flat. New HDR photos start with 75.
+
+Details
+:   Makes structures clearer or softer. Only works together with "Amount".
+
+A single photo has little hidden light in its bright areas. There, the tool mostly brightens the
+shadows.

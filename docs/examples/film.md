@@ -11,12 +11,13 @@ Some photos look best when they are not perfect: pale, a little yellow, and with
 1.  **Choose the look.** In the tab "Effects", click the LUT ["Faded print"](../guide/effects.md#luts).
 2.  **Make it a bit yellow.** In the tab "Color", drag
     [Temperature](../guide/color.md#white-balance) to +10.
-3.  **Darken the corners.** Back in "Effects", drag "Corners" to -30.
+3.  **Darken the corners.** Back in "Effects", drag "Amount" of the
+    [vignette](../guide/effects.md#vignette) to -30.
 4.  **Add grain.** Drag "Amount" of the [grain](../guide/effects.md#grain) to 25.
 
 The numbers fit this photo. For yours, use them as a starting point.
 
 ## Good to know
 
-- If the look is too strong, reduce "Strength" below the list of LUTs.
+- If the look is too strong, reduce "Amount" below the list of LUTs.
 - There are [hundreds of film looks](../guide/effects.md#import-luts) you can import.

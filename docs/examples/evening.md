@@ -9,10 +9,10 @@ The evening was warmer than the photo. Color grading brings the mood back.
 </figure>
 
 1.  **Balance sky and shore.** In the tab "Light", expand
-    [Tone mapping](../guide/light.md#tone-mapping), and drag "Strength" to 60.
+    [Tone mapping](../guide/light.md#tone-mapping), and drag "Amount" to 60.
 2.  **Color the light.** In the tab "Color", expand [Color grading](../guide/color.md#color-grading).
     Set the wheels to these hues and strengths: shadows 300° 35, midtones 50° 35, highlights 80° 80.
-3.  **Lead the eye to the middle.** In the tab "Effects", drag "Corners" of the
+3.  **Lead the eye to the middle.** In the tab "Effects", drag "Amount" of the
     [vignette](../guide/effects.md#vignette) to -25.
 
 The numbers fit this photo. For yours, use them as a starting point.

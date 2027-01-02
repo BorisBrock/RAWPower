@@ -37,7 +37,7 @@ You can also type the problem into the search above the tools, such as "too dark
 | Only one color is wrong, such as the sky or the grass | [Color mixer](color.md#color-mixer) |
 | Only a very specific color is wrong, such as a shirt or red skin | [Color editor](color.md#color-editor) |
 | Everything is correct, but the photo has no mood | [Color grading](color.md#color-grading) |
-| The photo should be black and white | [Black and white](color.md#black-and-white) |
+| The photo should be black and white | [Black & white](color.md#black-and-white) |
 | Only one thing should keep its color | [A layer with a color range](layers.md#select-a-color) |
 
 </div>
@@ -49,13 +49,13 @@ You can also type the problem into the search above the tools, such as "too dark
 | Problem | Try this |
 |---|---|
 | Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
-| Skin looks rough | [Smooth skin](detail.md#smooth-skin), in a layer [for skin](layers.md#select-skin) |
+| Skin looks rough | [Skin smoothing](detail.md#smooth-skin), in a layer [for skin](layers.md#select-skin) |
 | Wrinkles look too deep | [Soften wrinkles](detail.md#soften-wrinkles) |
 | Skin has red or uneven spots | [Even out skin](color.md#even-out-skin) |
-| Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
+| Fog or haze hides the distance | [Dehaze](detail.md#remove-haze) to the right |
 | There is noise or grain | [Noise reduction](detail.md#remove-noise) |
 | Fine details look soft | [Sharpening](detail.md#sharpen) |
-| Branches or edges have a purple seam | [Purple fringes](detail.md#remove-purple-fringes) |
+| Branches or edges have a purple seam | [Defringe](detail.md#remove-purple-fringes) |
 
 </div>
 
@@ -96,10 +96,10 @@ top to bottom.
 
 | Tab | Tools |
 |---|---|
-| **[Light](light.md)** | [Look of RAW photos](light.md#raw-look) · [Auto adjust](light.md#let-the-app-start) · [Exposure](light.md#exposure) · [Brightness and contrast](light.md#brightness-and-contrast) · [Highlights](light.md#highlights) · [Shadows](light.md#shadows) · [Whites and blacks](light.md#whites-and-blacks) · [Tone mapping](light.md#tone-mapping) · [Tone curve](light.md#tone-curve) |
-| **[Color](color.md)** | [White balance](color.md#white-balance) · [Vibrance & saturation](color.md#vibrance-and-saturation) · [Color mixer](color.md#color-mixer) · [Color editor](color.md#color-editor) · [Black and white](color.md#black-and-white) · [Color grading](color.md#color-grading) |
-| **[Detail](detail.md)** | [Texture](detail.md#bring-out-or-smooth-texture) · [Smooth skin](detail.md#smooth-skin) · [Clarity](detail.md#add-clarity) · [Remove haze](detail.md#remove-haze) · [Sharpening](detail.md#sharpen) · [Purple fringes](detail.md#remove-purple-fringes) · [Noise reduction](detail.md#remove-noise) · [Retouch](retouch.md) |
-| **[Effects](effects.md)** | [Glow](effects.md#glow) · [Vignette](effects.md#vignette) · [LUTs](effects.md#luts) · [Grain](effects.md#grain) |
+| **[Light](light.md)** | [Look of RAW photos](light.md#raw-look) · [Auto adjust](light.md#let-the-app-start) · [Exposure](light.md#exposure) · [Brightness and contrast](light.md#brightness-and-contrast) · [Highlights](light.md#highlights) · [Shadows](light.md#shadows) · [Whites and blacks](light.md#whites-and-blacks) · [Tone curve](light.md#tone-curve) · [Tone mapping](light.md#tone-mapping) |
+| **[Color](color.md)** | [White balance](color.md#white-balance) · [Vibrance & saturation](color.md#vibrance-and-saturation) · [Color mixer](color.md#color-mixer) · [Color editor](color.md#color-editor) · [Black & white](color.md#black-and-white) · [Color grading](color.md#color-grading) |
+| **[Detail](detail.md)** | [Texture](detail.md#bring-out-or-smooth-texture) · [Clarity](detail.md#add-clarity) · [Dehaze](detail.md#remove-haze) · [Noise reduction](detail.md#remove-noise) · [Sharpening](detail.md#sharpen) · [Defringe](detail.md#remove-purple-fringes) · [Retouch](retouch.md) · [Skin smoothing](detail.md#smooth-skin) |
+| **[Effects](effects.md)** | [Vignette](effects.md#vignette) · [Glow](effects.md#glow) · [LUTs](effects.md#luts) · [Grain](effects.md#grain) |
 | **Shape** | [Crop](crop.md) · [Straighten](crop.md#level-the-horizon) · [Perspective](crop.md#correct-leaning-buildings) · [Lens correction](lens.md) |
 
 [Layers](layers.md) are above the tools. With them, the tools for light, color and detail change only a

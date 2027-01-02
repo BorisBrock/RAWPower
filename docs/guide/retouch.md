@@ -66,7 +66,7 @@ To look for weaker ones, click "Find blemishes" again. For another person, do th
 - **Some are left** if there is no even skin close to them to copy from.
 - **Redness** in larger areas is no blemish. [Even out the color](color.md#even-out-skin) instead.
 
-For softer skin, use [Smooth skin](detail.md#smooth-skin) afterwards.
+For softer skin, use [Skin smoothing](detail.md#smooth-skin) afterwards.
 
 At the first time, the app asks before it downloads 22 MB. These are the networks for
 [skin layers](layers.md#the-first-time), and your photos are never uploaded.

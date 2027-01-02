@@ -14,7 +14,7 @@ Dark corners
 
 Color fringes
 :   Purple or green edges, mostly near the corners. For purple seams next to something very
-    bright, anywhere in the photo, use [Purple fringes](detail.md#remove-purple-fringes).
+    bright, anywhere in the photo, use [Defringe](detail.md#remove-purple-fringes).
 
 ## Where the data comes from
 

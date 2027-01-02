@@ -32,8 +32,8 @@ Short answers, with pictures. Your originals are never changed, so just try ever
     [Contrast](guide/light.md#brightness-and-contrast) ·
     [Highlights](guide/light.md#highlights) ·
     [Shadows](guide/light.md#shadows) ·
-    [Tone mapping](guide/light.md#tone-mapping) ·
-    [Tone curve](guide/light.md#tone-curve)
+    [Tone curve](guide/light.md#tone-curve) ·
+    [Tone mapping](guide/light.md#tone-mapping)
 
 -   :lucide-palette:{ .lg .middle } __[Color](guide/color.md)__
 
@@ -43,7 +43,7 @@ Short answers, with pictures. Your originals are never changed, so just try ever
     [Vibrance & saturation](guide/color.md#vibrance-and-saturation) ·
     [Mixer](guide/color.md#color-mixer) ·
     [Editor](guide/color.md#color-editor) ·
-    [Black and white](guide/color.md#black-and-white) ·
+    [Black & white](guide/color.md#black-and-white) ·
     [Grading](guide/color.md#color-grading)
 
 -   :lucide-triangle:{ .lg .middle } __[Detail](guide/detail.md)__
@@ -51,19 +51,19 @@ Short answers, with pictures. Your originals are never changed, so just try ever
     ---
 
     [Texture](guide/detail.md#bring-out-or-smooth-texture) ·
-    [Smooth skin](guide/detail.md#smooth-skin) ·
     [Clarity](guide/detail.md#add-clarity) ·
-    [Haze](guide/detail.md#remove-haze) ·
+    [Dehaze](guide/detail.md#remove-haze) ·
+    [Noise reduction](guide/detail.md#remove-noise) ·
     [Sharpening](guide/detail.md#sharpen) ·
-    [Purple fringes](guide/detail.md#remove-purple-fringes) ·
-    [Noise reduction](guide/detail.md#remove-noise)
+    [Defringe](guide/detail.md#remove-purple-fringes) ·
+    [Skin smoothing](guide/detail.md#smooth-skin)
 
 -   :lucide-sparkles:{ .lg .middle } __[Effects](guide/effects.md)__
 
     ---
 
-    [Glow](guide/effects.md#glow) ·
     [Vignette](guide/effects.md#vignette) ·
+    [Glow](guide/effects.md#glow) ·
     [LUTs](guide/effects.md#luts) ·
     [Grain](guide/effects.md#grain)
 

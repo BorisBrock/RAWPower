@@ -313,11 +313,23 @@ fn each_slider_changes_only_its_own_value() {
             h.get_by_label("Color grading").click();
             h.run();
         } else if (BRIGHTNESSES..GRADING).contains(&i) {
-            h.get_by_label("Black and white").click();
+            h.get_by_label("Black & white").click();
             h.run();
             h.get_by_label("Convert to black and white").click();
             h.run();
         }
+        // Several tools of a tab have sliders with these names.
+        let search = match i {
+            DENOISE => "noisy",
+            SHARPENING => "blurry",
+            11 | 67 => "vignette",
+            GRAIN..=GRAIN_SIZE => "analog",
+            LUT_STRENGTH => "cube",
+            GLOW => "bloom",
+            _ => "",
+        };
+        h.state_mut().tools.search = search.to_owned();
+        h.run();
         let (center, right) = (center(&h, name), right(&h, name));
         drag(&mut h, center, right, Modifiers::NONE);
         h.state_mut().values[BLACK_WHITE] = 0.0;
@@ -389,10 +401,10 @@ fn search_understands_problems_and_opens_collapsed_tools() {
         // Only the sliders of this color.
         ("yellow", "Yellow hue", "Green hue"),
         ("skin", "Orange lightness", "Red lightness"),
-        ("noisy", "Strength", "Exposure"),
-        ("blurry", "Amount", "Strength"),
+        ("noisy", "Amount", "Exposure"),
+        ("blurry", "Amount", "Clarity"),
         // Collapsed by default.
-        ("corners", "Corners", "Exposure"),
+        ("corners", "Softness", "Exposure"),
         // Its sliders only appear when it is turned on.
         ("black and white", "Red", "Saturation"),
     ] {
@@ -409,7 +421,7 @@ fn search_understands_problems_and_opens_collapsed_tools() {
     h.state_mut().tools.search.clear();
     h.state_mut().tools.tab = Tab::Detail;
     h.run();
-    assert!(!has_slider(&h, "Corners"), "still collapsed");
+    assert!(!has_slider(&h, "Softness"), "still collapsed");
 }
 
 #[test]
@@ -418,7 +430,7 @@ fn black_and_white_keeps_its_values_while_it_is_off() {
     h.set_size(vec2(SIZE.x, 1600.0));
     h.run();
     open_tab(&mut h, "Color");
-    h.get_by_label("Black and white").click();
+    h.get_by_label("Black & white").click();
     h.run();
     assert!(!has_slider(&h, "Blue"));
     let note = "No effect in black and white";
@@ -439,19 +451,19 @@ fn black_and_white_keeps_its_values_while_it_is_off() {
     assert!(blue < -90.0, "{blue}");
 
     // Without the effect, the photo is in color, and these sliders work again.
-    h.get_by_label("Hide the effect of Black and white").click();
+    h.get_by_label("Hide the effect of Black & white").click();
     h.run();
     assert!(h.query_by_label(note).is_none());
-    h.get_by_label("Show the effect of Black and white").click();
+    h.get_by_label("Show the effect of Black & white").click();
     h.run();
 
     switch(&mut h);
     assert!(!has_slider(&h, "Blue"));
-    assert!(h.query_by_label("Reset all of Black and white").is_none());
+    assert!(h.query_by_label("Reset all of Black & white").is_none());
     switch(&mut h);
     assert_eq!(h.state().values[FILTER], 3.0);
     assert_eq!(h.state().values[BRIGHTNESSES + 5], blue);
-    h.get_by_label("Reset all of Black and white").click();
+    h.get_by_label("Reset all of Black & white").click();
     h.run();
     assert!(h.state().values == UNEDITED);
 }
@@ -491,16 +503,19 @@ fn layout_of_the_tools_is_kept() {
     assert!(has_slider(&h, "Temperature"));
     drop(h);
 
-    // A tool that had another name.
+    // Tools that had another name.
     fs::write(
         &file,
-        r#"{"open": {"Color": false}, "favorites": ["Color"]}"#,
+        r#"{"open": {"Color": false}, "favorites": ["Color", "Purple fringes"]}"#,
     )
     .unwrap();
     let mut h = start();
     open_tab(&mut h, "Color");
     assert!(has_slider(&h, "Temperature") && !has_slider(&h, "Vibrance"));
     let name = "Remove from favorites: Vibrance & saturation";
+    assert!(h.query_by_label(name).is_some());
+    open_tab(&mut h, "Detail");
+    let name = "Remove from favorites: Defringe";
     assert!(h.query_by_label(name).is_some());
     drop(h);
 
@@ -5073,7 +5088,11 @@ fn photos_that_cannot_be_denoised_say_why() {
     h.state_mut().values[DENOISE] = 100.0;
     h.run();
     h.get_by_label("Only works with RAW photos");
-    assert!(!has_slider(&h, "Strength"));
+    // Only the one of the sharpening.
+    assert_eq!(
+        h.get_all_by_role_and_label(Role::Slider, "Amount").count(),
+        1
+    );
     assert!(!h.state().needs_denoise());
 }
 
@@ -7714,11 +7733,15 @@ fn tools_change_only_the_selected_layer() {
     // The vignette belongs to the photo.
     open_tab(&mut h, "Effects");
     assert_eq!(h.get_all_by_label("For the whole photo").count(), 4);
-    let corners = track(&h, "Corners");
+    h.state_mut().tools.search = "vignette".to_owned();
+    h.run();
+    let corners = track(&h, "Amount");
     slow_click(&mut h, corners.lerp_inside(vec2(0.25, 0.5)));
     h.run();
     assert!(h.state().values[11] < -40.0);
     assert_eq!(layer_values(&h, id)[11], 0.0);
+    h.state_mut().tools.search.clear();
+    h.run();
 
     let at = row(&h, "Background");
     slow_click(&mut h, at);

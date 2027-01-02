@@ -11,7 +11,7 @@ The columns lean, as the camera pointed upwards. Without colors, their shape bec
 1.  **Set it upright.** Press ++r++, and click
     [Auto perspective](../guide/crop.md#correct-leaning-buildings). Press ++enter++ to finish.
 2.  **Remove the colors.** In the tab "Color", expand
-    [Black and white](../guide/color.md#black-and-white), and check "Convert to black and white".
+    [Black & white](../guide/color.md#black-and-white), and check "Convert to black and white".
 3.  **Darken the sky.** Choose the red filter there.
 4.  **Add some drama.** Drag "Contrast" in the tab "Light" to +20, and "Clarity" in the tab "Detail"
     to +20.

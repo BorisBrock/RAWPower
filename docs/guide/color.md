@@ -12,7 +12,7 @@ end. Point at the name of a tool to see what it is for.
 | [Vibrance & saturation](#vibrance-and-saturation) | How strong all colors are | The photo looks pale |
 | [Color mixer](#color-mixer) | One of eight basic colors | A deeper blue for the sky |
 | [Color editor](#color-editor) | Exactly the colors you pick | Another color for a jacket |
-| [Black and white](#black-and-white) | Removes all colors | Portraits, dramatic skies |
+| [Black & white](#black-and-white) | Removes all colors | Portraits, dramatic skies |
 | [Color grading](#color-grading) | Tints dark, medium and bright areas | A warm evening mood, the look of a movie |
 
 You rarely need all of them. For many photos, the first two are enough.
@@ -234,7 +234,7 @@ If ranges overlap, their changes add up. The order does not matter.
     make the range wide enough for all of the jacket, also its folds. Reduce the
     smoothness if other colors change, too.
 
-## Black and white
+## Black & white { #black-and-white }
 
 Turns the photo into a black and white one. You decide how bright each color becomes.
 
@@ -252,7 +252,7 @@ Turns the photo into a black and white one. You decide how bright each color bec
 <figcaption>Left: original. Middle: red filter. Right: blue filter.</figcaption>
 </figure>
 
-1.  Expand "Black and white" and check "Convert to black and white".
+1.  Expand "Black & white" and check "Convert to black and white".
 2.  Choose a filter. It works like colored glass in front of black and white film: its
     own color becomes brighter, and the opposite ones become darker.
 3.  Drag the sliders to make single colors brighter or darker.

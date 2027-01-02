@@ -3205,7 +3205,7 @@ impl App {
         let (enabled, hint) = match button {
             EditButton::Crop => (
                 self.photo_size().is_some(),
-                format!("Crop and straighten ({})", CROP.name()),
+                format!("Crop & straighten ({})", CROP.name()),
             ),
             EditButton::Retouch => (
                 self.photo_size().is_some(),

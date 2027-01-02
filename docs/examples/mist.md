@@ -8,7 +8,7 @@ Mist makes everything pale. The mountain should stand out, without losing the mo
 <figcaption>Left: original. Right: after these steps.</figcaption>
 </figure>
 
-1.  **Clear the view.** In the tab "Detail", drag [Remove haze](../guide/detail.md#remove-haze) to +70.
+1.  **Clear the view.** In the tab "Detail", drag [Dehaze](../guide/detail.md#remove-haze) to +70.
 2.  **Bring back the shore.** Removing haze makes photos darker. In the tab "Light", drag
     [Shadows](../guide/light.md#shadows) to +30.
 3.  **Freshen up the colors.** In the tab "Color", drag
@@ -20,4 +20,4 @@ The numbers fit this photo. For yours, use them as a starting point.
 ## Good to know
 
 - To keep more of the mist, stay below 40.
-- For even more mist, drag "Remove haze" to the left.
+- For even more mist, drag "Dehaze" to the left.

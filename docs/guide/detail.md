@@ -3,12 +3,12 @@
 Fine structures, haze, sharpness and noise: these tools are in the tab "Detail".
 
 - [Texture](#bring-out-or-smooth-texture) changes the finest details, such as hair or pores.
-- [Smooth skin](#smooth-skin) evens out blotches and softens wrinkles, but keeps the pores.
 - [Clarity](#add-clarity) gives larger structures more contrast, such as clouds or stone.
-- [Remove haze](#remove-haze) clears the distance.
-- [Sharpening](#sharpen) makes edges crisp.
-- [Purple fringes](#remove-purple-fringes) removes purple seams along bright edges.
+- [Dehaze](#remove-haze) clears the distance.
 - [Noise reduction](#remove-noise) cleans up photos taken in dim light.
+- [Sharpening](#sharpen) makes edges crisp.
+- [Defringe](#remove-purple-fringes) removes purple seams along bright edges.
+- [Skin smoothing](#smooth-skin) evens out blotches and softens wrinkles, but keeps the pores.
 
 "Retouch" is there as well, and has its own page: [Remove spots and objects](retouch.md).
 
@@ -17,10 +17,10 @@ Remove noise first, as the other tools make it more visible.
 ## Bring out or smooth texture
 
 "Texture" changes only fine details, such as pores, hair, fabric or bark. Larger shapes
-stay as they are. You find it in the tool "Clarity & haze".
+stay as they are. You find it in the tool "Texture, clarity & haze".
 
 - **To the right:** fine details stand out more. Often, 20 to 50 is enough.
-- **To the left:** they become smoother, for example fabric. For skin, use [Smooth skin](#smooth-skin).
+- **To the left:** they become smoother, for example fabric. For skin, use [Skin smoothing](#smooth-skin).
 
 <figure class="rp-compare" markdown>
 ![A lizard with smooth skin](../images/edit/texture-less.webp){ width="800" height="533" loading="lazy" }
@@ -30,35 +30,6 @@ stay as they are. You find it in the tool "Clarity & haze".
 </figure>
 
 Zoom to 100% to judge it, as fine details are hardly visible when the whole photo is shown.
-
-## Smooth skin
-
-"Smooth skin" makes blotches, small shadows and redness weaker. Pores and the shape of the
-face stay, so it still looks like skin. Wrinkles have [their own slider](#soften-wrinkles).
-
-1.  Add a layer with [Skin auto-detection](layers.md#select-skin). The eyes, the mouth and the hair
-    stay as they are.
-2.  Open "Smooth skin" in the tab "Detail", and drag "Smoothness" to the right. Start with 50.
-
-- **"Face size"** is set by the app. Change it only if you have painted the mask yourself, or if large
-  blotches stay: drag it to the right for a larger face.
-- **Single pimples** become weaker, but do not disappear. [Remove them](retouch.md#remove-pimples) first.
-- **A red nose or cheeks:** [even out the color](color.md#even-out-skin) as well.
-- **A beard** counts as skin. Erase it with the brush.
-
-### Soften wrinkles
-
-"Soften wrinkles" makes lines and folds in a face less deep. They never disappear completely, and the
-pores stay, so the person still looks like themselves.
-
-1.  Add a layer with [Skin auto-detection](layers.md#select-skin), and choose one person.
-2.  Open "Smooth skin" in the tab "Detail", and drag "Soften wrinkles" to the right. Start with 50.
-
-- **Only the face** changes. To soften lines on the neck or hands, turn off "Face" in the settings of the
-  layer.
-- **With "Everyone",** the area between the faces may change, too. Use one layer per person instead.
-- **Hair in the face** may get a little brighter. Erase it with the brush if you can see it.
-- **Dark circles** need [Brighten eyes](layers.md#brighten-eyes).
 
 ## Add clarity
 
@@ -80,14 +51,14 @@ they make it more visible.
 
 ## Remove haze
 
-"Remove haze" brings back contrast and colors in photos with fog, mist or hazy
+"Dehaze" brings back contrast and colors in photos with fog, mist or hazy
 mountains. Drag it to the right until the distance looks clear. To the left, it
 adds haze.
 
 <figure class="rp-compare rp-tall" markdown>
 ![A mountain behind pale mist](../images/edit/haze-before.webp){ width="800" height="1200" loading="lazy" }
 ![The mountain with clear edges and deeper colors](../images/edit/haze-after.webp){ width="800" height="1200" loading="lazy" }
-<figcaption>Left: original. Right: Remove haze +70.</figcaption>
+<figcaption>Left: original. Right: Dehaze +70.</figcaption>
 </figure>
 
 **Good to know**
@@ -97,6 +68,43 @@ adds haze.
 - High values can make a blue sky look unnatural, or uneven next to trees.
 - Dust on the sensor becomes more visible in the sky.
 - It always considers the whole photo, so cropping does not change the effect.
+
+## Remove noise
+
+Photos taken in dim light often look grainy. A neural network removes this noise
+and keeps the details.
+
+<figure class="rp-compare" markdown>
+![The head of an egret, full of colored noise](../images/edit/egret-before.webp){ width="800" height="534" loading="lazy" }
+![The same egret, clean and with fine feathers](../images/edit/egret-after.webp){ width="800" height="534" loading="lazy" }
+<figcaption>A part of a photo at ISO 8000. Left: original. Right: with noise reduction.</figcaption>
+</figure>
+
+1.  Open a RAW photo and click "Denoise".
+2.  The first time, the app asks before it downloads the network (117 MB). Click
+    "Download".
+3.  Go on editing while it works. A 24-megapixel photo takes about 15 seconds on
+    a Radeon 880M, a graphics card for laptops.
+4.  Zoom to 100%, and lower "Amount" if the photo looks too smooth.
+
+The slider reacts at once, as the photo is only denoised once. The result is kept
+on your disk, so the photo also opens quickly next time.
+
+!!! info "Your photos stay with you"
+
+    Only the network is downloaded, from huggingface.co. The work happens on your
+    computer, and your photos are never uploaded.
+
+**Good to know**
+
+- It only works with RAW photos, not with JPEGs.
+- If the app says "Takes longer, as the graphics card does not support it", the
+  processor does the work. This takes a few times longer.
+- Denoised photos use up to 4 GB of disk space. You can delete them in the
+  [settings](../reference/settings.md#storage).
+- The network is [Okeinla 1.0](https://github.com/AyedaOk/okeinla), which has its
+  own license, the GPL 3.0.
+
 ## Sharpen
 
 RAW photos are a little soft, as the camera does not sharpen them like its JPEGs. So they start with
@@ -127,7 +135,7 @@ Many lenses leave a purple or blue seam where something dark is in front of some
 such as branches against the sky. It is strongest with a wide open aperture, such as f/1.4.
 
 1.  Zoom to 100% and look at such an edge.
-2.  Drag "Remove purple" in the tool "Purple fringes" to the right, until the seam is gone.
+2.  Drag "Purple" in the tool "Defringe" to the right, until the seam is gone.
 
 **Good to know**
 
@@ -138,38 +146,31 @@ such as branches against the sky. It is strongest with a wide open aperture, suc
 - Very wide fringes only get weaker.
 - Green edges stay. Those near the corners are often corrected by the [lens correction](lens.md).
 
-## Remove noise
+## Smooth skin
 
-Photos taken in dim light often look grainy. A neural network removes this noise
-and keeps the details.
+"Skin smoothing" makes blotches, small shadows and redness weaker. Pores and the shape of the
+face stay, so it still looks like skin. Wrinkles have [their own slider](#soften-wrinkles).
 
-<figure class="rp-compare" markdown>
-![The head of an egret, full of colored noise](../images/edit/egret-before.webp){ width="800" height="534" loading="lazy" }
-![The same egret, clean and with fine feathers](../images/edit/egret-after.webp){ width="800" height="534" loading="lazy" }
-<figcaption>A part of a photo at ISO 8000. Left: original. Right: with noise reduction.</figcaption>
-</figure>
+1.  Add a layer with [Skin auto-detection](layers.md#select-skin). The eyes, the mouth and the hair
+    stay as they are.
+2.  Open "Skin smoothing" in the tab "Detail", and drag "Smoothness" to the right. Start with 50.
 
-1.  Open a RAW photo and click "Denoise".
-2.  The first time, the app asks before it downloads the network (117 MB). Click
-    "Download".
-3.  Go on editing while it works. A 24-megapixel photo takes about 15 seconds on
-    a Radeon 880M, a graphics card for laptops.
-4.  Zoom to 100%, and lower "Strength" if the photo looks too smooth.
+- **"Face size"** is set by the app. Change it only if you have painted the mask yourself, or if large
+  blotches stay: drag it to the right for a larger face.
+- **Single pimples** become weaker, but do not disappear. [Remove them](retouch.md#remove-pimples) first.
+- **A red nose or cheeks:** [even out the color](color.md#even-out-skin) as well.
+- **A beard** counts as skin. Erase it with the brush.
 
-The slider reacts at once, as the photo is only denoised once. The result is kept
-on your disk, so the photo also opens quickly next time.
+### Soften wrinkles
 
-!!! info "Your photos stay with you"
+"Soften wrinkles" makes lines and folds in a face less deep. They never disappear completely, and the
+pores stay, so the person still looks like themselves.
 
-    Only the network is downloaded, from huggingface.co. The work happens on your
-    computer, and your photos are never uploaded.
+1.  Add a layer with [Skin auto-detection](layers.md#select-skin), and choose one person.
+2.  Open "Skin smoothing" in the tab "Detail", and drag "Soften wrinkles" to the right. Start with 50.
 
-**Good to know**
-
-- It only works with RAW photos, not with JPEGs.
-- If the app says "Takes longer, as the graphics card does not support it", the
-  processor does the work. This takes a few times longer.
-- Denoised photos use up to 4 GB of disk space. You can delete them in the
-  [settings](../reference/settings.md#storage).
-- The network is [Okeinla 1.0](https://github.com/AyedaOk/okeinla), which has its
-  own license, the GPL 3.0.
+- **Only the face** changes. To soften lines on the neck or hands, turn off "Face" in the settings of the
+  layer.
+- **With "Everyone",** the area between the faces may change, too. Use one layer per person instead.
+- **Hair in the face** may get a little brighter. Erase it with the brush if you can see it.
+- **Dark circles** need [Brighten eyes](layers.md#brighten-eyes).

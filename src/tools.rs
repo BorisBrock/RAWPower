@@ -549,7 +549,7 @@ pub const SETTINGS: [Setting; 80] = [
     Setting::percent("saturation", "Saturation", "vibrance").track(&GRAY_TO_COLORFUL),
     Setting::percent("whites", "Whites", "white point bright"),
     Setting::percent("blacks", "Blacks", "black point dark"),
-    Setting::percent("vignette", "Corners", ""),
+    Setting::percent("vignette", "Amount", "strength"),
     Setting::switch("distortion_off", "Distortion", "barrel pincushion bent"),
     Setting::switch("corners_off", "Dark corners", "vignetting vignette"),
     Setting::switch(
@@ -557,7 +557,7 @@ pub const SETTINGS: [Setting; 80] = [
         "Color fringes",
         "colour purple green edges ca",
     ),
-    Setting::amount("denoise", "Strength", "amount"),
+    Setting::amount("denoise", "Amount", "strength"),
     Setting::hue("red_hue", "Red hue", "lips", 0),
     Setting::chroma("red_saturation", "Red saturation", "lips", 0),
     Setting::lightness("red_lightness", "Red lightness", "lips", 0),
@@ -607,9 +607,9 @@ pub const SETTINGS: [Setting; 80] = [
         7,
     ),
     Setting::lightness("magenta_lightness", "Magenta lightness", "pink flowers", 7),
-    Setting::amount("sharpening", "Amount", ""),
+    Setting::amount("sharpening", "Amount", "strength"),
     Setting::percent("clarity", "Clarity", "flat dull soft skin"),
-    Setting::percent("dehaze", "Remove haze", "add flat dull"),
+    Setting::percent("dehaze", "Dehaze", "remove add flat dull"),
     Setting::effect("black_white", "Convert to black and white", ""),
     Setting::choice("black_white_filter", "Filter", FILTERS.len()),
     Setting::brightness("black_white_red", "lips", 0),
@@ -648,16 +648,16 @@ pub const SETTINGS: [Setting; 80] = [
     Setting::percent("grading_balance", "Balance", ""),
     Setting::percent("vignette_size", "Size", "midpoint"),
     Setting::percent("vignette_softness", "Softness", "feather edge"),
-    Setting::amount("grain", "Amount", ""),
-    Setting::percent("grain_size", "Coarseness", "size fine"),
-    Setting::amount("lut_strength", "Strength", "opacity intensity"),
+    Setting::amount("grain", "Amount", "strength"),
+    Setting::percent("grain_size", "Size", "coarseness fine"),
+    Setting::amount("lut_strength", "Amount", "strength opacity intensity"),
     Setting::percent(
         "texture",
         "Texture",
         "skin smooth soft pores wrinkles fine details",
     ),
-    Setting::amount("glow", "Intensity", ""),
-    Setting::amount("tone_mapping", "Strength", "compress range"),
+    Setting::amount("glow", "Amount", "strength intensity"),
+    Setting::amount("tone_mapping", "Amount", "strength compress range"),
     Setting::percent("tone_mapping_detail", "Details", "local contrast structure"),
     Setting::amount(
         "smoothness",
@@ -672,8 +672,8 @@ pub const SETTINGS: [Setting; 80] = [
     ),
     Setting::amount(
         "defringe",
-        "Remove purple",
-        "fringing chromatic aberration ca violet halo edges branches",
+        "Purple",
+        "remove fringing chromatic aberration ca violet halo edges branches",
     ),
 ];
 
@@ -1006,7 +1006,13 @@ const COLOR_EDITOR: &str = "Color editor";
 const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// Tools that had another name in earlier versions, which may be in the file with the
 /// layout of the panel.
-const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
+const RENAMED: [(&str, &str); 5] = [
+    ("Color", VIBRANCE_AND_SATURATION),
+    ("Black and white", "Black & white"),
+    ("Clarity & haze", "Texture, clarity & haze"),
+    ("Smooth skin", "Skin smoothing"),
+    ("Purple fringes", "Defringe"),
+];
 
 const TOOLS: [Tool; 25] = [
     Tool::new(
@@ -1019,14 +1025,6 @@ const TOOLS: [Tool; 25] = [
         ]),
     ),
     Tool::new(
-        "Tone mapping",
-        Tab::Light,
-        false,
-        "hdr dynamic range compress contrast bright dark merge",
-        Content::Settings(&[TONE_MAPPING, TONE_DETAIL]),
-    )
-    .hint("Makes very bright and very dark areas visible at the same time"),
-    Tool::new(
         "Tone curve",
         Tab::Light,
         false,
@@ -1034,6 +1032,14 @@ const TOOLS: [Tool; 25] = [
         "gradation contrast s-curve points channels matte faded levels",
         Content::Curve,
     ),
+    Tool::new(
+        "Tone mapping",
+        Tab::Light,
+        false,
+        "hdr dynamic range compress contrast bright dark merge",
+        Content::Settings(&[TONE_MAPPING, TONE_DETAIL]),
+    )
+    .hint("Makes very bright and very dark areas visible at the same time"),
     // First what is wrong with all colors, then with some of them, and then the look.
     Tool::new(
         WHITE_BALANCE,
@@ -1069,10 +1075,10 @@ const TOOLS: [Tool; 25] = [
     )
     .hint("Changes exactly the colors that you pick in the photo"),
     Tool::new(
-        "Black and white",
+        "Black & white",
         Tab::Color,
         false,
-        "b&w bw monochrome grayscale greyscale gray grey film",
+        "and b&w bw monochrome grayscale greyscale gray grey film",
         Content::BlackWhite(&BLACK_WHITE_SETTINGS),
     )
     .hint("Removes the colors, and controls how bright each one becomes"),
@@ -1085,36 +1091,11 @@ const TOOLS: [Tool; 25] = [
     )
     .hint("Gives the photo a look, by tinting its shadows, midtones and highlights"),
     Tool::new(
-        "Clarity & haze",
+        "Texture, clarity & haze",
         Tab::Detail,
         true,
         "dehaze fog mist local contrast structure",
         Content::Settings(&[TEXTURE, CLARITY, DEHAZE]),
-    ),
-    Tool::new(
-        "Smooth skin",
-        Tab::Detail,
-        true,
-        "face portrait retouch beauty blemish pimple redness complexion",
-        Content::Settings(&[SMOOTHNESS, WRINKLES, SMOOTH_SIZE]),
-    )
-    .hint("Evens out blotches and softens wrinkles, but keeps pores. Best in a layer for skin"),
-    Tool::new(
-        "Sharpening",
-        Tab::Detail,
-        true,
-        "sharpness blurry soft",
-        Content::Settings(&[SHARPENING]),
-    ),
-    Tool::new(
-        "Purple fringes",
-        Tab::Detail,
-        true,
-        "defringe fringing chromatic aberration ca violet color halo edges lens",
-        Content::Settings(&[DEFRINGE]),
-    )
-    .hint(
-        "Removes purple seams next to something very bright, such as branches in front of the sky",
     ),
     Tool::new(
         "Noise reduction",
@@ -1124,6 +1105,23 @@ const TOOLS: [Tool; 25] = [
         Content::Denoise(&[DENOISE]),
     ),
     Tool::new(
+        "Sharpening",
+        Tab::Detail,
+        true,
+        "sharpness blurry soft",
+        Content::Settings(&[SHARPENING]),
+    ),
+    Tool::new(
+        "Defringe",
+        Tab::Detail,
+        true,
+        "purple fringes fringing chromatic aberration ca violet color halo edges lens",
+        Content::Settings(&[DEFRINGE]),
+    )
+    .hint(
+        "Removes purple seams next to something very bright, such as branches in front of the sky",
+    ),
+    Tool::new(
         "Retouch",
         Tab::Detail,
         true,
@@ -1131,7 +1129,21 @@ const TOOLS: [Tool; 25] = [
          heal healing clone copy sensor dirt",
         Content::Retouch,
     ),
-    // In the order in which they are applied.
+    Tool::new(
+        "Skin smoothing",
+        Tab::Detail,
+        true,
+        "face portrait retouch beauty blemish pimple redness complexion",
+        Content::Settings(&[SMOOTHNESS, WRINKLES, SMOOTH_SIZE]),
+    )
+    .hint("Evens out blotches and softens wrinkles, but keeps pores. Best in a layer for skin"),
+    Tool::new(
+        "Vignette",
+        Tab::Effects,
+        true,
+        "dark corners edges",
+        Content::Settings(&[VIGNETTE, VIGNETTE_SIZE, VIGNETTE_SOFTNESS]),
+    ),
     Tool::new(
         "Glow",
         Tab::Effects,
@@ -1140,13 +1152,6 @@ const TOOLS: [Tool; 25] = [
         Content::Settings(&[GLOW]),
     )
     .hint("Lets lamps and other bright areas shine onto what is around them"),
-    Tool::new(
-        "Vignette",
-        Tab::Effects,
-        true,
-        "dark corners edges",
-        Content::Settings(&[VIGNETTE, VIGNETTE_SIZE, VIGNETTE_SOFTNESS]),
-    ),
     Tool::new(
         "LUT",
         Tab::Effects,
@@ -1171,18 +1176,18 @@ const TOOLS: [Tool; 25] = [
         Content::Crop,
     ),
     Tool::new(
-        "Lens correction",
-        Tab::Shape,
-        true,
-        "optics chromatic aberration profile lensfun",
-        Content::Lens(&[DISTORTION_OFF, CORNERS_OFF, FRINGES_OFF]),
-    ),
-    Tool::new(
         "Perspective",
         Tab::Shape,
         false,
         "keystone transform falling leaning lines buildings upright guides horizontal vertical",
         Content::Perspective,
+    ),
+    Tool::new(
+        "Lens correction",
+        Tab::Shape,
+        true,
+        "optics chromatic aberration profile lensfun",
+        Content::Lens(&[DISTORTION_OFF, CORNERS_OFF, FRINGES_OFF]),
     ),
     Tool::new(
         "Camera & exposure",
@@ -2517,7 +2522,7 @@ fn crop_content(ui: &mut Ui, photo: &PanelPhoto) -> bool {
         };
         ui.label(RichText::new(text).color(theme::text_dim()));
     }
-    let button = Button::new("Crop and straighten…");
+    let button = Button::new("Crop & straighten…");
     ui.add_enabled(photo.size.is_some(), button)
         .on_hover_text("R")
         .clicked()
