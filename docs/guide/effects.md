@@ -40,7 +40,7 @@ in its own color.
 <figcaption>Left: original. Right: Glow with an amount of 70.</figcaption>
 </figure>
 
-Drag "Amount" to the right for more. 20 to 40 is subtle, and more gives a dreamy look.
+Expand "Glow", and drag "Amount" to the right for more. 20 to 40 is subtle, and more gives a dreamy look.
 
 - It suits lamps at night, neon signs, candles, and the sun behind trees.
 - Dark areas far from any light keep their contrast, and even areas such as the sky do not get
@@ -54,7 +54,7 @@ For a soft look without shining lights, move [clarity](detail.md#add-clarity) to
 A LUT gives the photo a look, for example that of a film. It turns each color into another one.
 Raw Power comes with some looks, and you can import more.
 
-1.  Point at a name in the list to see its look in the photo.
+1.  Expand "LUT", and point at a name in the list to see its look in the photo.
 2.  Click the name to use it, and choose how strong it is with "Amount". Click "None" to
     remove it.
 
@@ -122,7 +122,7 @@ exposure and the white balance first.
 
 ### Import LUTs
 
-Click "Import LUTs…" and choose one or more files. They appear below the looks of the app. There
+Expand "LUT", click "Import LUTs…" and choose one or more files. They appear below the looks of the app. There
 are two kinds:
 
 - **`.cube` files,** which most apps use. They have to be 3D LUTs.
@@ -149,6 +149,7 @@ appears without it, and cannot be exported. The looks of the app are always ther
 ## Grain
 
 Makes the photo look like film. Bright and dark areas get less of it than the midtones.
+Expand "Grain" to see its sliders.
 
 <figure class="rp-compare" markdown>
 ![A part of a smooth cloud](../images/edit/grain-before.webp){ width="800" height="533" loading="lazy" }

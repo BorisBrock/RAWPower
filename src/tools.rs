@@ -920,7 +920,8 @@ struct Tool {
     /// Further words the search finds all of it by, in lower case.
     keywords: &'static str,
     tab: Tab,
-    /// Whether it is expanded until the user changes that.
+    /// Whether it is expanded until the user changes that. Only if most photos need it,
+    /// or if it is just a short text and a button.
     open: bool,
     content: Content,
     /// What it is for, if the name does not say it all. Shown when pointing at it.
@@ -1198,7 +1199,7 @@ const TOOLS: [Tool; 25] = [
     Tool::new(
         "Defringe",
         Tab::Detail,
-        true,
+        false,
         "purple fringes fringing chromatic aberration ca violet color halo edges lens",
         Content::Settings(&[DEFRINGE]),
     )
@@ -1216,7 +1217,7 @@ const TOOLS: [Tool; 25] = [
     Tool::new(
         "Skin smoothing",
         Tab::Detail,
-        true,
+        false,
         "face portrait retouch beauty blemish pimple redness complexion",
         Content::Skin(&[DARK_CIRCLES, SMOOTHNESS, REDNESS, WRINKLES]),
     )
@@ -1231,7 +1232,7 @@ const TOOLS: [Tool; 25] = [
     Tool::new(
         "Glow",
         Tab::Effects,
-        true,
+        false,
         "bloom mist diffusion dreamy soft halo lights lamps night neon orton",
         Content::Settings(&[GLOW]),
     )
@@ -1239,7 +1240,7 @@ const TOOLS: [Tool; 25] = [
     Tool::new(
         "LUT",
         Tab::Effects,
-        true,
+        false,
         "look film preset profile cube lookup table color colour grading",
         Content::Lut(&[LUT_STRENGTH]),
     )
@@ -1247,7 +1248,7 @@ const TOOLS: [Tool; 25] = [
     Tool::new(
         "Grain",
         Tab::Effects,
-        true,
+        false,
         "film analog texture",
         Content::Settings(&[GRAIN, GRAIN_SIZE]),
     )

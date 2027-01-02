@@ -145,7 +145,7 @@ Many lenses leave a purple or blue seam where something dark is in front of some
 such as branches against the sky. It is strongest with a wide open aperture, such as f/1.4.
 
 1.  Zoom to 100% and look at such an edge.
-2.  Drag "Purple" in the tool "Defringe" to the right, until the seam is gone.
+2.  Expand "Defringe" in the tab "Detail", and drag "Purple" to the right, until the seam is gone.
 
 **Good to know**
 

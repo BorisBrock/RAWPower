@@ -301,7 +301,10 @@ fn each_slider_changes_only_its_own_value() {
         if [SMOOTHNESS, WRINKLES, REDNESS, DARK_CIRCLES].contains(&i) {
             // Without a layer for skin, they are only shown if they are used.
             h.state_mut().values[i] = 1.0;
-            h.run();
+            expand(&mut h, &["Skin smoothing"]);
+        }
+        if i == DEFRINGE {
+            expand(&mut h, &["Defringe"]);
         }
         if i == LUT_STRENGTH {
             h.state_mut().values.lut = LutName::new("Film");
@@ -361,6 +364,7 @@ fn skin_smoothing_asks_for_a_layer_with_skin() {
     h.set_size(vec2(SIZE.x, 1700.0));
     h.get_by_label("Detail").click();
     h.run();
+    expand(&mut h, &["Skin smoothing"]);
     let has_slider = |h: &Harness<'_, App>| {
         h.query_by_role_and_label(Role::Slider, "Smoothness")
             .is_some()
@@ -471,6 +475,14 @@ fn has_slider(h: &Harness<'_, App>, name: &str) -> bool {
 fn open_tab(h: &mut Harness<'_, App>, name: &str) {
     h.get_by_label(name).click();
     h.run();
+}
+
+/// Expands tools that are collapsed by default.
+fn expand(h: &mut Harness<'_, App>, tools: &[&str]) {
+    for tool in tools {
+        h.get_by_label(tool).click();
+        h.run_steps(5);
+    }
 }
 
 #[test]
@@ -1908,6 +1920,8 @@ fn swiping_scrolls_the_tools_and_glides_on() {
     h.set_size(vec2(SIZE.x, 690.0));
     h.state_mut().tools.tab = Tab::Effects;
     h.run_steps(5);
+    // From the last one, as they push those below them out of view.
+    expand(&mut h, &["Grain", "LUT", "Glow"]);
     let top = |h: &Harness<'_, App>, name| h.get_by_label(name).rect().top();
 
     // The list of LUTs scrolls by itself, and the tools stay.
@@ -8012,6 +8026,7 @@ fn tools_change_only_the_selected_layer() {
 
     // The vignette belongs to the photo.
     open_tab(&mut h, "Effects");
+    expand(&mut h, &["Grain", "LUT", "Glow"]);
     assert_eq!(h.get_all_by_label("For the whole photo").count(), 4);
     h.state_mut().tools.search = "vignette".to_owned();
     h.run();
@@ -11424,6 +11439,7 @@ fn import_lut(h: &mut Harness<'_, App>, folder: &Folder, name: &str) {
     });
     h.state_mut().tools.tab = Tab::Effects;
     h.run_steps(5);
+    expand(h, &["LUT"]);
 }
 
 #[test]

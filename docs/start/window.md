@@ -61,7 +61,8 @@ these buttons.
 
 ![The tab Light with the tool Tone](../images/light-tab.webp){ .rp-shot .rp-side width="378" }
 
-- **Collapse or expand** a tool by clicking its name.
+- **Collapse or expand** a tool by clicking its name. At first, only the
+  tools that most photos need are expanded.
 - **Add it to your favorites** with its star. They are in the first tab.
 - **Reset the whole tool** with the round arrow next to the star. It appears
   once you have changed something.

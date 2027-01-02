@@ -13,7 +13,8 @@ The bridge disappears in the dark. It should shine, and the sky should stay dark
 2.  **Make the night blue.** In the tab "Color", drag
     [Temperature](../guide/color.md#white-balance) to -15, and
     [Vibrance](../guide/color.md#vibrance-and-saturation) to +30.
-3.  **Let the lamps shine.** In the tab "Effects", drag [Glow](../guide/effects.md#glow) to 50.
+3.  **Let the lamps shine.** In the tab "Effects", expand
+    [Glow](../guide/effects.md#glow), and drag "Amount" to 50.
 
 The numbers fit this photo. For yours, use them as a starting point.
 
