@@ -4173,6 +4173,41 @@ fn smoothness_stays_inside_the_mask() {
 }
 
 #[test]
+#[ignore]
+fn smoothness_stays_inside_a_mask_of_colors() {
+    let renderer = renderer();
+    let (skin, wall) = ([0.3, 0.15, 0.08], [0.02, 0.05, 0.2]);
+    let photo = Photo {
+        pixels: (0..600 * 400)
+            .map(|i| if i % 600 < 300 { skin } else { wall })
+            .collect(),
+        ..test_photo(Orientation::Normal)
+    };
+    let photo = renderer.upload(&photo).unwrap();
+    let mut stack = crate::layers::Stack::from(UNEDITED);
+    let shape = color_mask(&[skin], Strokes::default());
+    let id = stack.layers.add(shape).unwrap();
+    let pixels = |stack: &crate::layers::Stack| {
+        let picture = renderer.export(&photo, FULL, uncropped, stack).unwrap();
+        picture.pixels[200 * 600..][..600].to_vec()
+    };
+    let before = pixels(&stack);
+    stack.layers.change(id, |layer| {
+        layer.values[SMOOTHNESS] = 100.0;
+        layer.values[WRINKLES] = 100.0;
+        layer.values[SMOOTH_SIZE] = 100.0;
+    });
+    let after = pixels(&stack);
+    for (x, (before, after)) in before.iter().zip(&after).enumerate() {
+        // Only a little of the wall shines in, where both colors are mixed in the smaller copies.
+        let limit = if x < 300 { 0.02 } else { 0.002 };
+        let change = (0..3).map(|i| (before[i] - after[i]).abs());
+        let change = change.fold(0.0, f32::max);
+        assert!(change < limit, "{x}: {change}");
+    }
+}
+
+#[test]
 fn the_face_sets_the_size_of_smoothness() {
     use crate::tools::smooth_size;
     let sizes = [0.25, 2.0, 0.03125, 0.0, 9.0].map(smooth_size);

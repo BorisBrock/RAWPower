@@ -162,6 +162,10 @@ impl ColorEdit {
             hue_shift: 0.0,
             saturation_shift: 0.0,
             lightness: 0.0,
+            even_hue: 0.0,
+            even_saturation: 0.0,
+            even_lightness: 0.0,
+            light: 0.0,
             ..self.limited()
         }
     }
