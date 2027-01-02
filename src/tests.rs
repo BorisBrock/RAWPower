@@ -9,8 +9,8 @@ use std::{
 };
 
 use eframe::egui::{
-    Event, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2, ViewportId,
-    accesskit::Role, containers::panel::PanelState, pos2, vec2,
+    CursorIcon, Event, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, Vec2,
+    ViewportId, accesskit::Role, containers::panel::PanelState, pos2, vec2,
 };
 use egui_kittest::{
     Harness,
@@ -8401,6 +8401,36 @@ fn the_photo_can_be_moved_and_the_brush_resized_while_painting() {
     paint(&mut h, [0.5, 0.5], [0.4, 0.4], Modifiers::NONE);
     assert_ne!(h.state().view, view);
     assert!(strokes(&h, id).is_empty());
+}
+
+#[test]
+#[ignore]
+fn the_cursor_is_a_hand_while_the_photo_is_moved() {
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let at = canvas(&h).center();
+    let cursors = |h: &mut Harness<'_, App>| {
+        h.hover_at(at);
+        h.step();
+        [true, false].map(|pressed| {
+            button(h, at, pressed, Modifiers::NONE);
+            h.output().platform_output.cursor_icon
+        })
+    };
+    // There is nothing to move while all of it is visible.
+    assert_eq!(cursors(&mut h), [CursorIcon::Default; 2]);
+    h.state_mut().view.set_zoom(1.5);
+    h.run();
+    let moving = [CursorIcon::Grabbing, CursorIcon::Default];
+    assert_eq!(cursors(&mut h), moving);
+
+    // A brush paints, unless the space bar is held.
+    brush_layer(&mut h);
+    h.state_mut().view.set_zoom(1.5);
+    h.run();
+    assert_eq!(cursors(&mut h), [CursorIcon::None; 2]);
+    h.key_down(Key::Space);
+    h.step();
+    assert_eq!(cursors(&mut h), [CursorIcon::Grabbing, CursorIcon::Grab]);
 }
 
 #[test]

@@ -7,7 +7,7 @@
 | To | Do this |
 |---|---|
 | Zoom | Turn the mouse wheel, or swipe with two fingers or pinch on a touchpad |
-| Move | Drag the photo |
+| Move | Drag the photo. The mouse pointer becomes a hand |
 | Switch between the whole photo and 100% | Double-click |
 | See the whole photo | ++ctrl+0++ |
 | See it at 100% | ++ctrl+1++ |

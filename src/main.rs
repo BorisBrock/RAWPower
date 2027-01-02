@@ -3539,6 +3539,14 @@ impl App {
                             color_editor::paint_picker(ui, at, color);
                         }
                     }
+                    // After the tools, which set their own. A click may still pick a color.
+                    let held = match self.picking {
+                        Some(_) => response.dragged(),
+                        None => response.is_pointer_button_down_on(),
+                    };
+                    if held && controls.drag && !self.view.shows_all() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    }
                 }
                 if self.crop_tool.is_none() && !retouching {
                     let is_open = self.tools.shows_navigator();
