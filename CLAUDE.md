@@ -11,7 +11,7 @@ to trust the change.
    `cargo test histogram`, or `cargo test -- --ignored histogram` for those that need a GPU.
 2. **Once, at the end:** `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and
    `cargo test` (under a minute). CI runs the same.
-3. **Do not run all GPU tests** (`cargo test -- --ignored`) by default: they take 2.5 minutes at
+3. **Do not run all GPU tests** (`cargo test -- --ignored`) by default: they take 3 minutes at
    full load. Run those related to the change. Only if it affects drawing in general
    (`gpu.rs`, `develop.wgsl`), run all of them, once, at the end.
 4. **Release builds** (`--release`) only to measure speed, and at most once per change. They keep

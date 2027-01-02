@@ -54,6 +54,13 @@ lto = "thin"
 [profile.release.package.raw-power-demosaic]
 codegen-units = 1 # A fifth faster.
 
+# Each test that draws measures its photos and compiles the shader, which takes ten times as
+# long without optimisation.
+[profile.test]
+opt-level = 1
+[profile.dev.package.naga]
+opt-level = 3
+
 # Decoding and writing photos is far too slow without optimisation, even while developing.
 [profile.dev.package.rawler]
 opt-level = 3
