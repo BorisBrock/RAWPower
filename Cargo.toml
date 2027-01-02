@@ -15,7 +15,7 @@ dirs = "6"
 flate2 = "1.1"
 half = "2.6"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-ort = { version = "=2.0.0-rc.15", features = ["webgpu"] } # Its API still changes.
+ort = "=2.0.0-rc.15" # Its API still changes. Patched for CPUs without AVX2: no "webgpu" feature (its prebuilt ONNX Runtime binaries require AVX2); links the system ONNX Runtime via ORT_LIB_LOCATION instead.
 png = "0.18"
 pollster = "0.4"
 ravif = { version = "0.13", default-features = false, features = ["threading"] } # "asm" needs nasm.
