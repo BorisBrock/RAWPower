@@ -3751,13 +3751,16 @@ fn sharpening_changes_only_edges() {
         }
     }
 
-    // Zoomed out, it is for the pixels of the screen, so it is still visible.
-    let small = [150, 100];
-    let (before, after) = (row(&photo, small, 0.0), row(&photo, small, 100.0));
-    let most = after.iter().zip(&before).map(|(a, b)| (a[1] - b[1]).abs());
-    let most = most.fold(0.0, f32::max);
+    // Zoomed out, less and less of it is left, like in an export that is scaled down.
+    let most = |size: [u32; 2]| {
+        let (before, after) = (row(&photo, size, 0.0), row(&photo, size, 100.0));
+        let changes = after.iter().zip(&before).map(|(a, b)| (a[1] - b[1]).abs());
+        changes.fold(0.0, f32::max)
+    };
+    let (near, far) = (most([300, 200]), most([60, 40]));
     // The limit in the shader is for a slightly different curve than sRGB.
-    assert!((0.01..0.17).contains(&most), "{most}");
+    assert!((0.01..0.17).contains(&near), "{near}");
+    assert!(far < 0.2 * near, "{far} {near}");
 
     // The preview of the camera is sharp already.
     let image = image::RgbaImage::from_fn(600, 400, |x, _| {

@@ -429,16 +429,18 @@ fn corrected(place: vec2f, correction: vec4f) -> vec3f {
         return color;
     }
 
-    // In pixels of the screen, so that it is visible at any size. Not the finest pattern, from
-    // one pixel to the next: that is mostly noise and what is left of the sensor's colour
-    // filter, seen as dotted edges. Both averages are free of it.
+    // Not the finest pattern, from one pixel to the next: that is mostly noise and what is left
+    // of the sensor's colour filter, seen as dotted edges. Both averages are free of it.
     let pixel = max(zoom, 1.0) / vec2f(textureDimensions(photo));
     let level = max(log2(zoom) - 1.0, 0.0);
     let detail = lightness_around(place, correction, 0.5 * pixel, level)
         - lightness_around(place, correction, 1.5 * pixel, level);
     // Tiny differences are mostly noise, and big ones would get bright seams.
     let wanted = 1.5 * sums.sharpening * detail * smoothstep(0.0, 0.01, abs(detail));
-    let change = clamp(wanted, -MAX_SHARPENING, MAX_SHARPENING);
+    // The export sharpens at 100% and then scales down, which leaves less and less of it. This is
+    // measured from real photos, as the pixels of the screen are all there is here.
+    let left = 1.0 / (1.0 + pow(max(zoom - 1.0, 0.0) / 3.3, 2.5));
+    let change = left * clamp(wanted, -MAX_SHARPENING, MAX_SHARPENING);
     // Changes only the brightness, and black pixels not by much.
     return color * pow(clamp(1.0 + change / lightness(color), 0.5, 2.0), 2.2);
 }

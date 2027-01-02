@@ -116,6 +116,7 @@ a sharpening of 50. JPEGs start with 0.
 
 - It cannot rescue photos that are out of focus or shaken.
 - Remove strong noise first, as it would be sharpened, too.
+- The further you zoom out, the less of it you see, like in a small exported photo.
 - When you make a photo smaller, the
   [sharpening of the export](export.md#size-and-sharpening) is added to this one.
 
