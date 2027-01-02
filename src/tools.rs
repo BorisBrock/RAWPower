@@ -1481,8 +1481,10 @@ pub struct PanelPhoto<'a> {
     /// Whether there is a photo at all.
     pub is_open: bool,
     pub denoise: Status,
-    /// How to remove noise if the user has not chosen it.
+    /// How to remove noise if the user has not chosen it for this photo.
     pub usual_method: Method,
+    /// Whether the network for it is there and works.
+    pub can_use_ai: bool,
     pub smart: smart::Status,
     pub luts: &'a Luts,
     /// Why there can be no smart masks at the moment.
@@ -1616,6 +1618,8 @@ pub enum Request {
     Pick(Picking),
     /// Needs a download first, which the user has to agree to.
     DownloadModel,
+    /// The user has chosen how to remove noise.
+    DenoiseMethod(Method),
     CancelDownload,
     RetryDenoise,
     /// Needs a neural network, and maybe a download.
@@ -2719,10 +2723,10 @@ fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
     }
     if let Some(method) = choose_method(ui, photo.background().denoise_method()) {
         // The network has to be there first. Until then, the other method stays.
-        if method == Method::Ai && photo.usual_method != Method::Ai {
+        if method == Method::Ai && !photo.can_use_ai {
             return Some(Request::DownloadModel);
         }
-        photo.background().set_denoise_method(method);
+        return Some(Request::DenoiseMethod(method));
     }
     match &photo.denoise {
         Status::Downloading(progress) => {

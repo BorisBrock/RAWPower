@@ -5279,6 +5279,32 @@ fn denoising_asks_before_downloading() {
 
 #[test]
 #[ignore]
+fn denoising_starts_with_the_method_chosen_last() {
+    let folder = Folder::new("denoise-method");
+    let file = folder.0.join("settings.json");
+    let load = || SettingsDialog::new(Some(file.clone()), Default::default());
+    // Denoises a photo after a start of the app. Returns the method at first.
+    let denoise = |choice: &str| {
+        let mut h = gpu_app(&test_photo(Orientation::Normal));
+        h.state_mut().use_settings(load());
+        h.set_size(vec2(SIZE.x, 1100.0));
+        h.state_mut().tools.tab = Tab::Detail;
+        h.run();
+        h.get_by_label("Denoise").click();
+        h.run();
+        let method = h.state().values.denoise_method();
+        h.get_by_label(choice).click();
+        h.run();
+        method
+    };
+    // Without a denoiser, the app assumes that the network is there.
+    assert_eq!(denoise("Classic"), denoise::Method::Ai);
+    assert_eq!(denoise("AI"), denoise::Method::Classic);
+    assert_eq!(denoise("AI"), denoise::Method::Ai);
+}
+
+#[test]
+#[ignore]
 fn photos_that_cannot_be_denoised_say_why() {
     let mut h = gpu_app(&Photo {
         can_denoise: Err("Only works with RAW photos"),

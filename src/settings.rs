@@ -204,6 +204,8 @@ pub struct Settings {
     pub advance: bool,
     /// The shape used last in the crop tool, as an index in `ASPECTS`; `None` if free.
     pub crop_aspect: Option<usize>,
+    /// Whether the user chose to remove noise without AI the last time.
+    pub denoise_classic: bool,
     pub workspace: Workspace,
 }
 
@@ -215,6 +217,7 @@ impl Default for Settings {
             grouping: Grouping::default(),
             advance: true,
             crop_aspect: None,
+            denoise_classic: false,
             workspace: Workspace::default(),
         }
     }
@@ -243,6 +246,10 @@ impl Settings {
                 .unwrap_or(Self::default().advance),
             crop_aspect: name("crop_aspect")
                 .and_then(|name| ASPECTS.iter().position(|aspect| aspect.0 == name)),
+            denoise_classic: json
+                .get("denoise_classic")
+                .and_then(Value::as_bool)
+                .unwrap_or(Self::default().denoise_classic),
             workspace: json
                 .get("workspace")
                 .map_or_else(Workspace::default, Workspace::from_json),
@@ -257,6 +264,7 @@ impl Settings {
             "grouping": self.grouping.name(),
             "advance": self.advance,
             "crop_aspect": self.crop_aspect.map(|index| ASPECTS[index].0),
+            "denoise_classic": self.denoise_classic,
             "workspace": self.workspace.to_json(),
         })
     }
@@ -457,6 +465,16 @@ impl SettingsDialog {
             return Ok(());
         }
         self.settings.crop_aspect = aspect;
+        self.save()
+            .map_err(|error| format!("Could not save the settings: {error}"))
+    }
+
+    /// Remembers the method for the next photo that is denoised.
+    pub fn set_denoise_classic(&mut self, classic: bool) -> Result<(), String> {
+        if self.settings.denoise_classic == classic {
+            return Ok(());
+        }
+        self.settings.denoise_classic = classic;
         self.save()
             .map_err(|error| format!("Could not save the settings: {error}"))
     }
@@ -1002,6 +1020,7 @@ mod tests {
             grouping: Grouping::Time,
             advance: false,
             crop_aspect: Some(4),
+            denoise_classic: true,
             workspace: Workspace {
                 window: [1000.5, 700.0],
                 maximized: true,

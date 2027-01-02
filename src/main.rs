@@ -1103,10 +1103,14 @@ impl App {
             }
             _ => Default::default(),
         };
-        let usual_method = self
+        let best_method = self
             .denoiser
             .as_ref()
             .map_or(Method::Ai, Denoiser::usual_method);
+        let usual_method = match self.settings.settings.denoise_classic {
+            true => Method::Classic,
+            false => best_method,
+        };
         let loaded = self
             .current
             .as_ref()
@@ -1158,6 +1162,7 @@ impl App {
             is_open: self.current.is_some(),
             denoise,
             usual_method,
+            can_use_ai: best_method == Method::Ai,
             smart: (self.mask_finder.as_ref()).map_or_else(Default::default, MaskFinder::status),
             luts: &self.luts,
             smart_problem,
@@ -1198,6 +1203,7 @@ impl App {
             Ok(Some(Request::Retouch)) => self.toggle_retouch(),
             Ok(Some(Request::Pick(picking))) => self.toggle_picking(picking),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
+            Ok(Some(Request::DenoiseMethod(method))) => self.choose_denoise_method(method),
             Ok(Some(Request::Smart(smart))) => self.start_smart(smart),
             Ok(Some(Request::DarkCircles)) => {
                 self.start_smart(Smart::Eyes);
@@ -2044,6 +2050,15 @@ impl App {
         self.confirm_smart = None;
     }
 
+    /// Uses it for this photo, and for the next ones that are denoised.
+    fn choose_denoise_method(&mut self, method: Method) {
+        self.values.set_denoise_method(method);
+        let is_classic = method == Method::Classic;
+        if let Err(error) = self.settings.set_denoise_classic(is_classic) {
+            self.warning = Some(error);
+        }
+    }
+
     fn show_download_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_download {
             return;
@@ -2070,7 +2085,7 @@ impl App {
                     values[DENOISE] = DENOISE_FULLY;
                 }
             });
-            self.values.set_denoise_method(Method::Ai);
+            self.choose_denoise_method(Method::Ai);
         }
         self.confirm_download = false;
     }

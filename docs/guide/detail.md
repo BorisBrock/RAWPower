@@ -91,8 +91,8 @@ Photos taken in dim light often look grainy. Raw Power can remove this noise in 
 | Needs | Nothing | A download of 117 MB, and a processor with AVX2 |
 | Time for 24 megapixels | A few seconds | About 15 seconds on a Radeon 880M, a graphics card for laptops |
 
-"Denoise" starts with "Classic". Once you have downloaded the network, it starts with "AI". The app
-asks before it downloads anything.
+"Denoise" starts with the method you chose last. If you have not chosen one, it starts with "Classic",
+or with "AI" once you have downloaded the network. The app asks before it downloads anything.
 
 The method is saved with the photo, and is the same for all its [layers](layers.md). The amount can
 differ.
