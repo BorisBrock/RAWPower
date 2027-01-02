@@ -40,7 +40,8 @@ if (-not (Test-Path $wix)) {
 # Versions of installers are only numbers, without "-rc1".
 & $wix build packaging\windows\installer.wxs -arch x64 -ext WixToolset.UI.wixext `
     -d "Version=$($version -replace '-.*')" -d "License=$out\license.rtf" `
-    -d "App=$app" -d "Assets=$PWD\assets" -pdbtype none -o "$app.msi"
+    -d "App=$app" -d "Assets=$PWD\assets" -d "Images=$PSScriptRoot" `
+    -pdbtype none -o "$app.msi"
 Remove-Item "$out\license.rtf"
 Remove-Item $app -Recurse
 

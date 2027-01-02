@@ -49,6 +49,8 @@ windows_build.cmd && pwsh packaging\windows\package.ps1
 The files for Linux only run on distributions that are as new as yours, or newer. The
 releases are therefore built on Ubuntu 24.04. The installer needs the .NET SDK.
 
+If the app icon changes, run `packaging/windows/images.sh` to renew the images of the installer.
+
 ## AUR
 
 - [`rawpower`](aur/rawpower/PKGBUILD) builds the app from its source.

@@ -14,7 +14,12 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/BorisBrock/RawPower" />
 
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <!-- Without these texts, Windows shows messages with placeholders, such as "[5]". -->
+    <UIRef Id="WixUI_ErrorProgressText" />
     <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
+    <!-- Made by images.sh. -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(Images)\dialog.bmp" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(Images)\banner.bmp" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Raw Power" />
