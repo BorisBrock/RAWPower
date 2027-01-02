@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// Our copies of all networks, as others may delete theirs.
-const COPIES: &str = "https://huggingface.co/Bernd3001/raw-power-models/resolve/a8232a85995997116910c89d26eefa6258115afc";
+const COPIES: &str = "https://huggingface.co/Bernd3001/raw-power-models/resolve/ce32c810c294c6fd69df5ce04c3a8f54c78c0b71";
 
 /// A file of a network, in the version it was tested with.
 #[derive(Clone, Copy)]

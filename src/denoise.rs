@@ -30,14 +30,16 @@ use crate::{
 
 const MODEL: Source = Source {
     name: MODEL_FILE,
-    url: "https://huggingface.co/AyedaOk/okeinla/resolve/7d4480d305ac9a425832afb9c110ee0b1af0200a/onnx/model_bayer.onnx",
+    url: "https://huggingface.co/AyedaOk/okeinla/resolve/58c5c5c732d259ac55250bfb05df68e972e4bf1c/onnx/model_bayer.onnx",
     bytes: 117_179_233,
-    sha256: "76077c2312cae19eb87aa7f5c6879d29324f556d4ba06ed36c50c1f021cc9c7c",
+    sha256: "7ea8dc9e562eb554e11ad808f551bdc8989258e222bb3846c23d21ce8acf9543",
 };
-pub const MODEL_FILE: &str = "okeinla-1.0.onnx";
+pub const MODEL_FILE: &str = "okeinla-1.2.onnx";
+/// From older versions of the app. It left a faint grid in dark areas.
+const OLD_MODEL_FILE: &str = "okeinla-1.0.onnx";
 
 /// Increase when the result changes.
-const AI_VERSION: u32 = 5;
+const AI_VERSION: u32 = 6;
 const CLASSIC_VERSION: u32 = 1001;
 /// Roughly 50 photos.
 const MAX_CACHE_BYTES: u64 = 4 << 30;
@@ -319,6 +321,8 @@ impl ExportDenoiser {
 const CANCELLED: &str = "Cancelled";
 
 fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer, engine: Engine) {
+    // Usually there is none.
+    let _ = fs::remove_file(shared.model.with_file_name(OLD_MODEL_FILE));
     // Kept for all photos: whether the graphics card works does not change.
     let mut runtime = Runner::new(engine, false);
     loop {

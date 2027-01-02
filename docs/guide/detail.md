@@ -112,7 +112,7 @@ on your disk, so the photo also opens quickly next time.
   processor does the work. This takes a few times longer, so "Classic" may be the better choice.
 - Denoised photos use up to 4 GB of disk space. You can delete them in the
   [settings](../reference/settings.md#storage).
-- The network of "AI" is [Okeinla 1.0](https://github.com/AyedaOk/okeinla), which has its
+- The network of "AI" is [Okeinla 1.2](https://github.com/AyedaOk/okeinla), which has its
   own license, the GPL 3.0.
 
 ## Sharpen

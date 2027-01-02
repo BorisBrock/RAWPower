@@ -2068,7 +2068,7 @@ impl App {
             self.confirm_download = false;
             return;
         }
-        let text = "Removing noise with AI needs the model Okeinla 1.0. It is downloaded once from \
+        let text = "Removing noise with AI needs the model Okeinla 1.2. It is downloaded once from \
             huggingface.co (117 MB). After that, everything happens on your computer; your \
             photos are never uploaded.";
         let title = "Download the denoise model?";

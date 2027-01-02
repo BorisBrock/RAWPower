@@ -11284,7 +11284,7 @@ fn showcase() {
     let ctx = h.ctx.clone();
     let app = h.state_mut();
     app.enable_smart_masks(&ctx, &networks);
-    app.enable_denoise(&ctx, networks.join("okeinla-1.0.onnx"), None);
+    app.enable_denoise(&ctx, networks.join(denoise::MODEL_FILE), None);
 
     h.state_mut().library.set_grouping(Grouping::Off);
     h.state_mut().open(&ctx, folder.clone());
