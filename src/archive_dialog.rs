@@ -8,7 +8,7 @@ use std::{
 
 use eframe::egui::{
     Align, Button, ComboBox, Context, Frame, Id, Key, Label, Layout, Margin, Modal, Modifiers,
-    ProgressBar, RichText, TextEdit, TopBottomPanel, Ui, WidgetInfo, WidgetType,
+    ProgressBar, RichText, TextEdit, TextStyle, TopBottomPanel, Ui, WidgetInfo, WidgetType,
 };
 
 use crate::{
@@ -19,7 +19,9 @@ use crate::{
     tools::card,
 };
 
-const WIDTH: f32 = 480.0;
+const WIDTH: f32 = 600.0;
+/// Makes text fields as high as buttons.
+const FIELD_MARGIN: Margin = Margin::symmetric(8, 5);
 
 /// What the user wants.
 #[derive(Debug, PartialEq)]
@@ -114,7 +116,7 @@ impl ArchiveDialog {
         let modal = Modal::new("archive".into()).frame(frame(ctx));
         let modal = modal.show(ctx, |ui| {
             ui.set_width(WIDTH);
-            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.spacing_mut().item_spacing.y = 10.0;
             (answer, close) = question.show(ui, places, &mut self.error);
         });
         if close || modal.should_close() || matches!(answer, Some(Answer::Start(_))) {
@@ -174,24 +176,37 @@ impl Question {
             false => "Move back to this computer",
         };
         ui.label(RichText::new(title).size(18.0));
+        ui.add_space(4.0);
         row(ui, "Folder", |ui| {
-            let path = share::display(&self.from);
-            ui.add(Label::new(&path).truncate()).on_hover_text(path);
+            // At the right, so that the path gets all the space that is left.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                match &self.contents {
+                    None => ui.label(dim("Counting…")),
+                    Some(Ok(contents)) => ui.label(dim(format!(
+                        "{}, {}",
+                        photos(contents.photos),
+                        size(contents.bytes)
+                    ))),
+                    // Has its own line below.
+                    Some(Err(_)) => ui.label(""),
+                };
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let path = share::display(&self.from);
+                    ui.add(Label::new(&path).truncate()).on_hover_text(path);
+                });
+            });
         });
-        row(ui, "", |ui| {
-            match &self.contents {
-                None => ui.label(dim("Counting…")),
-                Some(Ok(contents)) => ui.label(dim(format!(
-                    "{}, {}",
-                    photos(contents.photos),
-                    size(contents.bytes)
-                ))),
-                Some(Err(error)) => ui.label(RichText::new(error).color(theme::accent())),
-            };
-        });
+        if let Some(Err(error)) = &self.contents {
+            ui.label(RichText::new(error).color(theme::accent()));
+        }
 
         if self.to_archive && places.archive.is_none() {
-            ui.label("Where is your archive? It can be on this computer, a USB disk or a NAS.");
+            ui.separator();
+            ui.label("Where is your archive?");
+            ui.label(dim(
+                "Choose the folder for all your finished work. It can be on this computer, a USB \
+                 disk or a NAS. You can change it in the settings later.",
+            ));
             let mut text = std::mem::take(&mut places.archive_address);
             let id = Id::new("address of the archive");
             match folder_field(ui, id, &mut text, error, "Choose folder…", "Use") {
@@ -210,6 +225,7 @@ impl Question {
         row(ui, "Name", |ui| {
             let field = TextEdit::singleline(&mut self.name)
                 .id(Id::new("name in the archive"))
+                .margin(FIELD_MARGIN)
                 .background_color(theme::field())
                 .desired_width(f32::INFINITY);
             let field = ui.add(field);
@@ -292,6 +308,7 @@ impl Question {
                  can go on working meanwhile."
             }
         };
+        ui.add_space(4.0);
         ui.label(dim(text).size(12.0));
         if leaves_rejected && !is_remote {
             ui.label(dim("Rejected photos go to the trash.").size(12.0));
@@ -308,6 +325,7 @@ impl Question {
 /// Returns whether to move, and whether to close the dialog.
 fn buttons(ui: &mut Ui, is_ready: bool) -> (bool, bool) {
     let mut done = (false, false);
+    ui.add_space(8.0);
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         let enter = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let clicked = ui.add_enabled(is_ready, Button::new("Move")).clicked();
@@ -352,6 +370,7 @@ pub fn pattern(ui: &mut Ui, places: &mut Places, error: &mut Option<String>) {
     if is_own {
         let field = TextEdit::singleline(&mut places.pattern)
             .id(Id::new("pattern text"))
+            .margin(FIELD_MARGIN)
             .background_color(theme::field())
             .desired_width(180.0);
         let hint = "{year}, {month}, {date} and {name} are replaced. A slash makes a folder.";
@@ -399,11 +418,18 @@ pub fn folder_field(
         }
         ui.label(dim("or"));
         let hint = RichText::new("smb://server/photos").color(theme::text_dim());
+        // The button after it ends at the right edge.
+        let font = TextStyle::Button.resolve(ui.style());
+        let name = (ui.painter()).layout_no_wrap(add.to_owned(), font, theme::text());
+        let spacing = ui.spacing();
+        let button = name.size().x + 2.0 * spacing.button_padding.x + spacing.item_spacing.x;
+        let width = ui.available_width() - button - FIELD_MARGIN.sum().x;
         let field = TextEdit::singleline(text)
             .id(id)
+            .margin(FIELD_MARGIN)
             .hint_text(hint)
             .background_color(theme::field())
-            .desired_width(230.0);
+            .desired_width(width);
         let field = ui.add(field);
         if field.changed() {
             *error = None;

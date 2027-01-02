@@ -24,6 +24,7 @@ use crate::{
     groups::Grouping,
     icon,
     immich::{self, Client, Connection},
+    import_dialog::row,
     places::Places,
     share,
     theme::{self, Accent, Look, Theme},
@@ -32,6 +33,8 @@ use crate::{
     workspace::Workspace,
 };
 
+/// Of the dialog without the settings themselves, and some space around it.
+const OTHER_HEIGHT: f32 = 160.0;
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// The start page of the help. The others are below it.
 pub const HELP: &str = "https://borisbrock.github.io/RawPower/";
@@ -566,7 +569,7 @@ impl SettingsDialog {
 
     /// Returns true if the user wants to close the dialog.
     fn contents(&mut self, ui: &mut Ui, places: &mut Places) -> bool {
-        ui.set_width(620.0);
+        ui.set_width(760.0);
         ui.spacing_mut().item_spacing.y = 10.0;
         let mut close = false;
         ui.horizontal(|ui| {
@@ -589,8 +592,9 @@ impl SettingsDialog {
         let searching = !self.search.trim().is_empty();
         ui.horizontal_top(|ui| {
             // The same for all groups, so that the dialog does not jump.
-            ui.set_height(340.0);
-            ui.allocate_ui_with_layout(vec2(120.0, 340.0), Layout::top_down(Align::Min), |ui| {
+            let height = (ui.ctx().content_rect().height() - OTHER_HEIGHT).clamp(300.0, 520.0);
+            ui.set_height(height);
+            ui.allocate_ui_with_layout(vec2(120.0, height), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(120.0);
                 ui.spacing_mut().item_spacing.y = 4.0;
                 self.groups(ui, searching);
@@ -706,19 +710,21 @@ impl SettingsDialog {
     }
 
     fn new_photos(&mut self, ui: &mut Ui, places: &Places) {
+        ui.label(dim(
+            "\"Import…\" copies the photos from your camera or memory card into this folder. It is \
+             always in your list of folders.",
+        ));
         let folder = places.new_photos.as_deref();
         let path = folder.map_or("No folder".to_owned(), share::display);
         if folder_row(ui, &path, "Change…", "Change the folder for new photos") {
             self.pick = Some(Pick::ImportTo);
         }
-        let text = "Where \"Import\" puts them. Always part of the library.";
-        ui.label(dim(text).size(11.0));
     }
 
     fn archive(&mut self, ui: &mut Ui, places: &mut Places) {
         ui.label(dim(
-            "Where finished folders go, on this computer, a USB disk or a NAS. To move one, open \
-             the list of folders and click the box next to it.",
+            "A place for finished folders, on this computer, a USB disk or a NAS. To move one \
+             there, open the list of folders, point to the folder and click the archive icon.",
         ));
         if let Some(folder) = &places.archive {
             let path = share::display(folder);
@@ -741,8 +747,7 @@ impl SettingsDialog {
             None => {}
         }
         places.archive_address = text;
-        ui.horizontal(|ui| {
-            ui.label("Place");
+        row(ui, "Place", |ui| {
             pattern(ui, places, &mut self.archive_error);
             match example(places) {
                 Ok(example) => ui.label(dim(&example)),
@@ -753,8 +758,9 @@ impl SettingsDialog {
 
     fn library(&mut self, ui: &mut Ui, places: &mut Places) {
         ui.label(dim(
-            "More folders for the list of places, such as those with your older photos. They can \
-             also be on a USB disk or a NAS. Nothing is moved or copied.",
+            "Do you already have folders with photos? Add them here to see them in your list of \
+             folders, which opens with the button at the top left. They can also be on a USB disk \
+             or a NAS. The photos stay where they are.",
         ));
         let mut gone = None;
         for folder in places.folders() {

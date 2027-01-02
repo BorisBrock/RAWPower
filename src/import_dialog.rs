@@ -916,8 +916,10 @@ pub fn dim(text: impl Into<String>) -> RichText {
 }
 
 pub fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        let layout = Layout::left_to_right(Align::Center);
+    let layout = Layout::left_to_right(Align::Center);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), layout, |ui| {
+        // Lists are centred with this height, and would be too low with a smaller one.
+        ui.spacing_mut().interact_size.y = 26.0;
         ui.allocate_ui_with_layout(vec2(NAME_WIDTH, 26.0), layout, |ui| {
             ui.set_min_width(NAME_WIDTH);
             ui.label(name);

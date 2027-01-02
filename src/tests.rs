@@ -57,7 +57,7 @@ use crate::{
         TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
     },
     variants,
-    workspace::{LIBRARY, TOOLS},
+    workspace::{LIBRARY, MIN_WINDOW, TOOLS},
 };
 
 const SIZE: Vec2 = vec2(1280.0, 800.0);
@@ -7812,7 +7812,16 @@ fn places_screenshot() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Folders").click();
     save(&mut h, "settings");
+    h.set_size(MIN_WINDOW.into());
+    save(&mut h, "settings-small");
+    h.set_size(SIZE);
     press(&mut h, Key::Escape);
+    let archive = h.state_mut().library.places.archive.take();
+    ask_to_move(&mut h, "Move to archive…: Mosel");
+    std::thread::sleep(Duration::from_millis(200));
+    save(&mut h, "move-first");
+    press(&mut h, Key::Escape);
+    h.state_mut().library.places.archive = archive;
     ask_to_move(&mut h, "Move to archive…: Mosel");
     std::thread::sleep(Duration::from_millis(200));
     save(&mut h, "move");

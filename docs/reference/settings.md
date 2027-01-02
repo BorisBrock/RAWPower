@@ -17,14 +17,15 @@ Start
 ## Folders
 
 New photos
-:   The folder where [imported photos](../guide/import.md) go. It is always part of the library.
+:   The folder where [imported photos](../guide/import.md) go. It is always in your
+    [list of folders](../guide/folders.md).
 
 Archive
 :   The folder where [finished folders](../workflows/archive.md) go,
     and how they are named there. Changing it moves nothing.
 
 Library
-:   More folders for the [list of folders](../guide/folders.md), also on a
+:   Folders with photos you already have, to see them in the list of folders, too. They can be on a
     [USB disk or a NAS](../workflows/disks.md). Adding one copies nothing, and removing one deletes nothing.
 
 ## Connections

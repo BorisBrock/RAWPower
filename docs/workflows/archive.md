@@ -14,7 +14,7 @@ The archive is part of your [library](library.md). The folder for new photos can
 ## Move a folder to the archive
 
 1.  Open the list of folders with ++l++.
-2.  Move the pointer to a folder, and click the box with the arrow at the right.
+2.  Move the pointer to a folder, and click the archive icon at the right.
 3.  Check the name, and click "Move".
 
 You can go on working meanwhile, also in this folder. Edits, ratings, exports and all other files in it
@@ -27,7 +27,7 @@ To keep them, turn on "Also move rejected photos" before you click "Move". You o
   [merged photo](../guide/merge.md) that needs it.
 - Network folders have no trash. If you move a folder from there, its rejected photos stay in the old folder.
 
-!!! note "There is no box?"
+!!! note "There is no archive icon?"
 
     Only folders *inside* of one in your library have it. Folders under "Recent" do not, and neither do those
     you have added yourself. Add the folder that contains them. While one folder is being moved, you cannot
@@ -66,7 +66,7 @@ The year is the one of the first photo. If the name starts with a year already, 
 Open them from the list, and edit, rate and export them like all others. You do **not** have to move a
 folder back for this. The disk or the NAS only has to be connected.
 
-A small box marks the archive in the list. It is also next to archived folders in the search, and next to the
+The archive icon marks the archive in the list. It is also next to archived folders in the search, and next to the
 name at the top left if the open folder is archived.
 
 ## Move a folder back
@@ -74,7 +74,7 @@ name at the top left if the open folder is archived.
 Do this if you need a folder without the archive, such as on a trip, or if you want to work on it for longer.
 
 1.  Open the list with ++l++, and find the folder in the archive.
-2.  Click the box next to it, and then "Move".
+2.  Click the archive icon at the right of it, and then "Move".
 
 It moves to your folder for new photos, with all edits and rejected photos. The files are copied and compared in the same way.
 When you are done, move it to the archive again.

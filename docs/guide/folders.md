@@ -13,7 +13,7 @@ see all your folders.
 
 Folders that start with a year or a date are at the top, the latest first.
 
-A small box marks the [archive](../workflows/archive.md). In the search and in the button at the top
+The archive icon marks the [archive](../workflows/archive.md). In the search and in the button at the top
 left, it also marks the folders inside of it.
 
 ## Your library
