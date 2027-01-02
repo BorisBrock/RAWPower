@@ -153,6 +153,10 @@ Changes any range of tones exactly as you want. You find it in the tab "Light".
     makes them darker. Hold ++shift++ for fine control.
 3.  Double-click a point to remove it.
 
+The gray area behind the curve is a histogram. It shows how much of the photo has these tones
+before the curve changes them, so it stays in place while you drag. For red, green or blue, it
+shows only that color.
+
 The numbers below the graph show the brightness of these tones before and after, from
 0 to 100. You can also drag the points at the two ends. Double-clicking one of them
 moves it back to its corner.

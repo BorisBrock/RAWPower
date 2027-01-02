@@ -234,6 +234,8 @@ struct App {
     loader: Option<Loader>,
     /// `None` without a GPU.
     histogram: Option<Histogram>,
+    /// The one behind the tone curve, while that is shown. `None` without a GPU.
+    curve_histogram: Option<Histogram>,
     /// `None` without a GPU.
     auto: Option<Auto>,
     /// What the styles of Auto do with a photo, while their menu is open.
@@ -386,6 +388,7 @@ impl App {
             library: Library::new(ctx, cache.clone(), renderer.clone()),
             loader: renderer.clone().map(|renderer| Loader::new(ctx, renderer)),
             histogram: renderer.clone().map(Histogram::new),
+            curve_histogram: renderer.clone().map(Histogram::new),
             auto: renderer.clone().map(Auto::new),
             styles: None,
             pointed_style: None,
@@ -877,7 +880,8 @@ impl App {
         self.finish_auto(ctx);
         self.info.request(self.current.as_deref());
         self.find_lines(ctx);
-        self.update_histogram(ctx);
+        let shown_curve = self.tools.shown_curve.take();
+        self.update_histogram(ctx, shown_curve);
         // Undo may have removed it.
         if self.layers.find(self.selected).is_none() {
             self.selected = BACKGROUND;
@@ -944,6 +948,7 @@ impl App {
             || self.shows_mask() != shows_mask
             || self.view != view
             || self.tools.pointed_lut != pointed_lut
+            || self.tools.shown_curve != shown_curve
             || self.pointed_style != pointed_style
         {
             ctx.request_repaint();
@@ -1129,6 +1134,7 @@ impl App {
             retouch: &mut self.retouch,
             info: self.info.get(),
             histogram: self.histogram.as_ref().and_then(Histogram::counts),
+            curve_histogram: self.curve_histogram.as_ref().and_then(Histogram::counts),
             color: self.probe.as_ref().and_then(|probe| probe.color),
             clipping: &mut self.clipping,
             shown_clipping: clipping,
@@ -2069,9 +2075,11 @@ impl App {
         }
     }
 
-    fn update_histogram(&mut self, ctx: &egui::Context) {
+    fn update_histogram(&mut self, ctx: &egui::Context, shown_curve: Option<usize>) {
         let stack = self.shown_stack();
-        let Some(histogram) = &mut self.histogram else {
+        let (Some(histogram), Some(curve_histogram)) =
+            (&mut self.histogram, &mut self.curve_histogram)
+        else {
             return;
         };
         let photo = self.current.as_ref().and_then(|path| {
@@ -2079,6 +2087,12 @@ impl App {
             Some((photo, cropped_corners(self.crop, photo), &stack))
         });
         histogram.update(ctx, photo);
+        let before = shown_curve.map(|color| stack.before_curve(self.selected, color));
+        let photo = photo.zip(before.as_ref());
+        curve_histogram.update(
+            ctx,
+            photo.map(|((photo, corners, _), before)| (photo, corners, before)),
+        );
     }
 
     /// Notes what has changed since the last call, for `undo`.

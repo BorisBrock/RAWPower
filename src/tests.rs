@@ -4593,6 +4593,35 @@ fn histogram_follows_the_edits() {
     });
 }
 
+#[test]
+#[ignore]
+fn tone_curve_shows_the_tones_it_changes() {
+    let grey = Photo {
+        pixels: vec![[0.18; 3]; 600 * 400],
+        ..test_photo(Orientation::Normal)
+    };
+    let mut h = gpu_app(&grey);
+    let peak = |histogram: &Option<Histogram>| {
+        let counts = histogram.as_ref()?.counts()?;
+        counts.bins[0].iter().position(|count| *count > 600_000)
+    };
+    let expected = usize::from(shown_grey()) / 2;
+    let is_near = |peak: Option<usize>, x: usize| peak.is_some_and(|peak| peak.abs_diff(x) <= 1);
+    h.run();
+    assert_eq!(peak(&h.state().curve_histogram), None, "not shown");
+
+    // It stays in place when the curve changes, unlike the one of the result.
+    let flat = Curve::from_points(&[[0.0, 90.0], [100.0, 90.0]]).unwrap();
+    h.state_mut().values.curves[0] = flat;
+    h.state_mut().tools.search = "tone curve".to_owned();
+    wait_until(&mut h, |app| {
+        is_near(peak(&app.histogram), 115) && is_near(peak(&app.curve_histogram), expected)
+    });
+    // The curve for red gets what the one for all colors has made.
+    h.get_by_label("Red").click();
+    wait_until(&mut h, |app| is_near(peak(&app.curve_histogram), 115));
+}
+
 /// Gray, with a white area of this size in the middle and black at the left edge.
 fn photo_with_lost_areas(white: usize) -> Photo {
     let (width, height) = (3000_usize, 2000_usize);

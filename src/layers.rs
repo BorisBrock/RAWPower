@@ -17,10 +17,11 @@ use crate::{
     brush::{Brush, Part, Raster, Strokes},
     color_editor::{self, ColorEdit},
     crop::{Crop, rotate},
+    curve::Curve,
     slider::SettingSlider,
     smart::{Click, Smart, Status},
     theme,
-    tools::{UNEDITED, Values, icon_area, paint_eye, progress_row},
+    tools::{GRAIN, UNEDITED, Values, icon_area, paint_eye, progress_row},
     viewer::Controls,
 };
 
@@ -448,6 +449,27 @@ impl Stack {
             BACKGROUND => Some(&self.background),
             _ => self.layers.find(id).map(|layer| &layer.values),
         }
+    }
+
+    /// What makes the tones that one of the curves of this layer changes: everything except for
+    /// that curve and what follows it.
+    pub fn before_curve(&self, id: LayerId, color: usize) -> Self {
+        // The curve for all colors is applied before the others.
+        let first = color.min(1);
+        let mut stack = self.clone();
+        stack.background.set_lut(None);
+        stack.background[GRAIN] = 0.0;
+        if id == BACKGROUND {
+            stack.background.curves[first..].fill(Curve::NEUTRAL);
+        }
+        let layers = self.layers.get().iter().map(|layer| layer.id);
+        for other in layers.skip_while(|other| id != BACKGROUND && *other != id) {
+            let first = if other == id { first } else { 0 };
+            (stack.layers).change(other, |layer| {
+                layer.values.curves[first..].fill(Curve::NEUTRAL);
+            });
+        }
+        stack
     }
 
     /// Whether a setting is above zero anywhere in the photo.
@@ -1717,6 +1739,29 @@ mod tests {
         let weight = mask.weight([x, y], SIZE).unwrap();
         assert!((inverted.weight([x, y], SIZE).unwrap() - 1.0 + weight).abs() < 1e-9);
         weight
+    }
+
+    #[test]
+    fn only_later_curves_are_left_out() {
+        let mut values = UNEDITED;
+        values.curves = [Curve::from_points(&[[0.0, 10.0], [100.0, 100.0]]).unwrap(); 4];
+        let mut stack = Stack::from(values);
+        let ids = [0, 1, 2].map(|_| stack.layers.add(RADIAL).unwrap());
+        for id in ids {
+            stack.layers.change(id, |layer| layer.values = values);
+        }
+        // How many curves are left in the background and in each layer.
+        let left = |id, color| {
+            let before = stack.before_curve(id, color);
+            [BACKGROUND, ids[0], ids[1], ids[2]].map(|id| {
+                let curves = before.values(id).unwrap().curves;
+                curves.iter().filter(|c| **c != Curve::NEUTRAL).count()
+            })
+        };
+        assert_eq!(left(BACKGROUND, 0), [0, 0, 0, 0]);
+        assert_eq!(left(BACKGROUND, 2), [1, 0, 0, 0]);
+        assert_eq!(left(ids[1], 0), [4, 4, 0, 0]);
+        assert_eq!(left(ids[1], 3), [4, 4, 1, 0]);
     }
 
     #[test]

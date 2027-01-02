@@ -147,16 +147,31 @@ impl Counts {
         self.full.map(|count| self.is_lost(count))
     }
 
-    /// How many pixels a bar of full height stands for.
-    fn highest(&self) -> f32 {
-        // Black and white areas would make everything else tiny.
-        let inner = self.bins.iter().flat_map(|bins| &bins[1..BINS - 1]);
-        let mut inner: Vec<u32> = inner.copied().filter(|count| *count > 0).collect();
-        inner.sort_unstable();
-        let cut_off = (inner.len() as f32 * CUT_OFF) as usize;
-        let highest = inner.iter().rev().nth(cut_off);
-        highest.copied().unwrap_or(1) as f32
+    /// A smooth outline for one of the colors, or all together: a height from 0 to 1 for each
+    /// brightness.
+    pub fn outline(&self, color: Option<usize>) -> [f32; BINS] {
+        let bins = match color {
+            Some(color) => self.bins[color],
+            None => std::array::from_fn(|bin| self.bins.iter().map(|bins| bins[bin]).sum()),
+        };
+        let highest = highest(&[bins]);
+        let height = |bin: usize| (bins[bin] as f32 / highest).min(1.0);
+        std::array::from_fn(|bin| {
+            let (before, after) = (bin.saturating_sub(1), (bin + 1).min(BINS - 1));
+            (height(before) + 2.0 * height(bin) + height(after)) / 4.0
+        })
     }
+}
+
+/// How many pixels a bar of full height stands for.
+fn highest(colors: &[[u32; BINS]]) -> f32 {
+    // Black and white areas would make everything else tiny.
+    let inner = colors.iter().flat_map(|bins| &bins[1..BINS - 1]);
+    let mut inner: Vec<u32> = inner.copied().filter(|count| *count > 0).collect();
+    inner.sort_unstable();
+    let cut_off = (inner.len() as f32 * CUT_OFF) as usize;
+    let highest = inner.iter().rev().nth(cut_off);
+    highest.copied().unwrap_or(1) as f32
 }
 
 /// Not on several threads: those of rayon may be busy for seconds, such as with the search for
@@ -225,7 +240,7 @@ fn paint(ui: &Ui, rect: Rect, counts: Option<&Counts>) {
     let Some(counts) = counts else {
         return;
     };
-    let highest = counts.highest();
+    let highest = highest(&counts.bins);
     let width = rect.width() / BINS as f32;
     for i in 0..BINS {
         let left = rect.left() + i as f32 * width;
@@ -403,12 +418,25 @@ mod tests {
             bins[0] = 90_000;
             bins[40] = 50_000;
         }
-        assert_eq!(counts.highest(), 100.0);
+        assert_eq!(highest(&counts.bins), 100.0);
         // Nothing but a few colors.
         let mut counts = Counts::NONE;
-        assert_eq!(counts.highest(), 1.0);
+        assert_eq!(highest(&counts.bins), 1.0);
         counts.bins[0][30] = 700;
-        assert_eq!(counts.highest(), 700.0);
+        assert_eq!(highest(&counts.bins), 700.0);
+    }
+
+    #[test]
+    fn outlines_use_the_whole_height() {
+        let mut counts = Counts::NONE;
+        for (color, bins) in counts.bins.iter_mut().enumerate() {
+            bins[20 + 30 * color..30 + 30 * color].fill(100 * (color as u32 + 1));
+        }
+        let blue = counts.outline(Some(2));
+        assert_eq!((blue[25], blue[55], blue[85]), (0.0, 0.0, 1.0));
+        let all = counts.outline(None);
+        assert!(all[25] > 0.3 && all[25] < all[55] && all[85] == 1.0);
+        assert_eq!(Counts::NONE.outline(None), [0.0; BINS]);
     }
 
     #[test]

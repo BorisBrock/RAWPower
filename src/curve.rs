@@ -2,11 +2,12 @@
 //! change it with.
 
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, EventFilter, FontId, Key, Modifiers, Pos2, Sense, Shape,
-    Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, EventFilter, FontId, Key, Mesh, Modifiers, Painter, Pos2,
+    Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 
 use crate::{
+    histogram::Counts,
     slider::{FINE, take_steps},
     theme,
 };
@@ -186,8 +187,16 @@ pub fn has_focus(ctx: &Context) -> bool {
     focused.is_some_and(|id| ctx.data(|d| d.get_temp::<State>(id)).is_some())
 }
 
-/// The graph of one of the curves. The others are visible behind it.
-pub fn show(ui: &mut Ui, curves: &mut Curves, selected: usize, name: &str, colors: [Color32; 4]) {
+/// The graph of one of the curves. The others are visible behind it, and so are the tones that
+/// it changes: `counts`.
+pub fn show(
+    ui: &mut Ui,
+    curves: &mut Curves,
+    selected: usize,
+    name: &str,
+    colors: [Color32; 4],
+    counts: Option<&Counts>,
+) {
     const RADIUS: f32 = 5.0;
     /// How far away the pointer can be to grab a point.
     const REACH: f32 = 12.0;
@@ -295,6 +304,11 @@ pub fn show(ui: &mut Ui, curves: &mut Curves, selected: usize, name: &str, color
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 5.0, theme::field());
+    if let Some(counts) = counts {
+        let color = selected.checked_sub(1);
+        let fill = color.map_or(theme::text_dim(), |_| colors[selected]);
+        paint_tones(&painter, graph, &counts.outline(color), fill);
+    }
     for quarter in 0..=4 {
         let at = to_screen(25.0 * f64::from(quarter), 25.0 * f64::from(quarter));
         painter.vline(at.x, graph.y_range(), (1.0, theme::outline()));
@@ -350,6 +364,35 @@ pub fn show(ui: &mut Ui, curves: &mut Curves, selected: usize, name: &str, color
     let right = pos2(row.right(), row.center().y);
     ui.painter()
         .text(right, Align2::RIGHT_CENTER, numbers, font, theme::text());
+}
+
+/// A quiet silhouette that fades out towards the bottom, so that the curve stays in front.
+fn paint_tones(painter: &Painter, graph: Rect, heights: &[f32], color: Color32) {
+    /// The highest part, so that it does not touch the top.
+    const HEIGHT: f32 = 0.9;
+    const TOP: f32 = 0.42;
+    const BOTTOM: f32 = 0.12;
+
+    let shade = |height: f32| color.gamma_multiply(BOTTOM + (TOP - BOTTOM) * height);
+    let last = heights.len() - 1;
+    let mut mesh = Mesh::default();
+    let mut outline = Vec::with_capacity(heights.len());
+    for (i, height) in heights.iter().enumerate() {
+        let x = graph.left() + graph.width() * i as f32 / last as f32;
+        let top = pos2(x, graph.bottom() - graph.height() * HEIGHT * height);
+        mesh.colored_vertex(top, shade(*height));
+        mesh.colored_vertex(pos2(x, graph.bottom()), shade(0.0));
+        if i > 0 {
+            let next = 2 * i as u32;
+            mesh.add_triangle(next - 2, next - 1, next);
+            mesh.add_triangle(next - 1, next, next + 1);
+        }
+        outline.push(top);
+    }
+    painter.add(mesh);
+    // Also hides the jagged edge of the mesh.
+    let stroke = Stroke::new(1.0_f32, color.gamma_multiply(0.5));
+    painter.add(Shape::line(outline, stroke));
 }
 
 #[cfg(test)]

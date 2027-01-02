@@ -1323,6 +1323,8 @@ pub struct PanelPhoto<'a> {
     /// `None` until it is loaded.
     pub info: Option<&'a Info>,
     pub histogram: Option<&'a Counts>,
+    /// The tones before the curve that is shown.
+    pub curve_histogram: Option<&'a Counts>,
     /// The one below the pointer, from 0 to 1.
     pub color: Option<[f32; 3]>,
     pub clipping: &'a mut Clipping,
@@ -1476,6 +1478,9 @@ pub struct ToolsPanel {
     /// What the user points at in the list of LUTs, to see it in the photo: one of them, or
     /// none. The app has to clear it before each frame.
     pub pointed_lut: Option<Option<LutName>>,
+    /// The tone curve that is on the screen, as an index in `CURVE_COLORS`. The app has to clear
+    /// it before each frame.
+    pub shown_curve: Option<usize>,
     /// Name of the tool to scroll to.
     reveal: Option<&'static str>,
     glide: Glide,
@@ -1553,6 +1558,7 @@ impl Default for ToolsPanel {
             color_edit: 0,
             show_selection: false,
             pointed_lut: None,
+            shown_curve: None,
             reveal: None,
             glide: Glide::default(),
             layers: List::default(),
@@ -1941,7 +1947,9 @@ impl ToolsPanel {
                 mixer_content(ui, photo.values, &mut self.mixer_color);
             }
             (Content::Curve, Shown::All) => {
-                curve_content(ui, &mut photo.values.curves, &mut self.curve_color);
+                let curves = &mut photo.values.curves;
+                curve_content(ui, curves, &mut self.curve_color, photo.curve_histogram);
+                self.shown_curve = Some(self.curve_color);
             }
             (Content::ColorEditor, Shown::All) => {
                 let layer = photo.layers.find(photo.layer);
@@ -2608,14 +2616,14 @@ fn black_white_content(ui: &mut Ui, values: &mut Values) {
 }
 
 /// One curve at a time, as in the color mixer.
-fn curve_content(ui: &mut Ui, curves: &mut Curves, selected: &mut usize) {
+fn curve_content(ui: &mut Ui, curves: &mut Curves, selected: &mut usize, counts: Option<&Counts>) {
     let edited = curves.map(|curve| curve != Curve::NEUTRAL);
     color_dots(ui, &CURVE_COLORS, &edited, selected);
     let mut colors = CURVE_COLORS.map(|(_, color)| color);
     // Visible in both themes.
     colors[0] = theme::accent();
     let name = CURVE_COLORS[*selected].0;
-    curve::show(ui, curves, *selected, name, colors);
+    curve::show(ui, curves, *selected, name, colors, counts);
 }
 
 /// A row to choose one of several colors. Those with edits get a small mark.
