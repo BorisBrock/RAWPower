@@ -5,6 +5,7 @@ use std::{sync::mpsc, time::Duration};
 use eframe::egui::{Context, Rect};
 
 use crate::{
+    curve::End,
     gpu::{Corners, GpuPhoto, Output, Readback, Renderer},
     layers::Stack,
 };
@@ -21,6 +22,8 @@ pub enum Picking {
     Mask,
     /// A place that should be gray, for the white balance.
     Gray,
+    /// A place that the tone curve should make black or white.
+    End(End),
 }
 
 /// A small area of the photo.

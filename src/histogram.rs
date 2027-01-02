@@ -4,7 +4,7 @@
 use std::{sync::mpsc, time::Duration};
 
 use eframe::egui::{
-    Align2, Color32, Context, FontId, Pos2, Rect, Response, Sense, Shape, StrokeKind, Ui,
+    Align2, Color32, Context, FontId, Mesh, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
     WidgetInfo, WidgetType, pos2, vec2,
 };
 
@@ -24,6 +24,10 @@ const POLL: Duration = Duration::from_millis(8);
 /// This part of the bars may be cut off at the top. Otherwise, a single tall one would make
 /// all others tiny.
 const CUT_OFF: f32 = 0.015;
+/// This part of the photo may be darker or brighter than its `ends`, such as single bright dots.
+const BEYOND_ENDS: f32 = 1e-3;
+/// Closer `ends` are no use: stretching them would only show noise.
+const MIN_RANGE: f32 = 0.1;
 /// Areas are only reported as lost from this part of the photo on.
 const LOST: f32 = 1e-5;
 const COLORS: [Color32; 3] = [
@@ -147,6 +151,27 @@ impl Counts {
         self.full.map(|count| self.is_lost(count))
     }
 
+    /// Where the tones begin and end, from 0 to 1, for one of the colors or all together. `None` if
+    /// there are hardly any different ones.
+    pub fn ends(&self, color: Option<usize>) -> Option<[f32; 2]> {
+        let allowed = (self.all as f32 * BEYOND_ENDS) as u32;
+        let (mut low, mut high) = (BINS - 1, 0);
+        // Together, no color may be cut off.
+        for bins in color.map_or(&self.bins[..], |color| &self.bins[color..=color]) {
+            let exceeds = |sum: &mut u32, count: &u32| {
+                *sum += count;
+                Some(*sum > allowed)
+            };
+            low = low.min(bins.iter().scan(0, exceeds).position(|found| found)?);
+            let from_top = bins.iter().rev().scan(0, exceeds).position(|found| found)?;
+            high = high.max(BINS - 1 - from_top);
+        }
+        // A bar has several of the 256 values: from its first one to its last one.
+        let width = 256 / BINS;
+        let ends = [low * width, (high + 1) * width - 1].map(|value| value as f32 / 255.0);
+        (ends[1] - ends[0] >= MIN_RANGE).then_some(ends)
+    }
+
     /// A smooth outline for one of the colors, or all together: a height from 0 to 1 for each
     /// brightness.
     pub fn outline(&self, color: Option<usize>) -> [f32; BINS] {
@@ -154,13 +179,17 @@ impl Counts {
             Some(color) => self.bins[color],
             None => std::array::from_fn(|bin| self.bins.iter().map(|bins| bins[bin]).sum()),
         };
-        let highest = highest(&[bins]);
-        let height = |bin: usize| (bins[bin] as f32 / highest).min(1.0);
-        std::array::from_fn(|bin| {
-            let (before, after) = (bin.saturating_sub(1), (bin + 1).min(BINS - 1));
-            (height(before) + 2.0 * height(bin) + height(after)) / 4.0
-        })
+        smooth(&bins, highest(&[bins]))
     }
+}
+
+/// Heights from 0 to 1, without the steps between single bars.
+fn smooth(bins: &[u32; BINS], highest: f32) -> [f32; BINS] {
+    let height = |bin: usize| (bins[bin] as f32 / highest).min(1.0);
+    std::array::from_fn(|bin| {
+        let (before, after) = (bin.saturating_sub(1), (bin + 1).min(BINS - 1));
+        (height(before) + 2.0 * height(bin) + height(after)) / 4.0
+    })
 }
 
 /// How many pixels a bar of full height stands for.
@@ -241,24 +270,72 @@ fn paint(ui: &Ui, rect: Rect, counts: Option<&Counts>) {
         return;
     };
     let highest = highest(&counts.bins);
-    let width = rect.width() / BINS as f32;
-    for i in 0..BINS {
-        let left = rect.left() + i as f32 * width;
-        // Where the areas of several colours overlap, their light adds up.
-        let mut heights = [0, 1, 2].map(|c| (counts.bins[c][i], c));
-        heights.sort();
+    let outlines = counts.bins.each_ref().map(|bins| smooth(bins, highest));
+    // In the middle of the values that were counted, and flat up to the edges.
+    let point = |i: usize| {
+        let x = (i as f32 - 0.5).clamp(0.0, BINS as f32) / BINS as f32;
+        let bin = i.saturating_sub(1).min(BINS - 1);
+        let heights = outlines.map(|outline| outline[bin] * (HEIGHT - 4.0));
+        (rect.left() + x * rect.width(), heights)
+    };
+    let mut mesh = Mesh::default();
+    for i in 0..=BINS {
+        paint_section(&mut mesh, rect.bottom(), point(i), point(i + 1));
+    }
+    painter.add(mesh);
+    // Also hides the jagged edges of the mesh.
+    for (channel, color) in COLORS.into_iter().enumerate() {
+        let points = (0..BINS + 2).map(|i| {
+            let (x, heights) = point(i);
+            // Out of sight where there is nothing.
+            let height = Some(heights[channel]).filter(|height| *height > 0.0);
+            pos2(x, rect.bottom() - height.unwrap_or(-2.0))
+        });
+        let stroke = Stroke::new(1.0_f32, color.gamma_multiply(0.8));
+        painter.add(Shape::line(points.collect(), stroke));
+    }
+}
+
+/// The areas of the three colors between two places, each with the heights there.
+fn paint_section(
+    mesh: &mut Mesh,
+    bottom: f32,
+    (left, from): (f32, [f32; 3]),
+    (right, to): (f32, [f32; 3]),
+) {
+    let at = |t: f32| [0, 1, 2].map(|c| from[c] + (to[c] - from[c]) * t);
+    // Between the places where two of them cross, their order stays the same.
+    let crossing = |(a, b): (usize, usize)| {
+        let (before, after) = (from[a] - from[b], to[a] - to[b]);
+        (before * after < 0.0).then(|| before / (before - after))
+    };
+    let mut stops = vec![0.0, 1.0];
+    stops.extend([(0, 1), (0, 2), (1, 2)].into_iter().filter_map(crossing));
+    stops.sort_by(f32::total_cmp);
+    for stop in stops.windows(2) {
+        let (start, end, middle) = (at(stop[0]), at(stop[1]), at((stop[0] + stop[1]) / 2.0));
+        let [x0, x1] = [stop[0], stop[1]].map(|t| left + (right - left) * t);
+        let mut order = [0, 1, 2];
+        order.sort_by(|a, b| middle[*a].total_cmp(&middle[*b]));
+        // Where the areas of several colors overlap, their light adds up.
         let mut color = [215_u8; 3];
-        let mut bottom = rect.bottom();
-        for (value, channel) in heights {
-            let height = (value as f32 / highest).min(1.0) * (HEIGHT - 4.0);
-            let top = rect.bottom() - height;
-            if top < bottom {
-                let [r, g, b] = color;
-                let bar: [Pos2; 2] = [pos2(left, top), pos2(left + width, bottom)];
-                let fill = Color32::from_rgb(r, g, b).gamma_multiply(0.75);
-                painter.rect_filled(Rect::from_min_max(bar[0], bar[1]), 0.0, fill);
-                bottom = top;
+        let mut below = [0.0; 2];
+        for channel in order {
+            let above = [start[channel], end[channel]];
+            let [r, g, b] = color;
+            let fill = Color32::from_rgb(r, g, b).gamma_multiply(0.75);
+            let first = mesh.vertices.len() as u32;
+            for (x, height) in [
+                (x0, below[0]),
+                (x1, below[1]),
+                (x0, above[0]),
+                (x1, above[1]),
+            ] {
+                mesh.colored_vertex(pos2(x, bottom - height), fill);
             }
+            mesh.add_triangle(first, first + 1, first + 2);
+            mesh.add_triangle(first + 1, first + 2, first + 3);
+            below = above;
             color[channel] = 70;
         }
     }

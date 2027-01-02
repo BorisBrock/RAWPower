@@ -22,7 +22,7 @@ use crate::{
     brush::Part,
     color_editor::{self, ColorEdits, Pick},
     crop::{Crop, CropTool},
-    curve::{self, Curve, Curves},
+    curve::{self, Curve, Curves, End},
     denoise::Status,
     glide::Glide,
     gpu::GpuPhoto,
@@ -1031,7 +1031,7 @@ const TOOLS: [Tool; 25] = [
         Tab::Light,
         false,
         // Not the names of the colors, as for the mixer.
-        "gradation contrast s-curve points channels matte faded",
+        "gradation contrast s-curve points channels matte faded levels",
         Content::Curve,
     ),
     // First what is wrong with all colors, then with some of them, and then the look.
@@ -1369,6 +1369,8 @@ pub struct PanelPhoto<'a> {
     pub pick_problem: Option<&'static str>,
     /// Why no gray area can be picked at the moment.
     pub gray_problem: Option<&'static str>,
+    /// The same for the ends of the tone curve.
+    pub end_problem: Option<&'static str>,
     pub mask_problem: Option<&'static str>,
 }
 
@@ -1609,11 +1611,18 @@ impl ToolsPanel {
             Picking::Gray => WHITE_BALANCE,
             // The colors of masks are not in a tool.
             Picking::Mask => return,
+            // Only its buttons start that.
+            Picking::End(_) => return,
         };
         self.reveal = Some(name);
         self.search.clear();
         self.tab = Tab::Color;
         self.layout.open.insert(name.to_owned(), true);
+    }
+
+    /// Which of the tone curves the user changes, as an index in `Curves`.
+    pub fn selected_curve(&self) -> usize {
+        self.curve_color
     }
 
     pub fn select_color_edit(&mut self, index: usize) {
@@ -1968,8 +1977,17 @@ impl ToolsPanel {
             }
             (Content::Curve, Shown::All) => {
                 let curves = &mut photo.values.curves;
-                curve_content(ui, curves, &mut self.curve_color, photo.curve_histogram);
+                let counts = photo.curve_histogram;
+                curve_content(ui, curves, &mut self.curve_color, counts);
                 self.shown_curve = Some(self.curve_color);
+                // The histogram is the one of the original then.
+                let counts = counts.filter(|_| !*photo.compare);
+                let (problem, picking) = (photo.end_problem, photo.picking);
+                if let Some(end) =
+                    curve_buttons(ui, curves, self.curve_color, counts, problem, picking)
+                {
+                    return Some(Request::Pick(Picking::End(end)));
+                }
             }
             (Content::ColorEditor, Shown::All) => {
                 let layer = photo.layers.find(photo.layer);
@@ -2644,6 +2662,54 @@ fn curve_content(ui: &mut Ui, curves: &mut Curves, selected: &mut usize, counts:
     colors[0] = theme::accent();
     let name = CURVE_COLORS[*selected].0;
     curve::show(ui, curves, *selected, name, colors, counts);
+}
+
+/// Moves the ends of a curve. Returns the one that the user wants to pick in the photo.
+fn curve_buttons(
+    ui: &mut Ui,
+    curves: &mut Curves,
+    selected: usize,
+    counts: Option<&Counts>,
+    problem: Option<&'static str>,
+    picking: Option<Picking>,
+) -> Option<End> {
+    let mut wanted = None;
+    ui.horizontal(|ui| {
+        // The preview has other colors.
+        let counts = counts.filter(|_| problem.is_none());
+        let fitted = counts.and_then(|counts| curve::fitted(curves, selected, counts));
+        let button = ui
+            .add_enabled(fitted.is_some(), Button::new("Auto levels"))
+            .on_hover_text("Move the ends of the curve to the darkest and brightest tones")
+            .on_disabled_hover_text(problem.unwrap_or("There is nothing to stretch"));
+        if button.clicked()
+            && let Some(fitted) = fitted
+        {
+            curves[selected] = fitted;
+        }
+        for (end, name, hint) in [
+            (
+                End::Black,
+                "Pick black",
+                "Click something that should be black",
+            ),
+            (
+                End::White,
+                "Pick white",
+                "Click something that should be white",
+            ),
+        ] {
+            let button = Button::new(name).selected(picking == Some(Picking::End(end)));
+            let button = ui
+                .add_enabled(problem.is_none(), button)
+                .on_hover_text(hint)
+                .on_disabled_hover_text(problem.unwrap_or_default());
+            if button.clicked() {
+                wanted = Some(end);
+            }
+        }
+    });
+    wanted
 }
 
 /// A row to choose one of several colors. Those with edits get a small mark.

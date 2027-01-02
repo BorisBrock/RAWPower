@@ -93,6 +93,7 @@ use auto::{Adjustment, Auto, STYLES};
 use brush::{Brush, Stroke, Strokes};
 use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
+use curve::End;
 use denoise::Denoiser;
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Key,
@@ -272,6 +273,8 @@ struct App {
     skin_to_pick: Option<(Corners, Vec<f32>)>,
     /// The color that is being picked is that one.
     picks_skin: bool,
+    /// The end of which tone curve the last click was for, as an index in `Curves`.
+    picked_end: Option<(End, usize)>,
     settings: SettingsDialog,
     exporter: Exporter,
     export_dialog: ExportDialog,
@@ -414,6 +417,7 @@ impl App {
             wants_eyes: false,
             skin_to_pick: None,
             picks_skin: false,
+            picked_end: None,
             settings: SettingsDialog::new(None, Default::default()),
             info: InfoLoader::new(ctx),
             tools: ToolsPanel::default(),
@@ -1105,6 +1109,7 @@ impl App {
         };
         let pick_problem = self.pick_problem(Picking::Color);
         let gray_problem = self.pick_problem(Picking::Gray);
+        let end_problem = self.pick_problem(Picking::End(End::Black));
         let mask_problem = self.pick_problem(Picking::Mask);
         let smart_problem = self.smart_problem();
         let size = self.photo_size();
@@ -1152,6 +1157,7 @@ impl App {
             picking: self.picking,
             pick_problem,
             gray_problem,
+            end_problem,
             mask_problem,
         };
         let request = self.tools.ui(ui, &mut photo);
@@ -1412,6 +1418,16 @@ impl App {
         // Otherwise, nothing would seem to happen.
         self.compare = false;
         self.hidden.clear();
+    }
+
+    /// Makes this color black or white with a tone curve, which has not changed it yet.
+    fn pick_end(&mut self, color: [f32; 3]) {
+        if let Some((end, curve)) = self.picked_end.take() {
+            let tone = curve::tone_to_pick(curve, end, color);
+            self.change_selected(|values| values.curves[curve].pick_end(end, tone));
+            // Otherwise, nothing would seem to happen.
+            self.compare = false;
+        }
     }
 
     /// Picks the typical color of the skin that the selected layer contains.
@@ -2913,6 +2929,7 @@ impl App {
         self.wanted_skin = None;
         self.skin_to_pick = None;
         self.picks_skin = false;
+        self.picked_end = None;
         self.confirm_smart = None;
         if let Some(finder) = &mut self.mask_finder {
             finder.leave_photo();
@@ -3513,8 +3530,17 @@ impl App {
                     if let Some(picker) = &mut self.picker {
                         let picking = pointer.zip(self.picking);
                         // Also while comparing, and as it is before what it is for.
-                        let stack = self.hidden.apply(&all);
+                        let mut stack = self.hidden.apply(&all);
+                        let curve = self.tools.selected_curve();
+                        if let Some((_, Picking::End(_))) = picking {
+                            stack = stack.before_curve(self.selected, curve);
+                        }
                         let place = picking.map(|(at, picking)| {
+                            let at = match picking {
+                                // Without the background next to the photo.
+                                Picking::End(_) => rect.shrink(PICK_REACH).clamp(at),
+                                _ => at,
+                            };
                             let (corners, in_frame) = area_at(at);
                             Area {
                                 photo,
@@ -3525,12 +3551,16 @@ impl App {
                                     Picking::Color => Output::Picked(self.selected),
                                     Picking::Gray => Output::Unbalanced(self.selected),
                                     Picking::Mask => Output::MaskColors,
+                                    Picking::End(_) => Output::Photo,
                                 },
                             }
                         });
                         let clicked = picking.is_some() && response.clicked();
                         if clicked {
                             self.last_pick = time;
+                            if let Some(Picking::End(end)) = self.picking {
+                                self.picked_end = Some((end, curve));
+                            }
                             self.picking = self.picking.filter(|_| ui.input(|i| i.modifiers.shift));
                         }
                         if let Some((corners, cells)) = self.skin_to_pick.take() {
@@ -3547,9 +3577,16 @@ impl App {
                             self.picks_skin &= !clicked;
                             picked = picker.update(ui.ctx(), place, clicked);
                         }
-                        if let Some((at, _)) = picking {
+                        if let Some((at, picking)) = picking {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                            let color = picker.color.map(color_editor::swatch);
+                            let color = picker.color.map(|color| match picking {
+                                // As it is on the screen.
+                                Picking::End(_) => {
+                                    let [r, g, b] = color.map(|v| (v * 255.0).round() as u8);
+                                    Color32::from_rgb(r, g, b)
+                                }
+                                _ => color_editor::swatch(color),
+                            });
                             color_editor::paint_picker(ui, at, color);
                         }
                     }
@@ -3609,6 +3646,7 @@ impl App {
         match picked {
             Some((color, Output::Unbalanced(_))) => self.balance(color),
             Some((color, Output::MaskColors)) => self.add_mask_color(color),
+            Some((color, Output::Photo)) => self.pick_end(color),
             Some((color, _)) => self.add_color_edit(color),
             None => {}
         }

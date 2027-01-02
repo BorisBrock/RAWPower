@@ -172,6 +172,25 @@ photo. For blue shadows and yellow highlights,
 <figcaption>Left: original. Right: a faded look, with the curve shown here.</figcaption>
 </figure>
 
+### Set black and white
+
+The two ends of the curve work like the levels in other apps. Drag the left end to the right, and
+all tones before it become black. Drag the right end to the left, and all tones after it
+become white. The buttons below the graph do this for you:
+
+Auto levels
+:   Moves the ends to where the tones of the photo begin and end. This gives a dull photo its full
+    contrast. Ends that you have moved up or down stay at that height.
+
+Pick black, Pick white
+:   Click a place in the photo that should be plain black or white. Hold ++shift++ while clicking
+    to try several places. ++esc++ stops it.
+
+Points of the curve that are beyond a new end are removed.
+
+The buttons change the curve that is chosen above the graph. For an old scan with a color
+cast, choose red, green and blue one after the other, and click "Auto levels" for each.
+
 !!! tip "Three common curves"
 
     - **More contrast:** pull a point in the dark tones down a bit, and one in the

@@ -1,6 +1,8 @@
 //! The tone curve: its points, what it does to the tones, and the graph to
 //! change it with.
 
+use std::iter;
+
 use eframe::egui::{
     Align2, Color32, Context, CursorIcon, EventFilter, FontId, Key, Mesh, Modifiers, Painter, Pos2,
     Rect, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2,
@@ -18,6 +20,13 @@ const MIN_GAP: f64 = 1.0;
 /// Values in the table for the shader, which blends between them. Also in
 /// `develop.wgsl`.
 pub const STEPS: usize = 256;
+
+/// One of the two ends of a curve.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum End {
+    Black,
+    White,
+}
 
 /// Goes through its points, from left to right. They have the brightness on the
 /// screen before and after the curve, from 0 to 100. There are at least two.
@@ -87,6 +96,41 @@ impl Curve {
             self.count -= 1;
             self.points[self.count] = [0.0; 2];
         }
+    }
+
+    /// With other points at the ends. Those that are no longer between them are removed.
+    /// `None` if the ends are too close.
+    fn with_ends(&self, first: [f64; 2], last: [f64; 2]) -> Option<Self> {
+        let inner = self.points[1..self.count - 1].iter().copied();
+        let fits = |point: &[f64; 2]| {
+            let gap = (point[0] - first[0]).min(last[0] - point[0]);
+            gap > MIN_GAP - 1e-6
+        };
+        let points: Vec<_> = iter::once(first)
+            .chain(inner.filter(fits))
+            .chain(iter::once(last))
+            .collect();
+        Self::from_points(&points)
+    }
+
+    /// Makes this tone, from 0 to 1, and all below it black, or all above it white.
+    pub fn pick_end(&mut self, end: End, tone: f32) {
+        let tone = round(100.0 * f64::from(tone.clamp(0.0, 1.0)));
+        let (first, last) = (self.points[0], self.points[self.count - 1]);
+        let changed = match end {
+            End::Black => self.with_ends([tone.min(last[0] - MIN_GAP).max(0.0), 0.0], last),
+            End::White => self.with_ends(first, [tone.max(first[0] + MIN_GAP).min(100.0), 100.0]),
+        };
+        if let Some(changed) = changed {
+            *self = changed;
+        }
+    }
+
+    /// Moves the ends sideways to these tones, from 0 to 1. How bright they become stays.
+    fn fit(&self, [low, high]: [f32; 2]) -> Option<Self> {
+        let [low, high] = [low, high].map(|tone| round(100.0 * f64::from(tone)));
+        let (first, last) = (self.points[0], self.points[self.count - 1]);
+        self.with_ends([low, first[1]], [high, last[1]])
     }
 
     /// The results for evenly spaced tones, all from 0 to 1. A smooth curve that
@@ -166,6 +210,24 @@ pub const UNEDITED: Curves = [Curve::NEUTRAL; 4];
 pub fn shader_table(curves: &Curves) -> [f32; 4 * STEPS] {
     let tables = curves.each_ref().map(Curve::table);
     std::array::from_fn(|i| tables[i % 4][i / 4])
+}
+
+/// The curve for these tones with its ends where they begin and end. `None` if that would
+/// change nothing, or if there is hardly any contrast that could be stretched.
+pub fn fitted(curves: &Curves, selected: usize, counts: &Counts) -> Option<Curve> {
+    let ends = counts.ends(selected.checked_sub(1))?;
+    let curve = curves[selected];
+    curve.fit(ends).filter(|fitted| *fitted != curve)
+}
+
+/// Which brightness of a color on the screen a curve has to change, so that the color becomes
+/// plain black or white.
+pub fn tone_to_pick(selected: usize, end: End, color: [f32; 3]) -> f32 {
+    match (selected.checked_sub(1), end) {
+        (Some(channel), _) => color[channel],
+        (None, End::Black) => color.into_iter().fold(0.0, f32::max),
+        (None, End::White) => color.into_iter().fold(1.0, f32::min),
+    }
 }
 
 /// Between frames.
@@ -401,6 +463,36 @@ mod tests {
 
     fn at(curve: &Curve, x: f64) -> f64 {
         f64::from(curve.table()[(x / 100.0 * (STEPS - 1) as f64).round() as usize]) * 100.0
+    }
+
+    #[test]
+    fn picked_ends_become_black_and_white() {
+        let mut curve = Curve::from_points(&[[0.0, 20.0], [30.0, 40.0], [100.0, 90.0]]).unwrap();
+        curve.pick_end(End::Black, 0.1);
+        curve.pick_end(End::White, 0.8);
+        assert_eq!(curve.points(), [[10.0, 0.0], [30.0, 40.0], [80.0, 100.0]]);
+        // Points beyond the new end are gone.
+        curve.pick_end(End::Black, 0.5);
+        assert_eq!(curve.points(), [[50.0, 0.0], [80.0, 100.0]]);
+        // Never past the other end.
+        curve.pick_end(End::Black, 0.9);
+        assert_eq!(curve.points(), [[79.0, 0.0], [80.0, 100.0]]);
+        curve.pick_end(End::White, 0.0);
+        assert_eq!(curve.points(), [[79.0, 0.0], [80.0, 100.0]]);
+
+        // All parts of the color have to become black or white.
+        let color = [0.2, 0.5, 0.3];
+        assert_eq!(tone_to_pick(0, End::Black, color), 0.5);
+        assert_eq!(tone_to_pick(0, End::White, color), 0.2);
+        assert_eq!(tone_to_pick(3, End::White, color), 0.3);
+    }
+
+    #[test]
+    fn fitted_ends_keep_their_brightness() {
+        let curve = Curve::from_points(&[[0.0, 20.0], [50.0, 60.0], [100.0, 90.0]]).unwrap();
+        let fitted = curve.fit([0.1, 0.7]).unwrap();
+        assert_eq!(fitted.points(), [[10.0, 20.0], [50.0, 60.0], [70.0, 90.0]]);
+        assert_eq!(fitted.fit([0.1, 0.7]), Some(fitted));
     }
 
     #[test]

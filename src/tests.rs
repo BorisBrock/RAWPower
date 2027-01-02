@@ -25,7 +25,7 @@ use crate::{
     brush::{Brush, Strokes},
     color_editor::{ColorEdit, MAX_EDITS},
     crop::Crop,
-    curve::Curve,
+    curve::{Curve, End},
     denoise::Image,
     encode::Format,
     export::{Existing, Metadata, Options, Sharpening},
@@ -4745,6 +4745,78 @@ fn tone_curve_shows_the_tones_it_changes() {
     // The curve for red gets what the one for all colors has made.
     h.get_by_label("Red").click();
     wait_until(&mut h, |app| is_near(peak(&app.curve_histogram), 115));
+}
+
+#[test]
+#[ignore]
+fn ends_of_the_tone_curve_are_found_and_picked() {
+    // From 20 % to 70 % on the screen, without plain black or white.
+    let photo = grey_photo(|x, _| DEFAULT_CURVE.invert((0.2 + 0.5 * x as f32 / 599.0).powf(2.2)));
+    let mut h = gpu_app(&photo);
+    let area = canvas(&h);
+    h.state_mut().tools.search = "tone curve".to_owned();
+    wait_until(&mut h, |app| {
+        let histogram = app.curve_histogram.as_ref();
+        histogram.is_some_and(|histogram| histogram.counts().is_some())
+    });
+    h.run();
+    let ends = |app: &App, curve: usize| {
+        let points = app.values.curves[curve].points();
+        [points[0], points[points.len() - 1]]
+    };
+    let is_near = |[low, high]: [[f64; 2]; 2], x: [f64; 2]| {
+        let near = (low[0] - x[0]).abs() < 2.5 && (high[0] - x[1]).abs() < 2.5;
+        near && low[1] == 0.0 && high[1] == 100.0
+    };
+
+    h.get_by_label("Auto levels").click();
+    h.run();
+    let found = ends(h.state(), 0);
+    assert!(is_near(found, [20.0, 70.0]), "{found:?}");
+    // There is nothing left to do.
+    h.get_by_label("Auto levels").click();
+    h.run();
+    assert_eq!(ends(h.state(), 0), found);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(h.state().values.curves, UNEDITED.curves);
+
+    // The old curve does not matter for what is picked.
+    h.state_mut().values.curves[0] = Curve::from_points(&[[0.0, 50.0], [100.0, 60.0]]).unwrap();
+    for (button, end, x) in [
+        ("Pick black", End::Black, 0.2),
+        ("Pick white", End::White, 0.8),
+    ] {
+        h.get_by_label(button).click();
+        h.run();
+        assert_eq!(h.state().picking, Some(Picking::End(end)));
+        let before = h.state().values;
+        click(&mut h, area.lerp_inside(vec2(x, 0.5)));
+        wait_until(&mut h, |app| app.values != before);
+        assert_eq!(h.state().picking, None);
+    }
+    let picked = ends(h.state(), 0);
+    assert!(is_near(picked, [30.0, 60.0]), "{picked:?}");
+
+    // For a single color, in a layer.
+    let id = add_layer(&mut h, EVERYWHERE);
+    h.state_mut().selected = id;
+    // It would push the buttons out of the window.
+    h.state_mut().tools.layers_open = false;
+    h.run_steps(30);
+    h.state_mut().values = UNEDITED;
+    h.get_by_label("Red").click();
+    h.run_steps(3);
+    h.get_by_label("Pick black").click();
+    h.run_steps(3);
+    assert_eq!(h.state().picking, Some(Picking::End(End::Black)));
+    click(&mut h, area.lerp_inside(vec2(0.5, 0.5)));
+    wait_until(&mut h, |app| *app.selected_values() != UNEDITED);
+    let curves = h.state().selected_values().curves;
+    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(curves[0], Curve::NEUTRAL);
+    let [x, y] = curves[1].points()[0];
+    assert!((x - 45.0).abs() < 2.5 && y == 0.0, "{x} {y}");
 }
 
 /// Gray, with a white area of this size in the middle and black at the left edge.

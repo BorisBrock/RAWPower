@@ -72,6 +72,8 @@ On macOS, use ++cmd++ instead of ++ctrl++.
 | Move a point | Drag, with ++shift++ for fine control |
 | Move the selected point a little | ++arrow-left++ ++arrow-right++ ++arrow-up++ ++arrow-down++, with ++shift++ for smaller steps |
 | Remove a point | Double-click, or ++delete++ for the selected one |
+| Try several places for black or white | ++shift++ and click them |
+| Stop picking | ++esc++ |
 
 ## White balance
 
