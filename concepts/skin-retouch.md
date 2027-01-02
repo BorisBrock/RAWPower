@@ -317,6 +317,21 @@ After a test with nine RAW portraits, these parts were changed:
 **Known limits:** a beard still gets a bit softer. Painted masks have no face size, so a quarter of the long edge
 is used. **Not tested enough:** redness in dark skin, and in groups with very different skin.
 
+## 13. Dark circles as skin
+
+The layer for dark circles was hard to use: its strength was hidden in "Opacity", and the tools for skin had
+hardly any effect in it. This replaces parts of 10:
+
+- **"Brighten dark circles"** is a slider in "Skin smoothing", only for this layer. At 100, the skin gets as bright
+  as the cheek, by up to 0.8 stops. The opacity of the layer is now 100, as 50 also halved all other tools.
+- **The mask has two parts in one:** up to 50% is how much skin it covers, and the rest is how dark that is. So
+  the tools for skin work everywhere below the eyes.
+- **Finer wrinkles** are softened there, in two more sizes. Elsewhere, these would be pores.
+
+**Tested** with one RAW portrait. With "Soften wrinkles" at 100, about a third of the structure below an eye is gone.
+**Known limits:** right at the inner corner of the eye, where the mask ends, about half of the darkness is left.
+Layers made before this change stay as they were.
+
 ## Sources
 
 The help of Capture One blocks automated access. Those facts come from search excerpts and press articles.

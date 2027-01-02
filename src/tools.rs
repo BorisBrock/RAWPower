@@ -486,6 +486,8 @@ pub const DEFRINGE: usize = 79;
 pub const REDNESS: usize = 80;
 /// Without the network. Only the one of the background counts.
 pub const DENOISE_CLASSIC: usize = 81;
+/// Only in layers for dark circles.
+pub const DARK_CIRCLES: usize = 82;
 /// What `SHARPENING` starts with for RAW photos, which are soft, as the sensor has a filter
 /// against moiré.
 pub const RAW_SHARPENING: f64 = 50.0;
@@ -526,7 +528,7 @@ pub const NEW_HDR: f64 = 75.0;
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 82] = [
+pub const SETTINGS: [Setting; 83] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -683,6 +685,11 @@ pub const SETTINGS: [Setting; 82] = [
         "face portrait red skin pimples acne rosacea couperose blotches spots cheeks nose",
     ),
     Setting::effect("denoise_classic", "Noise reduction without AI", ""),
+    Setting::amount(
+        "dark_circles",
+        "Brighten dark circles",
+        "face portrait eyes bags rings shadows below under tired",
+    ),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -1164,7 +1171,7 @@ const TOOLS: [Tool; 25] = [
         Tab::Detail,
         true,
         "face portrait retouch beauty blemish pimple redness complexion",
-        Content::Skin(&[SMOOTHNESS, REDNESS, WRINKLES]),
+        Content::Skin(&[DARK_CIRCLES, SMOOTHNESS, REDNESS, WRINKLES]),
     )
     .hint("Makes blotches, redness and wrinkles weaker, but keeps pores. Needs a layer for skin"),
     Tool::new(
@@ -1264,7 +1271,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 30] = [
+const AGENT_NOTES: [(&str, &str); 31] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1298,6 +1305,10 @@ const AGENT_NOTES: [(&str, &str); 30] = [
     (
         "redness",
         "Makes red areas and pimples like the skin around them. Only in a layer for skin",
+    ),
+    (
+        "dark_circles",
+        "Makes the skin below the eyes as bright as the cheek at 100. Only in a layer for dark circles",
     ),
     ("dehaze", "Positive removes haze"),
     (
@@ -1536,6 +1547,8 @@ pub enum Request {
     RetryDenoise,
     /// Needs a neural network, and maybe a download.
     Smart(Smart),
+    /// Find the eyes, and select the layer for dark circles.
+    DarkCircles,
     CancelSmart,
     /// A layer for the skin of all people.
     Everyone,
@@ -2234,15 +2247,53 @@ fn skin_content(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) -> Opti
             if clicked {
                 request = Some(Request::Smart(Smart::Skin));
             }
+            request = request.take().or(find_dark_circles(ui, settings, photo));
         });
         // Sliders would change the whole photo. But what is already set can be changed.
         let is_used = settings.iter().any(|i| photo.values[*i] != 0.0);
         if photo.layer == BACKGROUND && !is_used {
             return request;
         }
+    } else if !layer.is_some_and(layers::Layer::has_dark_circles) {
+        let circles = photo
+            .layers
+            .get()
+            .iter()
+            .find(|layer| layer.has_dark_circles());
+        if let Some((id, name)) = circles.map(|layer| (layer.id, layer.name.clone())) {
+            if settings.contains(&DARK_CIRCLES) {
+                let button = Button::new(format!("Edit “{name}”")).truncate();
+                if ui.add(button).on_hover_text("Select this layer").clicked() {
+                    *photo.selected = id;
+                }
+            }
+        } else {
+            request = find_dark_circles(ui, settings, photo);
+        }
     }
-    show_settings(ui, settings, photo);
+    let has_circles = (photo.layers.find(photo.layer)).is_some_and(layers::Layer::has_dark_circles);
+    let settings: Vec<usize> = (settings.iter().copied())
+        .filter(|i| *i != DARK_CIRCLES || has_circles || photo.values[*i] != 0.0)
+        .collect();
+    show_settings(ui, &settings, photo);
     request
+}
+
+/// A button for their layer, unless there is one.
+fn find_dark_circles(ui: &mut Ui, settings: &[usize], photo: &PanelPhoto) -> Option<Request> {
+    let mut layers = photo.layers.get().iter();
+    if !settings.contains(&DARK_CIRCLES) || layers.any(layers::Layer::has_dark_circles) {
+        return None;
+    }
+    let problem = photo.smart_problem.or_else(|| {
+        let is_full = photo.layers.is_full();
+        is_full.then_some("There cannot be more layers")
+    });
+    ui.add_enabled(problem.is_none(), Button::new("Find dark circles"))
+        .on_hover_text("Add layers for the eyes of a person, and dark circles below them")
+        .on_disabled_hover_text(problem.unwrap_or_default())
+        .clicked()
+        .then_some(Request::DarkCircles)
 }
 
 /// Returns whether the user wants to import some. `pointed` becomes the one below the pointer.

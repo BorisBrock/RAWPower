@@ -221,10 +221,14 @@ pub struct Eyes {
     /// From 0 to 1.
     pub irises: Vec<f32>,
     pub whites: Vec<f32>,
-    /// How much darker than the cheek it is, in stops.
+    /// The skin where dark circles can be.
+    pub below: Vec<f32>,
+    /// How much darker than the cheek it is there, in stops.
     pub circles: Vec<f32>,
     /// The red, green and blue of the dark circles minus those of the cheeks, in stops.
     pub tone: [f32; 3],
+    /// See `Skin`.
+    pub face_size: Option<f32>,
 }
 
 /// A square part of the photo, in its pixels, which may reach beyond it.
@@ -455,16 +459,19 @@ impl People {
         size: [usize; 2],
     ) -> Result<Option<Eyes>, String> {
         let count = size[0] * size[1];
+        let chosen = choose(faces, who, photo);
         let mut all = Eyes {
             irises: vec![0.0; count],
             whites: vec![0.0; count],
+            below: vec![0.0; count],
             circles: vec![0.0; count],
             tone: [0.0; 3],
+            face_size: face_size(faces, &chosen, photo),
         };
         // Of the mask, in pixels of the photo.
         let pixel = photo.max_elem() / size[0].max(size[1]) as f32;
         let mut found = 0.0;
-        for i in choose(faces, who, photo) {
+        for i in chosen {
             let face = &faces[i];
             if face.size() < LEAST_FACE {
                 continue;
@@ -504,6 +511,7 @@ impl People {
             let pairs = [
                 (&mut all.irises, &parts.irises),
                 (&mut all.whites, &parts.whites),
+                (&mut all.below, &parts.below),
                 (&mut all.circles, &parts.circles),
             ];
             for (all, part) in pairs {

@@ -193,15 +193,22 @@ fn ellipse(pixels: &[u8], area: Area) -> [[u32; 2]; 2] {
 pub enum Part {
     Face,
     Body,
+    /// The skin below the eyes. Its mask has `BELOW_EYES` where that is as bright as the cheek, and
+    /// more where it is darker.
+    BelowEyes,
 }
 
+/// Also in the shader.
+pub const BELOW_EYES: f32 = 0.5;
+
 impl Part {
-    pub const ALL: [Self; 2] = [Self::Face, Self::Body];
+    pub const ALL: [Self; 3] = [Self::Face, Self::Body, Self::BelowEyes];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Face => "Face",
             Self::Body => "Body",
+            Self::BelowEyes => "Below the eyes",
         }
     }
 }

@@ -323,6 +323,14 @@ impl Layer {
         };
         Part::ALL.iter().any(|part| strokes.shows(*part).is_some())
     }
+
+    /// Whether the app has made it for dark circles below the eyes.
+    pub fn has_dark_circles(&self) -> bool {
+        let Shape::Brush(strokes) = &self.mask.shape else {
+            return false;
+        };
+        strokes.shows(Part::BelowEyes).is_some()
+    }
 }
 
 /// The layers above the background, the lowest first. Copies are cheap, as they are
@@ -1359,7 +1367,8 @@ pub fn settings(
         match &mut layer.mask.shape {
             Shape::Brush(strokes) => {
                 ui.horizontal(|ui| {
-                    for part in Part::ALL {
+                    // Without the area below the eyes, nothing would be left.
+                    for part in [Part::Face, Part::Body] {
                         if let Some(mut shown) = strokes.shows(part)
                             && ui.checkbox(&mut shown, part.name()).changed()
                         {

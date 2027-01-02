@@ -56,6 +56,7 @@ struct Layer {
     // and once on a full mask, and then follow the number of colours, and 1 if there are any
     // strokes.
     factors: vec4f,
+    // For a painted mask, the second one is 1 if it is for dark circles below the eyes.
     // The last two are where the mask starts to fade out, and its kind: 0 for a radial
     // one, 1 for a linear one, which only has the first part, 2 for a painted one, and 3
     // for one of colours.
@@ -161,6 +162,7 @@ const SMOOTH_SIZE = 77u;
 const WRINKLES = 78u;
 const DEFRINGE = 79u;
 const REDNESS = 80u;
+const DARK_CIRCLES = 82u;
 
 // How much more visible structures become for each stop that highlights are darkened.
 const HIGHLIGHT_STRUCTURE = 0.6;
@@ -574,6 +576,43 @@ fn face_pixels() -> f32 {
     return FACE * pow(FACE_RANGE, full_value(SMOOTH_SIZE)) * max(size.x, size.y);
 }
 
+// The mask of a layer for dark circles is at least this where there is skin below the eyes, and more
+// where it is darker than the cheek: 1 stands for this many stops. Also in brush.rs and smart.rs.
+const BELOW_EYES = 0.5;
+const DARKEST_CIRCLES = 0.8;
+
+fn has_dark_circles(layer: u32) -> bool {
+    let offsets = params.layers[layer - 1u].offsets;
+    return offsets.w > 1.5 && offsets.w < 2.5 && offsets.y > 0.5;
+}
+
+// How much skin a layer covers, if its mask is this.
+fn covered_skin(layer: u32, weight: f32) -> f32 {
+    return select(weight, min(weight / BELOW_EYES, 1.0), has_dark_circles(layer));
+}
+
+fn skin_mask(layer: u32, place: vec2f, seen: Seen) -> f32 {
+    return covered_skin(layer, mask(layer, place, seen));
+}
+
+// Like `value`, for the tools for skin.
+fn skin_value(setting: u32, weight: f32) -> f32 {
+    if LAYERED && current > 0u {
+        let opacity = params.layers[current - 1u].extras.x;
+        return full_value(setting) * opacity * covered_skin(current, weight);
+    }
+    return full_value(setting);
+}
+
+// How many stops brighter dark circles get in the current layer.
+fn brighten_circles(weight: f32) -> f32 {
+    if !LAYERED || current == 0u || !has_dark_circles(current) {
+        return 0.0;
+    }
+    let darker = DARKEST_CIRCLES * max(weight - BELOW_EYES, 0.0) / (1.0 - BELOW_EYES);
+    return full_value(DARK_CIRCLES) * params.layers[current - 1u].extras.x * darker;
+}
+
 // Sizes of what is smoothed, as parts of a face: from just above the pores to small shadows.
 const SKIN_SIZES = array<f32, 4>(0.004, 0.009, 0.02, 0.045);
 // How strong shapes of these sizes are, in stops, if they are wrinkles or folds, which stay.
@@ -648,8 +687,8 @@ fn skin_around(
         if LAYERED && current > 0u {
             let seen = see(there, to_oklab(there));
             // Also a bit further away, as each place is already an average of what is around it.
-            weight = mask(current, position + away * upright(toward), seen)
-                * mask(current, position + (away + 0.7) * upright(toward), seen);
+            weight = skin_mask(current, position + away * upright(toward), seen)
+                * skin_mask(current, position + (away + 0.7) * upright(toward), seen);
         }
         sum += weight * vec4f(there, 1.0);
     }
@@ -710,11 +749,11 @@ fn less_red(
             let middle = position + upright(way);
             let ahead = upright(close / size);
             let aside = upright(vec2f(-close.y, close.x) / size);
-            weight = mask(current, middle, seen)
-                * mask(current, middle + ahead, seen)
-                * mask(current, middle - ahead, seen)
-                * mask(current, middle + aside, seen)
-                * mask(current, middle - aside, seen);
+            weight = skin_mask(current, middle, seen)
+                * skin_mask(current, middle + ahead, seen)
+                * skin_mask(current, middle - ahead, seen)
+                * skin_mask(current, middle + aside, seen)
+                * skin_mask(current, middle - aside, seen);
         }
         // Less for a beard, which is darker than skin and grey, and less at the end, so that
         // nothing appears suddenly.
@@ -739,12 +778,16 @@ fn less_red(
     return exp2(change * vec3f(0.0, 1.0, REDNESS_BLUE));
 }
 
-// How wide wrinkles are, as parts of a face.
-const WRINKLE_SIZES = array<f32, 4>(0.004, 0.008, 0.016, 0.03);
+// How wide wrinkles are, as parts of a face. The first ones are only for the thin skin below the
+// eyes, as they would be pores elsewhere.
+const WRINKLE_SIZES = array<f32, 6>(0.001, 0.002, 0.004, 0.008, 0.016, 0.03);
+const FIRST_WRINKLE = 2u;
 // How much of each size is evened out. They overlap, so these are more than 1 together.
-const WRINKLE_PARTS = array<f32, 4>(0.45, 0.5, 0.5, 0.35);
+const WRINKLE_PARTS = array<f32, 6>(0.45, 0.5, 0.45, 0.5, 0.5, 0.35);
 // Deeper lines of these sizes are the form of the face, such as the nose, in stops.
-const WRINKLE_FORMS = array<f32, 4>(2.0, 1.2, 0.5, 0.2);
+const WRINKLE_FORMS = array<f32, 6>(2.0, 2.0, 2.0, 1.2, 0.5, 0.2);
+// Below the eyes, there is no such form, so deeper lines are wrinkles as well.
+const FORMS_BELOW_EYES = 2.0;
 const WRINKLE_WAYS = 8u;
 // Shallower lines are the texture of the skin, in stops.
 const WRINKLE_LEAST = vec2f(0.01, 0.04);
@@ -784,8 +827,14 @@ fn soften_wrinkles(place: vec2f, position: vec2f, correction: vec4f, step: f32) 
     var brightest = -100.0;
     var reddest = -100.0;
     var palest = 100.0;
-    for (var i = 0u; i < 4u; i++) {
+    let below_eyes = LAYERED && current > 0u && has_dark_circles(current);
+    let deeper = select(1.0, FORMS_BELOW_EYES, below_eyes);
+    for (var i = select(FIRST_WRINKLE, 0u, below_eyes); i < 6u; i++) {
         let reach = sizes[i] * face;
+        // Nothing that is too fine to be seen.
+        if i < FIRST_WRINKLE && reach < 0.5 * step {
+            continue;
+        }
         let level = max(log2(max(0.8 * reach, step)), 0.0);
         let middle = max(skin_at(0.5 + place, level, correction), vec3f(1e-5));
         let own = log2(luminance(middle));
@@ -801,7 +850,7 @@ fn soften_wrinkles(place: vec2f, position: vec2f, correction: vec4f, step: f32) 
             if abs(sides[way]) > abs(sides[across]) {
                 across = way;
             }
-            if i < 2u {
+            if i == FIRST_WRINKLE || i == FIRST_WRINKLE + 1u {
                 darkest = min(darkest, own + min(0.0, min(a.y, b.y)));
                 brightest = max(brightest, own + max(0.0, max(a.x, b.x)));
                 let red = log2(middle.r / middle.g);
@@ -824,7 +873,7 @@ fn soften_wrinkles(place: vec2f, position: vec2f, correction: vec4f, step: f32) 
         let b = max(skin_at(0.5 + place - toward, level, correction), vec3f(1e-5));
         let tint = 0.5 * log2(a / luminance(a) * b / luminance(b))
             - log2(middle / luminance(middle));
-        let form = depth / forms[i];
+        let form = depth / (deeper * forms[i]);
         change += parts[i] * smoothstep(WRINKLE_LEAST.x, WRINKLE_LEAST.y, depth)
             * exp(-form * form)
             * (sign(line) * depth + clamp(tint, vec3f(-0.3), vec3f(0.3)) * depth / abs(line));
@@ -848,8 +897,8 @@ fn beside_wrinkle(
     var weight = 1.0;
     if LAYERED && current > 0u {
         let seen = see(color, to_oklab(color));
-        weight = mask(current, position + upright(toward), seen)
-            * mask(current, position + 1.5 * upright(toward), seen);
+        weight = skin_mask(current, position + upright(toward), seen)
+            * skin_mask(current, position + 1.5 * upright(toward), seen);
     }
     let brighter = log2(luminance(color)) - own;
     return vec3f(weight * brighter, brighter, log2(color.r / color.g));
@@ -1638,21 +1687,22 @@ fn fs_develop(in: VertexOutput) -> @location(0) vec4f {
     let unsmoothed = color;
     for (var i = 0u; i <= layer_count(); i++) {
         enter(i, masks[i]);
-        let amount = min(value(SMOOTHNESS), rough);
+        let amount = min(skin_value(SMOOTHNESS, masks[i]), rough);
         if amount > 0.0 {
             rough -= amount;
             color *= smooth_skin(unsmoothed, amount, place, position, correction, step);
         }
-        let paler = min(value(REDNESS), red);
+        let paler = min(skin_value(REDNESS, masks[i]), red);
         if paler > 0.0 {
             red -= paler;
             color *= less_red(color, paler, place, position, correction, step);
         }
-        let softer = min(value(WRINKLES) * in_face(position), wrinkled);
+        let softer = min(skin_value(WRINKLES, masks[i]) * in_face(position), wrinkled);
         if softer > 0.0 {
             wrinkled -= softer;
             color *= exp2(softer * soften_wrinkles(place, position, correction, step));
         }
+        color *= exp2(brighten_circles(masks[i]));
     }
     enter(0u, 1.0);
 

@@ -50,10 +50,11 @@ use crate::{
     sidecar,
     theme::{self, Accent, Look, Theme},
     tools::{
-        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEFRINGE, DEHAZE, DENOISE, DENOISE_CLASSIC,
-        DISTORTION_OFF, FILTER, GLOW, GRADING, GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER,
-        RAIL_WIDTH, RAW_SHARPENING, REDNESS, SETTINGS, SHARPENING, SMOOTH_SIZE, SMOOTHNESS,
-        TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DARK_CIRCLES, DEFRINGE, DEHAZE, DENOISE,
+        DENOISE_CLASSIC, DISTORTION_OFF, FILTER, GLOW, GRADING, GRAIN, GRAIN_SIZE, Kind,
+        LUT_STRENGTH, MIXER, RAIL_WIDTH, RAW_SHARPENING, REDNESS, SETTINGS, SHARPENING,
+        SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED,
+        Values, WIDTH, WRINKLES,
     },
     variants,
     workspace::{LIBRARY, TOOLS},
@@ -287,7 +288,7 @@ fn each_slider_changes_only_its_own_value() {
         h.set_size(vec2(SIZE.x, 1700.0));
         h.run();
         let tab = match i {
-            TEXTURE | SMOOTHNESS | WRINKLES | REDNESS | DEFRINGE => "Detail",
+            TEXTURE | SMOOTHNESS | WRINKLES | REDNESS | DEFRINGE | DARK_CIRCLES => "Detail",
             TONE_MAPPING.. => "Light",
             11 | 67.. => "Effects",
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
@@ -296,7 +297,7 @@ fn each_slider_changes_only_its_own_value() {
         };
         h.get_by_label(tab).click();
         h.run();
-        if [SMOOTHNESS, WRINKLES, REDNESS].contains(&i) {
+        if [SMOOTHNESS, WRINKLES, REDNESS, DARK_CIRCLES].contains(&i) {
             // Without a layer for skin, they are only shown if they are used.
             h.state_mut().values[i] = 1.0;
             h.run();
@@ -388,6 +389,30 @@ fn skin_smoothing_asks_for_a_layer_with_skin() {
     h.run();
     assert_eq!(h.state().selected, skin);
     assert!(has_slider(&h));
+
+    // Only a layer for dark circles can brighten them.
+    let brightens = |h: &Harness<'_, App>| {
+        h.query_by_role_and_label(Role::Slider, "Brighten dark circles")
+            .is_some()
+    };
+    assert!(!brightens(&h) && h.query_by_label("Find dark circles").is_some());
+    let found = std::sync::Arc::new(Found::new(&[255; 60 * 40], [60, 40]).unwrap());
+    h.state_mut().add_eyes(vec![crate::smart::EyeLayer {
+        name: "Dark circles",
+        found,
+        part: Some(Part::BelowEyes),
+        values: UNEDITED,
+        opacity: 100.0,
+    }]);
+    h.run();
+    assert!(brightens(&h) && has_slider(&h));
+    assert!(h.query_by_label_contains("not made for skin").is_none());
+    h.state_mut().selected = skin;
+    h.run();
+    assert!(!brightens(&h) && h.query_by_label("Find dark circles").is_none());
+    h.get_by_label("Edit “Dark circles”").click();
+    h.run();
+    assert!(brightens(&h));
 }
 
 #[test]
@@ -4366,6 +4391,49 @@ fn wrinkles_only_get_softer_in_the_face() {
     assert_eq!(brighter(false), [true, false]);
     // Without the face, the user wants it for the rest.
     assert_eq!(brighter(true), [false, true]);
+}
+
+/// In a layer for dark circles, the mask tells how dark they are. The tools for skin also work where it
+/// is as bright as the cheek.
+#[test]
+#[ignore]
+fn dark_circles_become_like_the_cheek() {
+    use crate::brush::{BELOW_EYES, Found, Part, Stroke};
+    let renderer = renderer();
+    // The left half is darker by 0.4 stops, and both have a wrinkle.
+    let line = |x: usize, middle: f32| -0.4 * (-((x as f32 - middle) / 8.0).powi(2)).exp();
+    let dark = |x: usize| if x < 300 { -0.4 } else { 0.0 };
+    let photo = |x, _| 0.18 * (line(x, 150.0) + line(x, 450.0) + dark(x)).exp2();
+    let photo = renderer.upload(&grey_photo(photo)).unwrap();
+    let darker = BELOW_EYES + (1.0 - BELOW_EYES) * 0.5;
+    let mask: Vec<u8> = (0..600 * 400)
+        .map(|i| if i % 600 < 300 { darker } else { BELOW_EYES })
+        .map(|value| (value * 255.0).round() as u8)
+        .collect();
+    let found = std::sync::Arc::new(Found::new(&mask, [600, 400]).unwrap());
+    let pixels = |part: Option<Part>, light: f64, wrinkles: f64| {
+        let mut stack = crate::layers::Stack::from(UNEDITED);
+        let strokes = [Stroke::from_part(found.clone(), false, part, false)];
+        let id = (stack.layers).add_found("Dark circles", strokes.into_iter().collect());
+        stack.layers.change(id.unwrap(), |layer| {
+            layer.values[DARK_CIRCLES] = light;
+            layer.values[WRINKLES] = wrinkles;
+            layer.values[SMOOTH_SIZE] = 100.0;
+        });
+        let picture = renderer.export(&photo, FULL, uncropped, &stack).unwrap();
+        [60, 150, 450, 540].map(|x| picture.pixels[200 * 600 + x][1])
+    };
+    let part = Some(Part::BelowEyes);
+    let before = pixels(part, 0.0, 0.0);
+    assert!(before[3] - before[0] > 0.03, "{before:?}");
+    let bright = pixels(part, 100.0, 0.0);
+    assert!((bright[0] - before[3]).abs() < 0.01, "{bright:?}");
+    assert!((bright[3] - before[3]).abs() < 0.005, "{bright:?}");
+    // Other layers do not know where it is dark.
+    assert_eq!(pixels(None, 100.0, 0.0), before);
+    let [_, a, b, _] = pixels(part, 0.0, 100.0);
+    let [_, c, d, _] = pixels(None, 0.0, 100.0);
+    assert!(a > c + 0.005 && b > d + 0.01, "{a} {b}, {c} {d}");
 }
 
 /// Hair next to the skin must not darken it, and nothing changes outside of the mask.
@@ -9310,6 +9378,32 @@ fn the_eyes_of_a_real_photo() {
         h.state_mut().layers.change(layer.id, strong);
     }
     save(&mut h, "strong");
+    if let Some(circles) = layers.iter().find(|layer| layer.has_dark_circles()) {
+        h.state_mut().selected = circles.id;
+        // One of the eyes.
+        let crate::layers::Shape::Brush(strokes) = &circles.mask.shape else {
+            panic!("{:?}", circles.mask);
+        };
+        let found = strokes.iter().next().unwrap().found.as_ref().unwrap();
+        let [from, to] = found.corners();
+        let place = [(0, 0.8), (1, 0.5)].map(|(i, part)| from[i] + part * (to[i] - from[i]));
+        (h.state_mut().view).move_to(vec2(place[0] as f32, place[1] as f32));
+        h.state_mut().tools.search = "skin smoothing".to_owned();
+        for (what, light, wrinkles) in [
+            ("circles-0", 0.0, 0.0),
+            ("circles-50", 50.0, 0.0),
+            ("circles-100", 100.0, 0.0),
+            ("circles-wrinkles-100", 0.0, 100.0),
+            ("circles-both-50", 50.0, 50.0),
+            ("circles-both-100", 100.0, 100.0),
+        ] {
+            h.state_mut().change_selected(|values| {
+                (values[DARK_CIRCLES], values[WRINKLES]) = (light, wrinkles);
+            });
+            h.run_steps(30);
+            save(&mut h, what);
+        }
+    }
     h.state_mut().compare = true;
     save(&mut h, "before");
 }
@@ -9387,7 +9481,9 @@ fn eyes_are_layers_with_a_strength() {
         EyeLayer {
             name,
             found: std::sync::Arc::new(Found::new(&mask, [60, 40]).unwrap()),
+            part: None,
             values,
+            opacity: crate::smart::EYES_OPACITY,
         }
     };
     let layers = || vec![layer("Dark circles", 0..20), layer("Irises", 40..60)];
@@ -9418,6 +9514,16 @@ fn eyes_are_layers_with_a_strength() {
         h.run();
         assert_eq!(h.state().layers.get().len(), count);
     }
+    // The button for dark circles selects their layer, and not the last one.
+    h.state_mut().wants_dark_circles = true;
+    let mut found = layers();
+    found[0].part = Some(crate::brush::Part::BelowEyes);
+    h.state_mut().add_eyes(found);
+    assert_eq!(h.state().selected, h.state().layers.get()[0].id);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(h.state().layers.is_empty());
     // For several people, until there is no space.
     for _ in 0..=MAX_LAYERS / 2 {
         assert_eq!(h.state().warning, None);

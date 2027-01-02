@@ -340,6 +340,7 @@ fn part_name(part: brush::Part) -> &'static str {
     match part {
         brush::Part::Face => "face",
         brush::Part::Body => "body",
+        brush::Part::BelowEyes => "below-eyes",
     }
 }
 

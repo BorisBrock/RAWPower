@@ -118,8 +118,15 @@ The app adds up to three layers, and already sets what they do:
 | **Eye whites** | Makes them brighter, and removes redness |
 | **Dark circles** | Makes the skin below the eyes as bright as the cheek |
 
-Drag "Opacity" of a layer to make it weaker or stronger. It starts at 50, which looks natural in most
-photos. Delete the layers you do not need.
+For irises and eye whites, drag "Opacity" to make the effect weaker or stronger. It starts at 50, which
+looks natural in most photos. Delete the layers you do not need.
+
+**For dark circles,** select their layer and open "Skin smoothing" in the tab "Detail":
+
+- **"Brighten dark circles"** starts at 50. At 100, the skin becomes about as bright as the cheek.
+- **"Soften wrinkles"** also finds the very fine lines below the eyes.
+- **"Temperature" and "Tint"** in the tab "Color" change what is left of a blue or purple color.
+
 
 - **Glasses** are left out. What is behind them is found.
 - **Closed eyes** only get the layer for dark circles.

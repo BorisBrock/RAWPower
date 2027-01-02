@@ -1901,8 +1901,9 @@ impl GpuPhoto {
                         _ => None,
                     };
                     let [middle, reach] = face.unwrap_or_default();
+                    let circles = f32::from(layer.has_dark_circles() && !layer.mask.inverted);
                     // In the order of `factors` and `offsets`.
-                    let (x, y) = ([place, middle[0], reach[1]], [middle[1], reach[0], 0.0]);
+                    let (x, y) = ([place, middle[0], reach[1]], [middle[1], reach[0], circles]);
                     (x, y, 0.0, 2.0)
                 }
             };

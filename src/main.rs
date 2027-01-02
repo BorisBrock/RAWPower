@@ -125,7 +125,7 @@ use retouch::{Removing, Retouch, Screen, Search};
 use retoucher::{DustCopier, News, Retoucher};
 use settings::{FIRST_STEPS, HELP, SettingsDialog};
 use sidecar::{Done, Edits, Mark, Saver};
-use smart::{EYES_OPACITY, EyeLayer, MaskFinder, Outcome, Smart, Wish};
+use smart::{EyeLayer, MaskFinder, Outcome, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
     DENOISE, DENOISE_CLASSIC, DENOISE_FULLY, DISTORTION_OFF, Hidden, NEW_HDR, PanelPhoto, Picture,
@@ -269,6 +269,8 @@ struct App {
     wanted_skin: Option<Who>,
     /// Whether their eyes are meant, and not the skin.
     wants_eyes: bool,
+    /// Whether the layer for dark circles should be selected once the eyes are found.
+    wants_dark_circles: bool,
     /// Pick the color of this part of the photo, and how much of it is skin.
     skin_to_pick: Option<(Corners, Vec<f32>)>,
     /// The color that is being picked is that one.
@@ -415,6 +417,7 @@ impl App {
             chooser: None,
             wanted_skin: None,
             wants_eyes: false,
+            wants_dark_circles: false,
             skin_to_pick: None,
             picks_skin: false,
             picked_end: None,
@@ -1196,6 +1199,10 @@ impl App {
             Ok(Some(Request::Pick(picking))) => self.toggle_picking(picking),
             Ok(Some(Request::DownloadModel)) => self.confirm_download = true,
             Ok(Some(Request::Smart(smart))) => self.start_smart(smart),
+            Ok(Some(Request::DarkCircles)) => {
+                self.start_smart(Smart::Eyes);
+                self.wants_dark_circles = true;
+            }
             Ok(Some(Request::Everyone)) => {
                 self.chooser = None;
                 self.wanted_skin = Some(Who::Everyone);
@@ -1523,6 +1530,7 @@ impl App {
         }
         self.chooser = None;
         self.wanted_skin = None;
+        self.wants_dark_circles = false;
     }
 
     fn update_smart(&mut self, ctx: &egui::Context) {
@@ -1772,10 +1780,10 @@ impl App {
     fn add_eyes(&mut self, layers: Vec<EyeLayer>) {
         let count = layers.len();
         let added = layers.into_iter().map_while(|layer| {
-            let strokes = [Stroke::from_found(layer.found, false)];
+            let strokes = [Stroke::from_part(layer.found, false, layer.part, false)];
             let id = (self.layers).add_found(layer.name, strokes.into_iter().collect())?;
             self.layers.change(id, |new| {
-                (new.values, new.opacity) = (layer.values, EYES_OPACITY);
+                (new.values, new.opacity) = (layer.values, layer.opacity);
             });
             Some(id)
         });
@@ -1783,7 +1791,11 @@ impl App {
         if added.len() < count {
             self.warning = Some("There is no space for more layers".to_owned());
         }
-        if let Some(id) = added.last() {
+        let is_wanted = |id: &&LayerId| {
+            let layer = self.layers.find(**id);
+            self.wants_dark_circles && layer.is_some_and(layers::Layer::has_dark_circles)
+        };
+        if let Some(id) = added.iter().find(is_wanted).or(added.last()) {
             self.selected = *id;
             self.painting.leave_layer();
             self.compare = false;

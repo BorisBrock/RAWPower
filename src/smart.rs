@@ -22,7 +22,7 @@ use rayon::prelude::*;
 
 use crate::{
     blemishes::Blemish,
-    brush::{Found, Part, Raster},
+    brush::{BELOW_EYES, Found, Part, Raster},
     eyes,
     fill::{Fill, Marked},
     gpu::{Corners, GpuPhoto, MASK_SIZE, Renderer},
@@ -33,7 +33,8 @@ use crate::{
     people::{self, Eyes, Face, People, Skin, Who},
     remover::{self, Order, Remover, Target},
     tools::{
-        CLARITY, DISTORTION_OFF, EXPOSURE, SATURATION, TEMPERATURE, TINT, UNEDITED, Values, balance,
+        CLARITY, DARK_CIRCLES, DISTORTION_OFF, EXPOSURE, SATURATION, SMOOTH_SIZE, TEMPERATURE,
+        TINT, UNEDITED, Values, balance, smooth_size,
     },
 };
 
@@ -369,18 +370,23 @@ pub enum Outcome {
 pub struct EyeLayer {
     pub name: &'static str,
     pub found: Arc<Found>,
+    pub part: Option<Part>,
     pub values: Values,
+    pub opacity: f64,
 }
 
-/// What these layers do is meant to be too strong, so that their opacity can go both ways.
+/// What these layers do is meant to be too strong, so that their opacity can go both ways. Dark
+/// circles have a slider for it instead, as the other tools for skin need the full opacity.
 pub const EYES_OPACITY: f64 = 50.0;
 const IRISES: [(usize, f64); 3] = [(EXPOSURE, 0.9), (SATURATION, 40.0), (CLARITY, 30.0)];
 const WHITES: [(usize, f64); 2] = [(EXPOSURE, 0.5), (SATURATION, -60.0)];
 /// How dark the circles are, in stops: at least this, or there is nothing to see, and how much of
-/// it is corrected at most.
+/// it is corrected at most. The last one is also in the shader.
 const DARK: [f32; 2] = [0.06, 0.8];
+/// How much of it is corrected at first, in percent, and how much of their color.
+const CIRCLES_START: f64 = 50.0;
 /// How much their color is corrected at most. In deep shadows, it is not exact.
-const MOST_COLOR: f64 = 8.0;
+const MOST_COLOR: f64 = 4.0;
 
 struct Job {
     path: PathBuf,
@@ -992,7 +998,9 @@ fn eye_layers(eyes: Eyes, size: [usize; 2]) -> Vec<EyeLayer> {
         Some(EyeLayer {
             name,
             found,
+            part: None,
             values,
+            opacity: EYES_OPACITY,
         })
     };
     let edited = |edits: &[(usize, f64)]| {
@@ -1003,17 +1011,27 @@ fn eye_layers(eyes: Eyes, size: [usize; 2]) -> Vec<EyeLayer> {
     let darkest = eyes::darkest(&eyes.circles);
     let circles = (darkest >= DARK[0]).then(|| {
         // The darker it is, the more the mask covers, so that all becomes as bright as the cheek.
-        let darkest = darkest.min(DARK[1]);
-        let mask: Vec<f32> = (eyes.circles.iter().map(|v| (v / darkest).min(1.0))).collect();
-        let mut values = edited(&[(EXPOSURE, (f64::from(darkest) * 100.0).round() / 100.0)]);
+        let mask = (eyes.below.iter().zip(&eyes.circles)).map(|(below, dark)| {
+            BELOW_EYES * below + (1.0 - BELOW_EYES) * (dark / DARK[1]).min(1.0)
+        });
+        let mask: Vec<f32> = mask.collect();
+        let mut values = edited(&[(DARK_CIRCLES, CIRCLES_START)]);
+        if let Some(size) = eyes.face_size {
+            values[SMOOTH_SIZE] = smooth_size(size);
+        }
         // The color that the circles have on their own.
         if let Some(balance) = balance(eyes.tone.map(|v| 0.18 * v.exp2())) {
             balance.apply(&mut values);
             // Dark circles are bluish or purple. The other way round, the cheek is just red.
-            values[TEMPERATURE] = values[TEMPERATURE].clamp(0.0, MOST_COLOR);
-            values[TINT] = values[TINT].clamp(-MOST_COLOR, 0.0);
+            let part = CIRCLES_START / 100.0;
+            values[TEMPERATURE] = (part * values[TEMPERATURE]).round().clamp(0.0, MOST_COLOR);
+            values[TINT] = (part * values[TINT]).round().clamp(-MOST_COLOR, 0.0);
         }
-        layer("Dark circles", &mask, values)
+        Some(EyeLayer {
+            part: Some(Part::BelowEyes),
+            opacity: 100.0,
+            ..layer("Dark circles", &mask, values)?
+        })
     });
     let all = [
         circles.flatten(),
@@ -1523,20 +1541,27 @@ mod tests {
         let eyes = |dark: f32, tone: [f32; 3]| Eyes {
             irises: vec![0.0, 1.0, 0.0, 0.0],
             whites: vec![0.0; 4],
+            below: vec![0.0, 0.0, 1.0, 1.0],
             circles: vec![0.0, 0.0, dark, dark / 2.0],
             tone,
+            face_size: Some(0.25),
         };
         let names = |layers: &[EyeLayer]| layers.iter().map(|l| l.name).collect::<Vec<_>>();
         // Bluish circles get warmer. There is no white, so no layer for it.
         let layers = eye_layers(eyes(0.5, [-0.7, -0.5, -0.3]), [2, 2]);
         assert_eq!(names(&layers), ["Dark circles", "Irises"]);
         let values = layers[0].values;
-        assert_eq!(values[EXPOSURE], 0.5);
+        assert_eq!(values[DARK_CIRCLES], CIRCLES_START);
+        // The tools for skin work there with their full strength.
+        assert_eq!(
+            (layers[0].part, layers[0].opacity),
+            (Some(Part::BelowEyes), 100.0)
+        );
+        assert_eq!(layers[1].opacity, EYES_OPACITY);
         assert!(values[TEMPERATURE] > 0.0 && values[TEMPERATURE] <= MOST_COLOR);
         // If the cheek is redder, the circles do not become red as well.
         let layers = eye_layers(eyes(3.0, [-3.5, -3.0, -3.2]), [2, 2]);
         let values = layers[0].values;
-        assert_eq!(values[EXPOSURE], f64::from(DARK[1] * 100.0).round() / 100.0);
         assert!(values[TEMPERATURE] >= 0.0 && values[TINT] <= 0.0);
         // Nothing to see.
         let layers = eye_layers(eyes(0.03, [0.0; 3]), [2, 2]);

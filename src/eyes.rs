@@ -14,6 +14,9 @@ use crate::{blemishes::median, local::blur, smart::ramp};
 const SOFT: f32 = 0.006;
 const SOFT_BELOW: f32 = 0.035;
 const FINE: f32 = 0.008;
+/// How far around a place its darkness is measured. Wider than lines, as these are not what makes
+/// dark circles, and "Soften wrinkles" would brighten them twice.
+const SHADE: f32 = 0.02;
 /// Eyes that are less open than this are closed, compared with their width.
 const OPEN: f32 = 0.1;
 /// If an eye looks this much narrower than the other one, the head is turned so far that the
@@ -74,7 +77,9 @@ pub struct Parts {
     /// From 0 to 1.
     pub irises: Vec<f32>,
     pub whites: Vec<f32>,
-    /// How much darker than the cheek it is, in stops.
+    /// The skin where dark circles can be, from 0 to 1.
+    pub below: Vec<f32>,
+    /// How much darker than the cheek it is there, in stops.
     pub circles: Vec<f32>,
     /// The red, green and blue of the dark circles minus those of the cheeks, in stops.
     pub tone: [f32; 3],
@@ -111,6 +116,7 @@ pub fn find(
     let mut parts = Parts {
         irises: vec![0.0; count],
         whites: vec![0.0; count],
+        below: vec![0.0; count],
         circles: vec![0.0; count],
         tone: [0.0; 3],
     };
@@ -165,18 +171,23 @@ pub fn find(
             false => [0.0; 4],
         };
         let pixels: Vec<[f32; 4]> = (0..count).into_par_iter().map(pixel).collect();
-        let near = blur(pixels, width, FINE * face);
-        for (i, circle) in parts.circles.iter_mut().enumerate() {
-            let [red, green, blue, amount] = near[i];
-            let sure = ramp(amount, [0.5, 0.95]);
+        let near = blur(pixels.clone(), width, FINE * face);
+        let wide = blur(pixels, width, SHADE * face);
+        let places = parts.below.iter_mut().zip(&mut parts.circles);
+        for (i, (below, circle)) in places.enumerate() {
+            let is_skin = near[i][3];
+            let soft = SOFT_BELOW * face;
+            let inside = -eye.below.distance(at(i));
+            *below = below.max(ramp(is_skin, [0.5, 0.7]) * ramp(inside, [-0.5 * soft, 0.0]));
+            // Starts only where all is covered, as both become one mask.
+            let sure = ramp(is_skin, [0.7, 0.95]) * ramp(inside, [0.0, 0.5 * soft]);
             if sure <= 0.0 {
                 continue;
             }
-            let soft = SOFT_BELOW * face;
-            let inside = ramp(-eye.below.distance(at(i)), [-0.5 * soft, soft]);
-            let color = [red, green, blue].map(|v| v / amount);
+            let [red, green, blue, amount] = wide[i];
+            let color = [red, green, blue].map(|v| v / amount.max(1e-6));
             let darker = brightness(cheek) - brightness(color);
-            let part = sure * inside * darker;
+            let part = sure * darker;
             if part > 0.0 {
                 *circle = circle.max(part);
                 (0..3).for_each(|c| parts.tone[c] += part * (color[c] - cheek[c]));
@@ -266,6 +277,9 @@ mod tests {
         let dark = at(&parts.circles, 100, 185);
         assert!((0.7..1.1).contains(&dark), "{dark}");
         assert!((darkest(&parts.circles) - dark).abs() < 0.1);
+        // All of the skin there, but not the glasses.
+        assert!(at(&parts.below, 100, 185) > 0.99 && at(&parts.below, 300, 170) > 0.99);
+        assert!(at(&parts.below, 100, 163) < 0.05 && at(&parts.below, 300, 250) < 0.05);
         // Neither the glasses, nor where the skin is as bright as the cheek.
         assert!(at(&parts.circles, 100, 163) < 0.05);
         assert!(at(&parts.circles, 300, 170) < 0.05);

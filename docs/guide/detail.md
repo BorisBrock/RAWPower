@@ -195,4 +195,5 @@ The pores stay. At 50, the person still looks like themselves. At 100, fine line
   layer.
 - **With "Everyone",** the area between the faces may change, too. Use one layer per person instead.
 - **Hair in the face** may get a little brighter. Erase it with the brush if you can see it.
-- **Dark circles** need [Brighten eyes](layers.md#brighten-eyes).
+- **Fine lines below the eyes** get softer in the layer "Dark circles". Click "Find dark circles" to add it.
+  It also [brightens the skin there](layers.md#brighten-eyes).
