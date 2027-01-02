@@ -575,6 +575,10 @@ impl Agent {
             }
         }
         if edits.values[DENOISE] != 0.0 {
+            // First, as choosing a method starts the graphics card.
+            if !library::is_raw(&path) {
+                return Err("“denoise” only works with RAW photos".to_owned());
+            }
             if !was_denoised && !has_method {
                 let method = self.denoiser()?.usual_method();
                 edits.values.set_denoise_method(method);
@@ -616,9 +620,6 @@ impl Agent {
     }
 
     fn check_denoise(&mut self, path: &Path, method: Method) -> Result<(), String> {
-        if !library::is_raw(path) {
-            return Err("“denoise” only works with RAW photos".to_owned());
-        }
         if method == Method::Classic {
             return Ok(());
         }
