@@ -127,6 +127,13 @@ While you select objects:
 | Back to the brush | ++e++ |
 | Move the photo | ++space++ and drag, or drag with the middle mouse button |
 
+While you choose a person for a layer with skin or eyes, or to find blemishes:
+
+| Action | Keys or mouse |
+|---|---|
+| Choose a person | Click the face, or drag a rectangle around the face or person |
+| Cancel | ++esc++ |
+
 ## Removing spots and objects
 
 | Action | Keys or mouse |

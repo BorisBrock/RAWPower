@@ -49,7 +49,9 @@ You can also type the problem into the search above the tools, such as "too dark
 | Problem | Try this |
 |---|---|
 | Stone or clouds lack structure | [Clarity](detail.md#add-clarity) to the right |
-| Skin looks rough | [Texture](detail.md#bring-out-or-smooth-texture) to the left, in a layer |
+| Skin looks rough | [Smooth skin](detail.md#smooth-skin), in a layer [for skin](layers.md#select-skin) |
+| Wrinkles look too deep | [Soften wrinkles](detail.md#soften-wrinkles) |
+| Skin has red or uneven spots | [Even out skin](color.md#even-out-skin) |
 | Fog or haze hides the distance | [Remove haze](detail.md#remove-haze) to the right |
 | There is noise or grain | [Noise reduction](detail.md#remove-noise) |
 | Fine details look soft | [Sharpening](detail.md#sharpen) |
@@ -77,7 +79,9 @@ You can also type the problem into the search above the tools, such as "too dark
 | The horizon is crooked | [Level the horizon](crop.md#level-the-horizon) |
 | Buildings lean | [Auto perspective](crop.md#correct-leaning-buildings) |
 | Straight lines look bent | [Lens correction](lens.md) |
-| There is dust or a pimple | [Healing](retouch.md) |
+| There is dust or a scratch | [Healing](retouch.md) |
+| Eyes look dull, or have dark circles | [Brighten eyes](layers.md#brighten-eyes) |
+| There are pimples in a face | [Find blemishes](retouch.md#remove-pimples) |
 | A person or a cable is in the way | [AI object removal](retouch.md#remove-objects) |
 | There are people everywhere in front of a building | Take several photos, and merge them to an [empty scene](merge.md#empty-scene) |
 | Only a part of the photo needs a change | [Layers](layers.md) |
@@ -91,9 +95,9 @@ top to bottom.
 
 | Tab | Tools |
 |---|---|
-| **[Light](light.md)** | [Auto adjust](light.md#let-the-app-start) · [Exposure](light.md#exposure) · [Brightness and contrast](light.md#brightness-and-contrast) · [Highlights](light.md#highlights) · [Shadows](light.md#shadows) · [Whites and blacks](light.md#whites-and-blacks) · [Tone mapping](light.md#tone-mapping) · [Tone curve](light.md#tone-curve) |
+| **[Light](light.md)** | [Look of RAW photos](light.md#raw-look) · [Auto adjust](light.md#let-the-app-start) · [Exposure](light.md#exposure) · [Brightness and contrast](light.md#brightness-and-contrast) · [Highlights](light.md#highlights) · [Shadows](light.md#shadows) · [Whites and blacks](light.md#whites-and-blacks) · [Tone mapping](light.md#tone-mapping) · [Tone curve](light.md#tone-curve) |
 | **[Color](color.md)** | [White balance](color.md#white-balance) · [Vibrance & saturation](color.md#vibrance-and-saturation) · [Color mixer](color.md#color-mixer) · [Color editor](color.md#color-editor) · [Black and white](color.md#black-and-white) · [Color grading](color.md#color-grading) |
-| **[Detail](detail.md)** | [Texture](detail.md#bring-out-or-smooth-texture) · [Clarity](detail.md#add-clarity) · [Remove haze](detail.md#remove-haze) · [Sharpening](detail.md#sharpen) · [Noise reduction](detail.md#remove-noise) · [Retouch](retouch.md) |
+| **[Detail](detail.md)** | [Texture](detail.md#bring-out-or-smooth-texture) · [Smooth skin](detail.md#smooth-skin) · [Clarity](detail.md#add-clarity) · [Remove haze](detail.md#remove-haze) · [Sharpening](detail.md#sharpen) · [Noise reduction](detail.md#remove-noise) · [Retouch](retouch.md) |
 | **[Effects](effects.md)** | [Glow](effects.md#glow) · [Vignette](effects.md#vignette) · [LUTs](effects.md#luts) · [Grain](effects.md#grain) |
 | **Shape** | [Crop](crop.md) · [Straighten](crop.md#level-the-horizon) · [Perspective](crop.md#correct-leaning-buildings) · [Lens correction](lens.md) |
 

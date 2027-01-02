@@ -17,6 +17,8 @@ and leave the rest as it is.
 2.  Make the layer cover the right part:
     - "Subject auto-detection", "Surroundings auto-detection" and "Sky auto-detection"
       [find it on their own](#let-the-app-find-the-mask).
+    - "Skin auto-detection" finds [the skin of a person](#select-skin).
+    - "Eyes auto-detection" finds [the eyes, and dark circles below them](#brighten-eyes).
     - With "Assisted object selection", [click it](#select-an-object).
     - With "Linear gradient" and "Radial gradient", drag the points in the photo.
     - With "Custom brush", [paint over it](#paint-a-mask).
@@ -28,6 +30,8 @@ and leave the rest as it is.
 | Subject auto-detection | People, animals, things in front | What is in the foreground |
 | Surroundings auto-detection | A darker or calmer background | Everything but the subject |
 | Sky auto-detection | A darker or bluer sky | The sky, but not what stands in front of it |
+| Skin auto-detection | Portraits, each person on their own | Face and body, without eyes, brows and lips |
+| Eyes auto-detection | Portraits with tired or dull eyes | Irises, eye whites and dark circles, as a layer each |
 | Assisted object selection | One of several things | What you click |
 | Linear gradient | Sky, foreground | Everything on one side, and fades out between the two outer lines |
 | Radial gradient | Faces, single objects | The inside of an oval, and fades out towards its edge |
@@ -74,6 +78,53 @@ The sky ends exactly at roofs and leaves, and is also found between the branches
 front of very similar things, such as a pale trunk or a grey wall, it may be wrong. Correct the
 mask with the brush if you can see a difference.
 
+### Select skin
+
+Choose "Skin auto-detection". With one person in the photo, the layer appears by itself.
+
+If there are several people, the app shows a frame around each face:
+
+| To select | Do this |
+|---|---|
+| One person | Click the face |
+| Only a face | Drag a rectangle around the face |
+| A whole person | Drag a rectangle around the person |
+| All people in one layer | Click "Everyone" |
+| Skin without a visible face, such as a hand | Drag a rectangle around it |
+| Nobody | Press ++esc++ or click "Cancel" |
+
+To treat people differently, repeat this for each of them: everyone gets a layer with own settings.
+
+Turn "Face" and "Body" on or off in the settings of the layer.
+
+**Then, for example:**
+
+- [Even out the color of the skin](color.md#even-out-skin), such as a red nose
+- [Smooth the skin](detail.md#smooth-skin) without losing the pores
+- Make a face brighter with "Exposure"
+
+If people touch, some skin may belong to the wrong person. A rectangle around the whole person helps.
+A beard counts as skin. Correct both [with the brush](#paint-a-mask).
+
+### Brighten eyes
+
+Choose "Eyes auto-detection". If there are several people, choose one as for [skin](#select-skin).
+The app adds up to three layers, and already sets what they do:
+
+| Layer | What it does |
+|---|---|
+| **Irises** | Makes them brighter, more colorful and clearer |
+| **Eye whites** | Makes them brighter, and removes redness |
+| **Dark circles** | Makes the skin below the eyes as bright as the cheek |
+
+Drag "Opacity" of a layer to make it weaker or stronger. It starts at 50, which looks natural in most
+photos. Delete the layers you do not need.
+
+- **Glasses** are left out. What is behind them is found.
+- **Closed eyes** only get the layer for dark circles.
+- **If no eyes are found,** the face is smaller than about 160 pixels, or turned far to the side.
+- **If the mask is not exact,** correct it [with the brush](#paint-a-mask).
+
 ### Select an object
 
 1.  Add a layer and choose "Assisted object selection".
@@ -94,6 +145,7 @@ These masks need neural networks. The app asks before it downloads them:
 |---|---|---|---|
 | Subject and surroundings | [BiRefNet-V2 lite](https://huggingface.co/ZhengPeng7/BiRefNet-V2_lite-DIS5K) | 72 MB | MIT and DINOv3 License |
 | Sky | [EfficientSAM3](https://huggingface.co/Simon7108528/EfficientSAM3) | 215 MB | Apache 2.0 and [SAM License](https://github.com/facebookresearch/sam3/blob/main/LICENSE) |
+| Skin, eyes and [pimples](retouch.md#remove-pimples) | [MediaPipe](https://github.com/google-ai-edge/mediapipe) and [YuNet](https://huggingface.co/opencv/face_detection_yunet) | 22 MB | Apache 2.0 and MIT |
 | Assisted object selection | [SAM 2.1 small](https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX) | 92 MB | Apache 2.0 |
 
 The DINOv3 License and the SAM License do not allow some uses, such as military ones.

@@ -144,6 +144,7 @@ of a whole color, the [color mixer](#color-mixer) is enough.
 
 - give a shirt, a car or a wall another color
 - reduce red spots in a face without changing the lips
+- [even out skin](#even-out-skin), or a sky or wall with uneven colors
 - change only one of two similar colors, such as the sea but not the sky
 - make everything paler *except* one color, with "Invert"
 
@@ -186,6 +187,28 @@ Show selection
 :   Shows all other colors in gray, to check the range. This is never exported.
 
 "Add all colors" starts with a range that contains everything, without picking.
+
+### Make colors more even
+
+These sliders make all colors of the range more like the one you have picked. At 0, they do nothing.
+
+Even hue
+:   For red or yellow spots.
+
+Even saturation
+:   For spots that are too strong or too pale.
+
+Even lightness
+:   For dark and bright spots. Use only a little, as it also makes shapes flat. If you change the exposure
+    later, pick the color again.
+
+### Even out skin
+
+1.  Add a layer with [Skin auto-detection](layers.md#select-skin).
+2.  In the color editor, click "Pick skin". The app takes the typical color of the skin in this layer. Or
+    click "Pick color", and then a place in the photo that looks right.
+3.  Drag "Even hue" and "Even saturation" to the right. Start with 50.
+4.  To change the color of all the skin, use the sliders for hue, saturation and lightness above.
 
 ### The list
 

@@ -47,8 +47,8 @@ mean something else for each format, so the app remembers one for each.
 Smaller photos are never enlarged.
 
 **Sharpening** is applied last, for the size of the new file, and in addition to
-the [sharpening of the photo](detail.md#sharpen). "Low" makes up for
-what is lost when a photo is made smaller. Use "Standard" or "High" for prints.
+the [sharpening of the photo](detail.md#sharpen). "Standard" makes up for
+what is lost when a photo is made smaller. Use "High" for prints, and "Low" for a softer look.
 
 ## Where the files go
 

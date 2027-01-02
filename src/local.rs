@@ -24,6 +24,11 @@ const CLARITY_EDGES: f32 = 0.8;
 /// Lower than for clarity, so that wrinkles and edges stay when skin becomes smooth.
 const TEXTURE_REACH: f32 = 0.002;
 const TEXTURE_EDGES: f32 = 0.2;
+/// For highlights: wider, and without details up to the size of the stones in a wall, which
+/// would otherwise count as edges and lose their contrast.
+const AREA_REACH: f32 = 0.012;
+const AREA_EDGES: f32 = 0.4;
+const AREA_DETAILS: f32 = 0.005;
 const HAZE_REACH: f32 = 0.029;
 const HAZE_EDGES: f32 = 1e-3;
 /// Something within this distance is expected to be dark, unless there is haze.
@@ -61,7 +66,8 @@ pub struct Surroundings {
     pub guides: Vec<[f32; 4]>,
     /// The first one again, but for closer surroundings, and with more pixels.
     pub fine_width: usize,
-    pub fine_guides: Vec<[f32; 2]>,
+    /// Then those for highlights, which ignore coarse texture.
+    pub fine_guides: Vec<[f32; 4]>,
     /// The light that bright areas would scatter to each place, in Rec. 2020. As large as `guides`.
     pub glow: Vec<[f32; 3]>,
     pub haze: Haze,
@@ -117,8 +123,13 @@ pub fn measure(
         let long_edge = width.max(pixels.len() / width) as f32;
         guided(&light, &light, width, reach * long_edge, edges)
     };
-    let (fine_guides, (clarity, (haze_guides, haze))) = rayon::join(
-        || around(&fine, fine_w, TEXTURE_REACH, TEXTURE_EDGES),
+    let ((texture, areas), (clarity, (haze_guides, haze))) = rayon::join(
+        || {
+            rayon::join(
+                || around(&fine, fine_w, TEXTURE_REACH, TEXTURE_EDGES),
+                || areas(&fine, fine_w),
+            )
+        },
         || {
             rayon::join(
                 || around(&pixels, w, CLARITY_REACH, CLARITY_EDGES),
@@ -136,11 +147,22 @@ pub fn measure(
             .map(|(clarity, haze)| [clarity[0], clarity[1], haze[0], haze[1]])
             .collect(),
         fine_width: fine_w,
-        fine_guides,
+        fine_guides: (texture.iter().zip(&areas))
+            .map(|(texture, area)| [texture[0], texture[1], area[0], area[1]])
+            .collect(),
         glow: glow(&pixels, w, white),
         haze,
         white,
     }
+}
+
+/// Lines that turn the brightness of a pixel into that of the area it is in.
+fn areas(pixels: &[[f32; 3]], width: usize) -> Vec<[f32; 2]> {
+    let long_edge = width.max(pixels.len() / width) as f32;
+    let light = pixels.par_iter().map(|pixel| [stops(*pixel)]).collect();
+    // Only edges between areas are left.
+    let smooth = blur(light, width, AREA_DETAILS * long_edge).into_flattened();
+    guided(&smooth, &smooth, width, AREA_REACH * long_edge, AREA_EDGES)
 }
 
 /// A copy whose longest edge has up to `long_edge` pixels, and its size. `average` is like that
@@ -518,6 +540,26 @@ mod tests {
     }
 
     #[test]
+    fn areas_ignore_stones_but_keep_edges() {
+        // Dark and bright stones in two walls that are four stops apart.
+        let light = |x: usize, y: usize| {
+            let side = if x < 150 { 0.045 } else { 0.72 };
+            side * if (x / 2 + y / 2).is_multiple_of(2) {
+                2.0
+            } else {
+                0.5
+            }
+        };
+        let measured = measured(|x, y| [light(x, y); 3]);
+        for x in (20..280).filter(|x| !(140..160).contains(x)) {
+            let [.., slope, offset] = measured.fine_guides[100 * 300 + x];
+            let around = slope * stops([light(x, 100); 3]) + offset;
+            let side = if x < 150 { -2.0 } else { 2.0 };
+            assert!((around - side).abs() < 0.7, "{x}: {around}");
+        }
+    }
+
+    #[test]
     fn haze_is_found_where_it_is() {
         let color = [0.6, 0.62, 0.65];
         // Clear on the left, more and more haze to the right, and only haze at the
@@ -556,7 +598,10 @@ mod tests {
             0.18 / at_distance(&corners, 2.0 * from)
         };
         let measured = measure(SIZE, |[x, y], _| [light(x, y); 3], Some(&corners));
-        let fine = measured.fine_guides.into_iter();
+        let fine = measured
+            .fine_guides
+            .into_iter()
+            .flat_map(|[a, b, c, d]| [[a, b], [c, d]]);
         let guides = measured.guides.into_iter().map(|[a, b, ..]| [a, b]);
         for [slope, offset] in guides.chain(fine) {
             assert!(slope.abs() < 0.01 && offset.abs() < 0.01);

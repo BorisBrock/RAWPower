@@ -18,7 +18,7 @@ On the [website](https://borisbrock.de/rawpower/), you can try some of the slide
 ![A monkey, selected in red by the app, and the same monkey with a warmer forest behind it](docs/images/readme/monkey.webp)
 
 Raw Power found this monkey by itself, and a second click made the mask for the forest. You can also
-click any object, draw a gradient or paint. A photo can have up to 15
+select the skin of each person, brighten their eyes, click any object, draw a gradient or paint. A photo can have up to 15
 [layers](https://borisbrock.github.io/RawPower/guide/layers/), each with its own light, color and detail tools.
 
 ### Any color, changed to another
@@ -33,7 +33,7 @@ mixer, black and white with color filters, and LUTs. See [Color tools](https://b
 ![A beach with a person walking at the water, and the same beach without that person](docs/images/readme/beach.webp)
 
 Drag a rectangle around a person or an object, and a neural network fills in what is behind it. Dust
-and pimples vanish with a click. See [Remove spots and objects](https://borisbrock.github.io/RawPower/guide/retouch/).
+and pimples vanish with a click, and the app can find them by itself. See [Remove spots and objects](https://borisbrock.github.io/RawPower/guide/retouch/).
 
 ### One folder, or all your years
 
@@ -53,7 +53,7 @@ Edits are always next to the photos, so no catalog can break or get lost.
 
 ### And the rest
 
-- [The look of your camera](https://borisbrock.github.io/RawPower/guide/light/#the-look-of-your-camera): each RAW photo starts with the brightness, contrast and colors of the camera's own JPEG
+- [A natural look](https://borisbrock.github.io/RawPower/guide/light/#raw-look): RAW photos start with clear contrast, crisp details and the colors of your camera
 - [Light](https://borisbrock.github.io/RawPower/guide/light/): exposure, highlights, shadows, tone curves and tone mapping
 - [Detail](https://borisbrock.github.io/RawPower/guide/detail/): noise reduction for RAW photos, texture, clarity and haze removal
 - [Shape](https://borisbrock.github.io/RawPower/guide/crop/): crop, straighten and perspective, and [lens correction](https://borisbrock.github.io/RawPower/guide/lens/)
@@ -136,7 +136,9 @@ or [report it](https://github.com/BorisBrock/RawPower/issues).
 - The makers of **[Okeinla](https://github.com/AyedaOk/okeinla)**,
   **[BiRefNet](https://github.com/ZhengPeng7/BiRefNet)**,
   **[SAM 2](https://github.com/facebookresearch/sam2)**,
-  **[EfficientSAM3](https://github.com/SimonZeng7108/efficientsam3)** and
+  **[EfficientSAM3](https://github.com/SimonZeng7108/efficientsam3)**,
+  **[MediaPipe](https://github.com/google-ai-edge/mediapipe)**,
+  **[YuNet](https://github.com/ShiqiYu/libfacedetection)** and
   **[OSOR](https://github.com/Zhouqm-Git/osor)**, for the neural networks
 - **You**, for using Raw Power, and for every bug report and idea
 
@@ -155,6 +157,7 @@ additional conditions if you distribute compiled versions. JPEG XL files are wri
 by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The downloaded neural networks
 are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise reduction, MIT and
 Meta's DINOv3 License for finding the subject, Apache 2.0 and Meta's SAM License for finding the sky,
+Apache 2.0 and MIT for finding skin and eyes,
 Apache 2.0 for selecting objects, and the CreativeML Open RAIL++-M for removing them.
 
 The photos on this page are by Boris Brock, and are not under the license of Raw Power.

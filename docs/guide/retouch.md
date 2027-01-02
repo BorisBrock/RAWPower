@@ -13,13 +13,14 @@ The photo itself never changes: every spot can be moved, changed or deleted at a
 
 ## Choose a tool
 
-The panel has four sections. The open one decides what a click in the photo does.
+The panel has five sections. The open one decides what a click in the photo does.
 
 | Section | Good for |
 |---|---|
 | **Healing** | Pimples, scratches and nearly everything else that is small. Adapts brightness and color to the surroundings. |
 | **Cloning** | Edges and patterns. Copies another place as it is. |
 | **[Spot removal](#remove-dust)** | Dust. The app finds it by itself. |
+| **[Skin blemishes](#remove-pimples)** | Pimples. The app finds them by itself. |
 | **[AI object removal](#remove-objects)** | Whole objects. A neural network invents what is behind them. |
 
 Below them, "Selected spot" or "Removed object" changes only the one you have clicked last.
@@ -47,6 +48,28 @@ what is left.
 
 To clean a whole series, click "Copy dust to other photos…". It checks all photos in the list,
 and only removes spots where dust can really be seen. Photos of another size are left out.
+
+## Remove pimples
+
+The app can find pimples and other small, red places in the skin of a face.
+
+1.  Choose "Skin blemishes", and click "Find blemishes".
+2.  If there are several people, click a face, or "Everyone". What was found is removed immediately.
+3.  Move "Sensitivity" if there is too much or too little.
+4.  Click what is left. Right-click a circle to bring something back.
+
+To look for weaker ones, click "Find blemishes" again. For another person, do the same.
+
+- **Moles stay,** as they belong to the person. Click one to remove it as well.
+- **Only faces** are searched. Click pimples on the neck or body yourself. The same is true for very
+  small faces, and for light spots without any red.
+- **Some are left** if there is no even skin close to them to copy from.
+- **Redness** in larger areas is no blemish. [Even out the color](color.md#even-out-skin) instead.
+
+For softer skin, use [Smooth skin](detail.md#smooth-skin) afterwards.
+
+At the first time, the app asks before it downloads 22 MB. These are the networks for
+[skin layers](layers.md#the-first-time), and your photos are never uploaded.
 
 ## Remove objects
 

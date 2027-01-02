@@ -42,6 +42,8 @@ pub struct Photo {
     pub curve: ToneCurve,
     /// The camera has already applied the curve.
     pub has_curve: bool,
+    /// Not made from JPEGs, so it has no look yet, and is not sharpened.
+    pub is_raw: bool,
     /// The temperature of the light that the camera has assumed, if it is known.
     pub kelvin: Option<f32>,
     /// How to correct the lens, or why that is not possible.
@@ -563,6 +565,7 @@ fn decode(path: &Path, colors: Option<SameColors>, find_lost: bool) -> Result<Ex
         orientation,
         curve: look.curve,
         has_curve: false,
+        is_raw: true,
         kelvin: colors::kelvin(&raw),
         lens,
         can_denoise,

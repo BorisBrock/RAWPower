@@ -3,6 +3,7 @@
 Fine structures, haze, sharpness and noise: these tools are in the tab "Detail".
 
 - [Texture](#bring-out-or-smooth-texture) changes the finest details, such as hair or pores.
+- [Smooth skin](#smooth-skin) evens out blotches and softens wrinkles, but keeps the pores.
 - [Clarity](#add-clarity) gives larger structures more contrast, such as clouds or stone.
 - [Remove haze](#remove-haze) clears the distance.
 - [Sharpening](#sharpen) makes edges crisp.
@@ -18,7 +19,7 @@ Remove noise first, as the other tools make it more visible.
 stay as they are. You find it in the tool "Clarity & haze".
 
 - **To the right:** fine details stand out more. Often, 20 to 50 is enough.
-- **To the left:** they become smoother, for example skin in portraits. Start with -30.
+- **To the left:** they become smoother, for example fabric. For skin, use [Smooth skin](#smooth-skin).
 
 <figure class="rp-compare" markdown>
 ![A lizard with smooth skin](../images/edit/texture-less.webp){ width="800" height="533" loading="lazy" }
@@ -27,10 +28,36 @@ stay as they are. You find it in the tool "Clarity & haze".
 <figcaption>A part of a photo. Left: Texture -100. Middle: original. Right: Texture +80.</figcaption>
 </figure>
 
-To smooth only the skin, use a [layer](layers.md) and paint over it. Leave out the eyes, the
-mouth and the hair, so that they stay sharp.
-
 Zoom to 100% to judge it, as fine details are hardly visible when the whole photo is shown.
+
+## Smooth skin
+
+"Smooth skin" makes blotches, small shadows and redness weaker. Pores and the shape of the
+face stay, so it still looks like skin. Wrinkles have [their own slider](#soften-wrinkles).
+
+1.  Add a layer with [Skin auto-detection](layers.md#select-skin). The eyes, the mouth and the hair
+    stay as they are.
+2.  Open "Smooth skin" in the tab "Detail", and drag "Smoothness" to the right. Start with 50.
+
+- **"Face size"** is set by the app. Change it only if you have painted the mask yourself, or if large
+  blotches stay: drag it to the right for a larger face.
+- **Single pimples** become weaker, but do not disappear. [Remove them](retouch.md#remove-pimples) first.
+- **A red nose or cheeks:** [even out the color](color.md#even-out-skin) as well.
+- **A beard** counts as skin. Erase it with the brush.
+
+### Soften wrinkles
+
+"Soften wrinkles" makes lines and folds in a face less deep. They never disappear completely, and the
+pores stay, so the person still looks like themselves.
+
+1.  Add a layer with [Skin auto-detection](layers.md#select-skin), and choose one person.
+2.  Open "Smooth skin" in the tab "Detail", and drag "Soften wrinkles" to the right. Start with 50.
+
+- **Only the face** changes. To soften lines on the neck or hands, turn off "Face" in the settings of the
+  layer.
+- **With "Everyone",** the area between the faces may change, too. Use one layer per person instead.
+- **Hair in the face** may get a little brighter. Erase it with the brush if you can see it.
+- **Dark circles** need [Brighten eyes](layers.md#brighten-eyes).
 
 ## Add clarity
 
@@ -71,7 +98,8 @@ adds haze.
 - It always considers the whole photo, so cropping does not change the effect.
 ## Sharpen
 
-RAW photos are a little soft, as the camera does not sharpen them like its JPEGs.
+RAW photos are a little soft, as the camera does not sharpen them like its JPEGs. So they start with
+a sharpening of 50. JPEGs start with 0.
 
 <figure class="rp-compare" markdown>
 ![The eye of a lizard, a little soft](../images/edit/sharpening-before.webp){ width="800" height="533" loading="lazy" }
@@ -79,8 +107,8 @@ RAW photos are a little soft, as the camera does not sharpen them like its JPEGs
 <figcaption>A part of a photo, enlarged. Left: original. Right: Sharpening 70.</figcaption>
 </figure>
 
-1.  Zoom to 100%, as sharpening is hardly visible when the whole photo is shown.
-2.  Drag "Amount" in the tool "Sharpening" to the right, until fine details such as
+1.  Zoom to 100% to judge the finest details.
+2.  Drag "Amount" in the tool "Sharpening", until fine details such as
     hair or leaves are clear.
 3.  Go back a little if edges get bright seams, or smooth areas look grainy.
 

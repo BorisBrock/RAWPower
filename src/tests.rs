@@ -51,8 +51,9 @@ use crate::{
     theme::{self, Accent, Look, Theme},
     tools::{
         BLACK_WHITE, BRIGHTNESSES, CLARITY, DEHAZE, DENOISE, DISTORTION_OFF, FILTER, GLOW, GRADING,
-        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, NEWEST_VERSION, RAIL_WIDTH, SETTINGS,
-        SHARPENING, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED, Values, WIDTH,
+        GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, RAIL_WIDTH, RAW_SHARPENING, SETTINGS,
+        SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel,
+        UNEDITED, Values, WIDTH, WRINKLES,
     },
     variants,
     workspace::{LIBRARY, TOOLS},
@@ -236,6 +237,43 @@ fn arrow_keys_nudge_track_and_field() {
     assert_eq!(h.state().values[2], 1.0);
 }
 
+/// What RAW photos start with.
+fn raw_start() -> Values {
+    let mut values = UNEDITED;
+    values[SHARPENING] = RAW_SHARPENING;
+    values
+}
+
+#[test]
+fn only_raw_photos_start_sharpened() {
+    let folder = Folder::new("start");
+    let (raw, jpeg) = (folder.0.join("a.ARW"), folder.0.join("b.jpg"));
+    fs::write(&raw, fake_raw([0; 3], 1)).unwrap();
+    image::RgbImage::new(60, 40).save(&jpeg).unwrap();
+    let load = |photo: &Path| crate::sidecar::load(photo).unwrap().values;
+    assert_eq!((load(&raw), load(&jpeg)), (raw_start(), UNEDITED));
+
+    let mut h = app(0.0);
+    open_photos(&mut h, &folder);
+    assert_eq!(h.state().values, raw_start());
+    h.get_by_label("Detail").click();
+    h.run_steps(5);
+    // That is no edit, but turning it off is one.
+    assert!(h.query_by_label("Reset all of Sharpening").is_none());
+    h.state_mut().values[SHARPENING] = 0.0;
+    h.run_steps(5);
+    h.get_by_label("b.jpg").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, UNEDITED);
+    wait_until(&mut h, |_| load(&raw) == UNEDITED);
+    h.get_by_label("a.ARW").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, UNEDITED);
+    h.get_by_label("Reset all of Sharpening").click();
+    h.run_steps(5);
+    assert_eq!(h.state().values, raw_start());
+}
+
 #[test]
 fn each_slider_changes_only_its_own_value() {
     for (i, setting) in SETTINGS.iter().enumerate() {
@@ -248,7 +286,7 @@ fn each_slider_changes_only_its_own_value() {
         h.set_size(vec2(SIZE.x, 1700.0));
         h.run();
         let tab = match i {
-            TEXTURE => "Detail",
+            TEXTURE | SMOOTHNESS | SMOOTH_SIZE | WRINKLES => "Detail",
             TONE_MAPPING.. => "Light",
             11 | 67.. => "Effects",
             5..=8 | MIXER..SHARPENING | BRIGHTNESSES.. => "Color",
@@ -261,7 +299,7 @@ fn each_slider_changes_only_its_own_value() {
             h.state_mut().values.lut = LutName::new("Film");
             h.run();
         }
-        if i >= TONE_MAPPING {
+        if (TONE_MAPPING..=TONE_DETAIL).contains(&i) {
             h.get_by_label("Tone mapping").click();
             h.run();
         }
@@ -1118,7 +1156,7 @@ fn color_edits_are_listed_and_can_be_undone() {
     assert!(shown.color_edits.get().is_empty() && count(&h) == 2);
     h.get_by_label("Reset all of Color editor").click();
     h.run_steps(5);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     for _ in 0..MAX_EDITS + 2 {
         h.get_by_label("Add all colors").click();
         h.run_steps(5);
@@ -1222,14 +1260,14 @@ fn undo_takes_back_edits_and_ratings_in_order() {
 
     undo(&mut h);
     assert_eq!(current(&h), "b.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     undo(&mut h);
     assert_eq!(current(&h), "a.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     undo(&mut h);
     assert_eq!(h.state().values[2], contrast);
     undo(&mut h);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     undo(&mut h);
     assert_eq!(current(&h), "a.ARW");
 
@@ -1237,7 +1275,7 @@ fn undo_takes_back_edits_and_ratings_in_order() {
     drop(h);
     for name in ["a.ARW", "b.ARW"] {
         let file = folder.0.join(name);
-        assert_eq!(crate::sidecar::load(&file).unwrap().values, UNEDITED);
+        assert_eq!(crate::sidecar::load(&file).unwrap().values, raw_start());
         assert_eq!(crate::sidecar::load_mark(&file).stars, 0);
     }
 }
@@ -1266,7 +1304,7 @@ fn redo_does_again_what_was_taken_back() {
         undo(&mut h);
     }
     assert_eq!(current(&h), "a.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     assert_eq!(stars(&h), 0);
 
     redo(&mut h);
@@ -1357,7 +1395,7 @@ fn edits_are_pasted_to_several_photos() {
     assert_eq!(b.values[SHARPENING], 40.0);
     assert_eq!(b.crop, edits.crop);
     let c = edits_of(&h, "c.ARW").unwrap();
-    assert_eq!((c.values[0], c.values[SHARPENING]), (1.0, 0.0));
+    assert_eq!((c.values[0], c.values[SHARPENING]), (1.0, RAW_SHARPENING));
     assert!(edits_of(&h, "d.ARW").is_none());
     let status = h.state().paste_status.clone().unwrap();
     assert!(status.starts_with("Edits pasted to 2 photos. 1 photo could"));
@@ -1366,7 +1404,7 @@ fn edits_are_pasted_to_several_photos() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
     assert_eq!(edits_of(&h, "b.ARW").unwrap(), edits);
-    assert_eq!(edits_of(&h, "c.ARW").unwrap().values, UNEDITED);
+    assert_eq!(edits_of(&h, "c.ARW").unwrap().values, raw_start());
     assert_eq!(h.state().values[0], 1.0);
     h.key_press_modifiers(modifiers, Key::Z);
     h.run_steps(3);
@@ -1377,24 +1415,6 @@ fn edits_are_pasted_to_several_photos() {
     assert_eq!(crate::sidecar::load(&path("b.ARW")).unwrap(), b);
     assert_eq!(crate::sidecar::load(&path("c.ARW")).unwrap(), c);
     assert_eq!(fs::read_to_string(damaged).unwrap(), "{");
-}
-
-#[test]
-fn pasting_some_tools_keeps_the_look_of_the_others() {
-    let (mut old, mut new) = (UNEDITED, UNEDITED);
-    old[crate::tools::HIGHLIGHTS] = -50.0;
-    old.version = 1;
-    new[crate::tools::VIBRANCE] = 20.0;
-    let paste = |to, from, tool| crate::tools::with_tools(to, from, &[tool]);
-    // The tone stays, so it still has to work as before.
-    assert_eq!(paste(&old, &new, "Vibrance & saturation").version, 1);
-    assert_eq!(paste(&old, &new, "Tone").version, NEWEST_VERSION);
-    assert_eq!(paste(&new, &old, "Tone").version, NEWEST_VERSION);
-    assert_eq!(paste(&UNEDITED, &old, "Tone").version, 1);
-    assert_eq!(paste(&UNEDITED, &old, "Sharpening").version, NEWEST_VERSION);
-    // Vibrance is the same in both, so the tone can keep its look.
-    let old = Values { version: 2, ..old };
-    assert_eq!(paste(&new, &old, "Tone").version, 2);
 }
 
 #[test]
@@ -1678,7 +1698,7 @@ fn folder_is_listed_and_only_nearby_thumbnails_are_loaded() {
             .unwrap()
             .ends_with("photo001.ARW")
     );
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     h.key_press(Key::ArrowLeft);
     h.run_steps(3);
     assert_eq!(h.state().values[0], 1.0);
@@ -1845,7 +1865,7 @@ fn edits_are_saved_next_to_the_photo_and_restored() {
     h.state_mut().values[0] = 1.5;
     h.get_by_label("b.ARW").click();
     h.run_steps(3);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     h.state_mut().values[7] = -20.0;
     eframe::App::on_exit(h.state_mut(), None);
     drop(h);
@@ -2165,7 +2185,7 @@ fn filter_and_context_menu() {
     h.run_steps(3);
     h.get_by_label("Reset all edits").click();
     h.run_steps(3);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     h.get_by_label("c.ARW").click_secondary();
     h.run_steps(3);
@@ -2365,7 +2385,7 @@ fn rejected_photos_are_moved_to_the_trash() {
     choose(&mut h, "Move to trash");
     wait_until(&mut h, |app| app.library.photo_count() == 2);
     assert_eq!(current(&h), "c.ARW");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     // Undo skips what is gone, and finds the right photo.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
@@ -2453,7 +2473,10 @@ fn variants_are_edited_rated_and_trashed_on_their_own() {
     assert_eq!(crate::sidecar::load(&path("b.ARW")).unwrap().values[0], 1.0);
     assert_eq!(crate::sidecar::load(&first).unwrap().values[0], 2.0);
     assert_eq!(crate::sidecar::load_mark(&first).stars, 4);
-    assert_eq!(crate::sidecar::load(&second).unwrap(), Default::default());
+    assert_eq!(
+        crate::sidecar::load(&second).unwrap(),
+        crate::sidecar::Edits::new(&second)
+    );
     assert_eq!(crate::sidecar::load_mark(&second).stars, 0);
 
     // The photo stays as long as one of its variants does.
@@ -2559,6 +2582,7 @@ fn test_photo(orientation: Orientation) -> Photo {
         orientation,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        is_raw: false,
         kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
@@ -2666,9 +2690,7 @@ fn previews_keep_the_look_of_the_camera() {
         let [r, g, b] = colors[(x / 300 + y / 200 * 2) as usize];
         image::Rgba([r, g, b, 255])
     });
-    let photo = renderer
-        .unwrap()
-        .upload_preview(&image, [6000, 4000], DEFAULT_CURVE);
+    let photo = renderer.unwrap().upload_preview(&preview(image));
     h.state_mut().loader.as_mut().unwrap().insert(file, photo);
     open_photos(&mut h, &folder);
     h.run();
@@ -2766,6 +2788,7 @@ fn exact_ramp(edit: impl Fn(&mut App)) -> Vec<f32> {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        is_raw: false,
         kelvin: None,
         can_denoise: Ok(()),
         lens: Err(""),
@@ -3335,6 +3358,77 @@ fn color_edits_change_only_their_colors() {
     assert!(same(parts(0.0, &halves)[2], parts(0.0, &edits[2..])[2]));
 }
 
+#[test]
+#[ignore]
+fn color_edits_even_out_colors() {
+    use crate::color_editor::to_oklab;
+    let renderer = renderer();
+    // Skin with red, pale and dark places.
+    let colors = [
+        [0.40, 0.22, 0.15],
+        [0.42, 0.17, 0.13],
+        [0.36, 0.25, 0.20],
+        [0.20, 0.11, 0.075],
+    ];
+    let photo = grey_photo(|_, _| 0.0);
+    let photo = Photo {
+        pixels: (0..photo.pixels.len())
+            .map(|i| colors[(i % photo.width) * 4 / photo.width])
+            .collect(),
+        ..photo
+    };
+    let (width, height) = (photo.width, photo.pixels.len() / photo.width);
+    let look = |edits: &[ColorEdit]| {
+        let pixels = with_color_edits(&renderer, &photo, 0.0, edits);
+        [1, 3, 5, 7].map(|i| {
+            // Exports have the curve of sRGB.
+            let linear = pixels(i * width / 8, height / 2).map(|v| v.powf(2.2));
+            let [l, a, b] = to_oklab(linear);
+            [l, b.atan2(a).to_degrees(), a.hypot(b) / l]
+        })
+    };
+    let before = look(&[]);
+    let skin = ColorEdit::around_skin(colors[0]);
+    let even = |hue: f64, saturation: f64, lightness: f64| {
+        look(&[ColorEdit {
+            even_hue: hue,
+            even_saturation: saturation,
+            even_lightness: lightness,
+            ..skin
+        }])
+    };
+    // Each of these places differs from the first one, most of all in this. The tone curve comes
+    // later and changes colors a bit, so very different ones cannot be compared.
+    let away = |colors: [[f32; 3]; 4], place: usize, i: usize| {
+        (colors[place][i] - colors[0][i]).abs() / (before[place][i] - before[0][i]).abs()
+    };
+    let hue = even(100.0, 0.0, 0.0);
+    for (after, place, i, most) in [
+        (hue, 1, 1, 0.15),
+        (even(0.0, 100.0, 0.0), 1, 2, 0.15),
+        // Nearly gray, so its color is less reliable.
+        (even(0.0, 100.0, 0.0), 2, 2, 0.5),
+        (even(0.0, 0.0, 100.0), 3, 0, 0.15),
+    ] {
+        let left = away(after, place, i);
+        assert!(left < most, "{place} {i}: {left} {before:?} {after:?}");
+        // The picked color stays.
+        for i in 0..3 {
+            assert!((after[0][i] / before[0][i] - 1.0).abs() < 0.02, "{after:?}");
+        }
+    }
+    let half = away(even(50.0, 0.0, 0.0), 1, 1);
+    assert!((0.4..0.6).contains(&half), "{half}");
+    assert!((hue[1][0] - before[1][0]).abs() < 0.02, "{hue:?}");
+    // Other colors stay.
+    let blue = ColorEdit {
+        even_hue: 100.0,
+        even_saturation: 100.0,
+        ..ColorEdit::around([0.1, 0.2, 0.6])
+    };
+    assert_eq!(look(&[blue]), before);
+}
+
 /// All hues side by side, from pale to strong, with a strong edit in the middle.
 #[test]
 #[ignore]
@@ -3546,6 +3640,56 @@ fn color_edits_speed() {
     }
 }
 
+/// Prints how long it takes to develop a photo with smooth skin everywhere, which is the worst
+/// case, in up to three layers. Needs --nocapture.
+#[test]
+#[ignore]
+fn smoothness_speed() {
+    use crate::{
+        brush::{Found, Stroke},
+        layers::Stack,
+        smart::Smart,
+    };
+    let renderer = renderer();
+    let size = [3840, 2160];
+    let photo = Photo {
+        width: size[0],
+        height: size[1],
+        pixels: landscape(size[0], size[1], 0.0),
+        ..test_photo(Orientation::Normal)
+    };
+    let photo = renderer.upload(&photo).unwrap();
+    let found = std::sync::Arc::new(Found::new(&[255; 96 * 54], [96, 54]).unwrap());
+    for (count, smoothness, wrinkles) in [
+        (3, 0.0, 0.0),
+        (1, 50.0, 0.0),
+        (1, 0.0, 50.0),
+        (3, 50.0, 0.0),
+        (3, 50.0, 50.0),
+    ] {
+        let mut stack = Stack::from(UNEDITED);
+        for _ in 0..count {
+            let strokes = [Stroke::from_found(found.clone(), false)];
+            let strokes = strokes.into_iter().collect();
+            let id = stack.layers.add_smart(Smart::Skin, strokes).unwrap();
+            stack.layers.change(id, |layer| {
+                layer.opacity = 30.0;
+                layer.values[0] = 0.1;
+                layer.values[SMOOTHNESS] = smoothness;
+                layer.values[WRINKLES] = wrinkles;
+            });
+        }
+        let time = |_| {
+            let start = Instant::now();
+            let picture = renderer.export(&photo, [3840, 2160], uncropped, &stack);
+            assert!(picture.is_ok());
+            start.elapsed()
+        };
+        let time = (0..3).map(time).min().unwrap();
+        println!("{count} layers, smoothness {smoothness}, wrinkles {wrinkles}: {time:?}");
+    }
+}
+
 /// A soft edge between two tones of the same color. The left one has a pattern
 /// from pixel to pixel, like at edges in converted RAW photos.
 fn soft_edge() -> Photo {
@@ -3607,19 +3751,97 @@ fn sharpening_changes_only_edges() {
         }
     }
 
-    // Zoomed out, hardly anything of it is left.
-    let small = [75, 50];
+    // Zoomed out, it is for the pixels of the screen, so it is still visible.
+    let small = [150, 100];
     let (before, after) = (row(&photo, small, 0.0), row(&photo, small, 100.0));
-    for (a, b) in after.iter().flatten().zip(before.iter().flatten()) {
-        assert!((a - b).abs() < 0.03, "{a} {b}");
-    }
+    let most = after.iter().zip(&before).map(|(a, b)| (a[1] - b[1]).abs());
+    let most = most.fold(0.0, f32::max);
+    // The limit in the shader is for a slightly different curve than sRGB.
+    assert!((0.01..0.17).contains(&most), "{most}");
 
     // The preview of the camera is sharp already.
     let image = image::RgbaImage::from_fn(600, 400, |x, _| {
         image::Rgba([if x < 300 { 90 } else { 150 }, 90, 90, 255])
     });
-    let preview = renderer.upload_preview(&image, [6000, 4000], DEFAULT_CURVE);
+    let preview = renderer.upload_preview(&preview(image));
     assert_eq!(row(&preview, full, 100.0), row(&preview, full, 0.0));
+}
+
+#[test]
+#[ignore]
+fn raw_photos_start_with_more_contrast_than_the_camera_gives_them() {
+    let renderer = renderer();
+    let dark = |is_raw| Photo {
+        is_raw,
+        curve: crate::profile::tone_curve("Sony", "ILCE-7M3"),
+        ..grey_photo(|_, _| 0.05)
+    };
+    let shown = |photo: &Photo| {
+        let photo = renderer.upload(photo).unwrap();
+        let picture = renderer.export(&photo, [60, 40], uncropped, &UNEDITED.into());
+        picture.unwrap().pixels[60 * 20 + 30][1]
+    };
+    assert!(shown(&dark(true)) < shown(&dark(false)) - 0.01);
+}
+
+/// The preview of the camera and the RAW photo are shown in turns, so they have to match.
+#[test]
+#[ignore]
+fn previews_of_raw_photos_have_the_natural_look() {
+    let renderer = renderer();
+    let light = 0.1;
+    let raw = Photo {
+        is_raw: true,
+        ..grey_photo(|_, _| 0.1)
+    };
+    let value = (crate::resize::to_srgb(raw.curve.apply(light)) * 255.0).round() as u8;
+    let image = image::RgbaImage::from_pixel(600, 400, image::Rgba([value, value, value, 255]));
+    let shown = crate::preview::Large {
+        is_raw: true,
+        ..preview(image)
+    };
+    let center = |photo: &crate::gpu::GpuPhoto| {
+        let picture = renderer.export(photo, [60, 40], uncropped, &UNEDITED.into());
+        picture.unwrap().pixels[60 * 20 + 30][1]
+    };
+    let raw = center(&renderer.upload(&raw).unwrap());
+    let shown = center(&renderer.upload_preview(&shown));
+    assert!((raw - shown).abs() < 0.01, "{raw} {shown}");
+}
+
+/// Compared with the filter of the export, which is too slow for the screen.
+#[test]
+#[ignore]
+fn photos_stay_sharp_when_zoomed_out() {
+    let renderer = renderer();
+    // Lines that are 1.5 to 4 pixels wide on the screen.
+    let photo = grey_photo(|x, _| 0.2 + 0.15 * (x as f32 * (0.3 + x as f32 * 0.0008)).sin());
+    let loaded = renderer.upload(&photo).unwrap();
+    let draw = |size| renderer.export(&loaded, size, uncropped, &UNEDITED.into());
+    // Not exactly half of it, which would be easy.
+    let size = [250, 167];
+    let (best, shown) = (
+        draw([600, 400]).unwrap().shrink(250, 167),
+        draw(size).unwrap(),
+    );
+    let spread = |pixels: &[[f32; 3]]| {
+        let row = &pixels[250 * 80 + 120..][..100];
+        let mean = row.iter().map(|pixel| pixel[1]).sum::<f32>() / 100.0;
+        row.iter()
+            .map(|pixel| (pixel[1] - mean).powi(2))
+            .sum::<f32>()
+    };
+    let part = (spread(&shown.pixels) / spread(&best.pixels)).sqrt();
+    assert!((0.85..1.1).contains(&part), "{part}");
+}
+
+fn preview(image: image::RgbaImage) -> crate::preview::Large {
+    crate::preview::Large {
+        image,
+        size: [6000, 4000],
+        curve: DEFAULT_CURVE,
+        is_raw: false,
+    }
 }
 
 fn renderer() -> Renderer {
@@ -3751,6 +3973,210 @@ fn texture_changes_only_fine_details() {
     for x in (103..300).step_by(6) {
         assert!(after(x - 1, 100)[0] > after(x + 2, 100)[0] - 0.002, "{x}");
     }
+}
+
+/// Waves of this strength in stops, as how much of them is left: with the length of pores and of
+/// blotches, and those of a deep fold. Then how much is left of a blotch of color.
+fn left_by_smoothness(renderer: &Renderer, edits: &[(usize, f64)]) -> [f32; 4] {
+    let photo = |strength: f32, length: f32, color: f32| {
+        let wave = move |x: usize, y: usize| {
+            let turn = std::f32::consts::TAU / length;
+            (x as f32 * turn).sin() * (y as f32 * turn).sin()
+        };
+        let mut photo = grey_photo(|x, y| 0.18 * (strength * wave(x, y)).exp2());
+        let width = photo.width;
+        for (i, pixel) in photo.pixels.iter_mut().enumerate() {
+            pixel[0] *= (color * wave(i % width, i / width)).exp2();
+        }
+        photo
+    };
+    // How much the values of the middle differ from each other.
+    let spread = |photo: &Photo, edits: &[(usize, f64)], value: fn([f32; 3]) -> f32| {
+        let pixel = developed(renderer, photo, FULL, edits);
+        let values: Vec<f32> = (150..450)
+            .flat_map(|x| (100..300).map(move |y| (x, y)))
+            .map(|(x, y)| value(pixel(x, y)))
+            .collect();
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
+        let square = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>();
+        (square / values.len() as f32).sqrt()
+    };
+    let left = |photo: &Photo, value| spread(photo, edits, value) / spread(photo, &[], value);
+    let light = |pixel: [f32; 3]| pixel[1];
+    let colored = photo(0.0, 40.0, 0.3);
+    [
+        left(&photo(0.2, 4.0, 0.0), light),
+        left(&photo(0.2, 40.0, 0.0), light),
+        left(&photo(1.8, 40.0, 0.0), light),
+        left(&colored, |pixel| pixel[0] - pixel[1]),
+    ]
+}
+
+#[test]
+#[ignore]
+fn smoothness_removes_blotches_but_keeps_pores_and_folds() {
+    let renderer = renderer();
+    // The face is twice as long as the photo.
+    let size = (SMOOTH_SIZE, 100.0);
+    let left = left_by_smoothness(&renderer, &[size, (SMOOTHNESS, 100.0)]);
+    println!("{left:?}");
+    let [pores, blotches, folds, colors] = left;
+    assert!((0.55..0.85).contains(&pores), "{left:?}");
+    assert!(blotches < 0.55, "{left:?}");
+    assert!(folds > 0.8, "{left:?}");
+    assert!(colors < 0.75, "{left:?}");
+    let half = left_by_smoothness(&renderer, &[size, (SMOOTHNESS, 50.0)]);
+    println!("{half:?}");
+    assert!(half[0] > 0.85 && half[1] > blotches + 0.1, "{half:?}");
+    let none = left_by_smoothness(&renderer, &[size]);
+    assert_eq!(none, [1.0; 4]);
+}
+
+#[test]
+#[ignore]
+fn only_wrinkles_get_softer() {
+    let renderer = renderer();
+    // The face is twice as long as the photo, so these are 6 to 13 pixels wide.
+    let stops = |x: usize, y: usize| {
+        let bump = |away: f32, width: f32| (-(away / width).powi(2)).exp();
+        let (x, y) = (x as f32, y as f32);
+        let fine = 0.1 * (x * std::f32::consts::TAU / 4.0).sin();
+        match y as usize {
+            // Two wrinkles, one of them slanted, and hair.
+            0..130 => {
+                -0.4 * bump(x - 100.0, 8.0)
+                    - 0.4 * bump(x - 300.0 - 0.5 * y, 8.0)
+                    - 3.0 * bump(x - 500.0, 8.0)
+            }
+            // A mole, a bright line, and an edge.
+            130..270 => {
+                let mole = (x - 100.0).hypot(y - 200.0);
+                -0.6 * bump(mole, 9.0) + 0.4 * bump(x - 300.0, 8.0)
+                    - if x > 450.0 { 0.4 } else { 0.0 }
+            }
+            _ => fine,
+        }
+    };
+    let photo = grey_photo(|x, y| 0.18 * stops(x, y).exp2());
+    let size = (SMOOTH_SIZE, 100.0);
+    let before = developed(&renderer, &photo, FULL, &[size]);
+    let after = |value: f64| developed(&renderer, &photo, FULL, &[size, (WRINKLES, value)]);
+    let (half, full) = (after(50.0), after(100.0));
+    // How much of the dark line is left.
+    let left = |pixel: &dyn Fn(usize, usize) -> [f32; 3], x: usize| {
+        let depth =
+            |pixel: &dyn Fn(usize, usize) -> [f32; 3]| pixel(x - 40, 60)[1] - pixel(x, 60)[1];
+        depth(pixel) / depth(&before)
+    };
+    for x in [100, 330] {
+        let (half, full) = (left(&half, x), left(&full, x));
+        println!("{x}: {half} {full}");
+        assert!((0.2..0.5).contains(&full), "{full}");
+        assert!(half > full + 0.1 && half < 0.9, "{half}");
+    }
+    for (x, y) in [
+        (500, 60),
+        (100, 200),
+        (110, 200),
+        (300, 200),
+        (440, 200),
+        (455, 200),
+        (200, 330),
+        (202, 340),
+        (30, 60),
+    ] {
+        let change = (full(x, y)[1] - before(x, y)[1]).abs();
+        println!("{x}, {y}: {change}");
+        assert!(change < 0.02, "{x}, {y}: {change}");
+    }
+}
+
+/// A layer for skin may also have a neck and hands.
+#[test]
+#[ignore]
+fn wrinkles_only_get_softer_in_the_face() {
+    use crate::brush::{Found, Part, Stroke};
+    let renderer = renderer();
+    let line = |x: usize, middle: f32| -0.4 * (-((x as f32 - middle) / 8.0).powi(2)).exp();
+    let photo = grey_photo(|x, _| 0.18 * (line(x, 150.0) + line(x, 450.0)).exp2());
+    let photo = renderer.upload(&photo).unwrap();
+    let part = |part: Part, columns: std::ops::Range<usize>, hidden: bool| {
+        let mask: Vec<u8> = (0..600 * 400)
+            .map(|i| if columns.contains(&(i % 600)) { 255 } else { 0 })
+            .collect();
+        let found = std::sync::Arc::new(Found::new(&mask, [600, 400]).unwrap());
+        Stroke::from_part(found, false, Some(part), hidden)
+    };
+    let brighter = |hidden: bool| {
+        let mut stack = crate::layers::Stack::from(UNEDITED);
+        let strokes = [
+            part(Part::Face, 0..300, hidden),
+            part(Part::Body, 300..600, false),
+        ];
+        let strokes = strokes.into_iter().collect();
+        let id = (stack.layers).add_smart(crate::smart::Smart::Skin, strokes);
+        let mut row = |value: f64| {
+            stack.layers.change(id.unwrap(), |layer| {
+                layer.values[WRINKLES] = value;
+                layer.values[SMOOTH_SIZE] = 100.0;
+            });
+            let picture = renderer.export(&photo, FULL, uncropped, &stack).unwrap();
+            [150, 450].map(|x| picture.pixels[200 * 600 + x][1])
+        };
+        let (before, after) = (row(0.0), row(100.0));
+        [0, 1].map(|i| after[i] - before[i] > 0.02)
+    };
+    assert_eq!(brighter(false), [true, false]);
+    // Without the face, the user wants it for the rest.
+    assert_eq!(brighter(true), [false, true]);
+}
+
+/// Hair next to the skin must not darken it, and nothing changes outside of the mask.
+#[test]
+#[ignore]
+fn smoothness_stays_inside_the_mask() {
+    use crate::brush::{Found, Stroke};
+    let renderer = renderer();
+    let photo = grey_photo(|x, _| if x < 300 { 0.2 } else { 0.12 });
+    let photo = renderer.upload(&photo).unwrap();
+    let mask: Vec<u8> = (0..600 * 400)
+        .map(|i| if i % 600 < 300 { 255 } else { 0 })
+        .collect();
+    let found = std::sync::Arc::new(Found::new(&mask, [600, 400]).unwrap());
+    let mut stack = crate::layers::Stack::from(UNEDITED);
+    let strokes = [Stroke::from_found(found, false)].into_iter().collect();
+    let id = stack
+        .layers
+        .add_smart(crate::smart::Smart::Skin, strokes)
+        .unwrap();
+    let pixels = |stack: &crate::layers::Stack| {
+        let picture = renderer.export(&photo, FULL, uncropped, stack).unwrap();
+        picture.pixels[200 * 600..][..600].to_vec()
+    };
+    let before = pixels(&stack);
+    stack.layers.change(id, |layer| {
+        layer.values[SMOOTHNESS] = 100.0;
+        layer.values[WRINKLES] = 100.0;
+        layer.values[SMOOTH_SIZE] = 100.0;
+    });
+    let after = pixels(&stack);
+    for (x, (before, after)) in before.iter().zip(&after).enumerate() {
+        // One step of 255, and a few more close to the edge.
+        let limit = if (270..304).contains(&x) {
+            0.015
+        } else {
+            0.005
+        };
+        let change = (before[1] - after[1]).abs();
+        assert!(change < limit, "{x}: {change}");
+    }
+}
+
+#[test]
+fn the_face_sets_the_size_of_smoothness() {
+    use crate::tools::smooth_size;
+    let sizes = [0.25, 2.0, 0.03125, 0.0, 9.0].map(smooth_size);
+    assert_eq!(sizes, [0.0, 100.0, -100.0, -100.0, 100.0]);
 }
 
 #[test]
@@ -3893,6 +4319,7 @@ fn clarity_and_haze_look_the_same_at_all_sizes_and_for_jpegs() {
             .map(|pixel| pixel.map(|v| DEFAULT_CURVE.apply(v)))
             .collect(),
         has_curve: true,
+        is_raw: false,
         kelvin: None,
         ..hazy_photo()
     };
@@ -4281,7 +4708,7 @@ fn compare_shows_the_original() {
     // There is no space for the button in this window.
     h.state_mut().reset_edits();
     h.run();
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 }
 
 /// As if the photo had been denoised to a single colour.
@@ -4357,7 +4784,7 @@ fn denoising_asks_before_downloading() {
     h.get_by_label("Cancel").click();
     h.run();
     assert!(h.query_by_label("Download the denoise model?").is_none());
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     // Pasted edits can ask for it as well, but do not download on their own.
     h.state_mut().values[DENOISE] = 60.0;
@@ -4789,7 +5216,7 @@ fn perspective_is_corrected_with_guides_and_automatically() {
         })
     };
     wait_until(&mut h, |app| {
-        app.info.get().is_some() && app.photo_size().is_some()
+        app.info.get().is_some() && app.loader.as_ref().unwrap().is_complete(&file)
     });
     h.key_press(Key::R);
     h.run();
@@ -5216,6 +5643,7 @@ fn screenshot() {
         orientation: Orientation::Normal,
         curve: DEFAULT_CURVE,
         has_curve: false,
+        is_raw: false,
         kelvin: None,
         can_denoise: Ok(()),
         lens: Ok(Lens {
@@ -5524,7 +5952,7 @@ fn lens_tool_tells_what_it_does() {
     assert_eq!(h.state().values[12], 1.0);
     h.get_by_label("Reset all of Lens correction").click();
     h.run();
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     // Others explain why there is nothing.
     let photo = Photo {
         lens: Err("Unknown lens"),
@@ -7432,49 +7860,8 @@ fn the_mask_and_the_colors_of_a_layer_can_be_shown() {
     assert_eq!(pixel(&mut h, 0.4, 0.4), before);
 }
 
-/// Writes the photo to `target/improved-*.png`: without edits, with the old tools, and the new ones.
-/// `RAW_FILE=photo.arw cargo test --release improved_tools_on -- --ignored --nocapture`
-#[test]
-#[ignore]
-fn improved_tools_on_a_real_photo() {
-    let Some(path) = std::env::var_os("RAW_FILE").map(PathBuf::from) else {
-        println!("RAW_FILE not set, skipped");
-        return;
-    };
-    let photo = raw::load(&path).unwrap();
-    println!("{:?} K", photo.kelvin);
-    let renderer = renderer();
-    let loaded = renderer.upload(&photo).unwrap();
-    let size = loaded.size();
-    let height = (800.0 * size.y / size.x) as u32;
-    let name = path.file_stem().unwrap().to_string_lossy();
-    for (tool, settings) in [
-        ("tone", &[(3, -100.0), (4, 100.0)][..]),
-        ("warm", &[(5, 40.0)]),
-        ("cold", &[(5, -40.0)]),
-        ("vibrance", &[(7, 80.0)]),
-    ] {
-        let mut result = image::RgbImage::new(2400, height);
-        for i in 0..3 {
-            let mut values = UNEDITED;
-            for (setting, value) in settings.iter().filter(|_| i > 0) {
-                values[*setting] = *value;
-            }
-            values.version = if i == 1 { 1 } else { NEWEST_VERSION };
-            let picture = renderer.export(&loaded, [800, height], uncropped, &values.into());
-            for (at, pixel) in picture.unwrap().pixels.iter().enumerate() {
-                let (x, y) = (at as u32 % 800 + 800 * i, at as u32 / 800);
-                result.put_pixel(x, y, image::Rgb(pixel.map(|v| (v * 255.0).round() as u8)));
-            }
-        }
-        result
-            .save(format!("target/improved-{name}-{tool}.png"))
-            .unwrap();
-    }
-}
-
 /// Writes the photo to `target/light-*.png`: with only the exposure of its saved edits, then also
-/// with highlights and shadows, first as in the version before and then as they are now.
+/// with highlights and shadows.
 /// `RAW_FILE=photo.arw cargo test light_on_a_real_photo -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -7501,26 +7888,18 @@ fn light_on_a_real_photo() {
         ("highlights", -100.0, 0.0),
         ("both", -100.0, 100.0),
     ] {
-        for old in [true, false] {
-            let mut values = UNEDITED;
-            values[crate::tools::EXPOSURE] = exposure;
-            values[crate::tools::HIGHLIGHTS] = highlights;
-            values[crate::tools::SHADOWS] = shadows;
-            if old {
-                values.version = 2;
-            }
-            let picture = renderer.export(&loaded, [width, height], uncropped, &values.into());
-            let pixels = picture.unwrap().pixels;
-            let bytes = pixels.iter().flatten();
-            let bytes = bytes.map(|v| (v * 255.0).round() as u8).collect();
-            image::RgbImage::from_raw(width, height, bytes)
-                .unwrap()
-                .save(format!(
-                    "target/light-{name}-{edit}-{}.png",
-                    if old { "before" } else { "now" }
-                ))
-                .unwrap();
-        }
+        let mut values = crate::tools::unedited(&path);
+        values[crate::tools::EXPOSURE] = exposure;
+        values[crate::tools::HIGHLIGHTS] = highlights;
+        values[crate::tools::SHADOWS] = shadows;
+        let picture = renderer.export(&loaded, [width, height], uncropped, &values.into());
+        let pixels = picture.unwrap().pixels;
+        let bytes = pixels.iter().flatten();
+        let bytes = bytes.map(|v| (v * 255.0).round() as u8).collect();
+        image::RgbImage::from_raw(width, height, bytes)
+            .unwrap()
+            .save(format!("target/light-{name}-{edit}.png"))
+            .unwrap();
     }
 }
 
@@ -7558,15 +7937,8 @@ fn highlights_and_shadows_keep_details() {
     let before = with_settings(&renderer, &photo, |_| {});
     for (setting, value, first) in [(3, -100.0, 420), (4, 100.0, 80)] {
         let new = with_settings(&renderer, &photo, |values| values[setting] = value);
-        let old = with_settings(&renderer, &photo, |values| {
-            values[setting] = value;
-            values.version = 1;
-        });
-        let [before, new, old] = [&before, &new, &old].map(|pixels| measure(pixels, first));
-        assert!(
-            new.0 > 0.9 * before.0 && old.0 < 0.75 * before.0,
-            "{before:?} {new:?} {old:?}"
-        );
+        let [before, new] = [&before, &new].map(|pixels| measure(pixels, first));
+        assert!(new.0 > 0.9 * before.0, "{before:?} {new:?}");
         // The whole area changes as well.
         let change = (new.1 - before.1) * value.signum() as f32;
         assert!(change > 0.3, "{before:?} {new:?}");
@@ -7575,41 +7947,33 @@ fn highlights_and_shadows_keep_details() {
 
 #[test]
 #[ignore]
-fn highlights_and_shadows_keep_white_and_black() {
+fn highlights_and_shadows_keep_the_order_of_tones() {
     let renderer = &renderer();
     // Wide steps, in stops from the brightest light.
     let steps = |brightest: f32| {
         let photo = grey_photo(|x, _| (brightest - (x / 60) as f32).exp2());
         let photo = renderer.upload(&photo).unwrap();
-        move |version: u8, highlights: f64, shadows: f64| {
+        move |highlights: f64, shadows: f64| {
             let pixels = with_settings(renderer, &photo, |values| {
                 values[crate::tools::HIGHLIGHTS] = highlights;
                 values[crate::tools::SHADOWS] = shadows;
-                values.version = version;
             });
             let step = |i: usize| pixels[200 * 600 + 60 * i + 30][0] * 255.0;
             std::array::from_fn::<f32, 10, _>(step)
         }
     };
     let shown = steps(0.0);
-    let (before, old, new) = (
-        shown(NEWEST_VERSION, 0.0, 0.0),
-        shown(2, -100.0, 100.0),
-        shown(NEWEST_VERSION, -100.0, 100.0),
-    );
-    // White was grey, and black as well.
-    assert!(old[0] < 230.0 && new[0] > 250.0, "{old:?} {new:?}");
-    assert!(new[9] < 0.7 * old[9], "{old:?} {new:?}");
+    let (before, new) = (shown(0.0, 0.0), shown(-100.0, 100.0));
+    // White becomes a very light gray with visible texture, and black stays.
+    assert!((215.0..245.0).contains(&new[0]), "{new:?}");
+    assert!(new[9] < before[9] + 8.0, "{before:?} {new:?}");
     // What is between still changes.
     assert!(new[2] < before[2] - 20.0 && new[5] > before[5] + 20.0);
     assert!(new.is_sorted_by(|a, b| a > b), "{new:?}");
 
     // What was brighter than white becomes visible.
     let shown = steps(1.0);
-    let (before, new) = (
-        shown(NEWEST_VERSION, 0.0, 0.0),
-        shown(NEWEST_VERSION, -100.0, 0.0),
-    );
+    let (before, new) = (shown(0.0, 0.0), shown(-100.0, 0.0));
     assert!(before[1] > 254.0 && new[1] < 245.0, "{before:?} {new:?}");
 }
 
@@ -7631,22 +7995,12 @@ fn white_balance_reaches_from_lamps_to_daylight() {
         ([0.17, 0.18, 0.24], 1.0),
         ([0.2, 0.25, 0.2], 0.0),
     ] {
-        for version in [NEWEST_VERSION, 1] {
-            let mut values = UNEDITED;
-            values.version = version;
-            crate::tools::balance(color, version)
-                .unwrap()
-                .apply(&mut values);
-            assert!(values[5] * sign >= 0.0, "{color:?}");
-            let [r, g, b] = develop(&renderer, &plain(color), &values.into())[0];
-            let is_gray = (r - g).abs().max((b - g).abs()) < 0.012;
-            // The old one could not do that much.
-            assert_eq!(
-                is_gray,
-                !(version == 1 && color == lamp),
-                "{color:?} {r} {g} {b}"
-            );
-        }
+        let mut values = UNEDITED;
+        crate::tools::balance(color).unwrap().apply(&mut values);
+        assert!(values[5] * sign >= 0.0, "{color:?}");
+        let [r, g, b] = develop(&renderer, &plain(color), &values.into())[0];
+        let is_gray = (r - g).abs().max((b - g).abs()) < 0.012;
+        assert!(is_gray, "{color:?} {r} {g} {b}");
     }
     // Gray stays as bright.
     let gray = plain([0.18; 3]);
@@ -7667,7 +8021,7 @@ fn white_balance_reaches_from_lamps_to_daylight() {
 #[ignore]
 fn vibrance_is_gentle_with_skin() {
     let renderer = renderer();
-    let spread = |color: [f32; 3], vibrance: f64, version: u8| {
+    let spread = |color: [f32; 3], vibrance: f64| {
         let photo = Photo {
             pixels: vec![color; 600 * 400],
             ..test_photo(Orientation::Normal)
@@ -7675,17 +8029,13 @@ fn vibrance_is_gentle_with_skin() {
         let photo = renderer.upload(&photo).unwrap();
         let [r, g, b] = with_settings(&renderer, &photo, |values| {
             values[7] = vibrance;
-            values.version = version;
         })[0];
         r.max(g).max(b) - r.min(g).min(b)
     };
-    let change = |color, vibrance, old| spread(color, vibrance, old) - spread(color, 0.0, old);
+    let change = |color, vibrance| spread(color, vibrance) - spread(color, 0.0);
     let (skin, sky) = ([0.45, 0.27, 0.19], [0.19, 0.27, 0.45]);
-    let part = change(skin, 80.0, NEWEST_VERSION) / change(skin, 80.0, 1);
+    let part = change(skin, 80.0) / change(sky, 80.0);
     assert!((0.4..0.65).contains(&part), "{part}");
-    // All others, and less vibrance, are as before.
-    assert_eq!(change(sky, 80.0, NEWEST_VERSION), change(sky, 80.0, 1));
-    assert_eq!(change(skin, -80.0, NEWEST_VERSION), change(skin, -80.0, 1));
 }
 
 #[test]
@@ -7713,26 +8063,6 @@ fn smooth_areas_have_no_steps_on_the_screen() {
             .all(|pair| pair[1] > pair[0] && pair[1] < pair[0] + 0.5),
         "{averages:?}"
     );
-}
-
-#[test]
-#[ignore]
-fn tools_of_earlier_versions_can_be_updated() {
-    let mut h = gpu_app(&test_photo(Orientation::Normal));
-    h.state_mut().tools.tab = Tab::Light;
-    h.state_mut().values[3] = -50.0;
-    h.state_mut().values.version = 1;
-    h.run();
-    h.get_by_label("Update").click();
-    h.run();
-    assert_eq!(h.state().values.version, NEWEST_VERSION);
-    assert_eq!(h.state().values[3], -50.0);
-    assert!(h.query_by_label("Update").is_none());
-    // Without anything to keep, they are updated anyway.
-    h.state_mut().values.version = 1;
-    h.state_mut().values[3] = 0.0;
-    h.run();
-    assert_eq!(h.state().values, UNEDITED);
 }
 
 #[test]
@@ -8088,6 +8418,8 @@ fn smart_masks_ask_before_downloading() {
     for (name, file) in [
         ("Subject auto-detection", "subject"),
         ("Sky auto-detection", "sky"),
+        ("Skin auto-detection", "skin"),
+        ("Eyes auto-detection", "eyes"),
         ("Assisted object selection", "object"),
     ] {
         choose_layer(&mut h, name);
@@ -8317,6 +8649,386 @@ fn smart_masks_of_a_real_photo() {
     let bytes = fs::metadata(crate::sidecar::sidecar(&photo)).unwrap().len();
     println!("sidecar: {} KB", bytes / 1000);
     assert_eq!(crate::sidecar::load(&photo).unwrap().layers.get().len(), 3);
+}
+
+/// The same for skin. Writes target/skin-*.png. If there are several people, `SELECT=x,y,x,y` is a
+/// rectangle around one of them, from 0 to 1. Without it, the largest face is clicked.
+/// `RAW_FILE=photo.arw NETWORKS=~/.local/share/raw-power/models cargo test
+/// the_skin_of_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn the_skin_of_a_real_photo() {
+    let (Some(raw), Some(networks)) = (std::env::var_os("RAW_FILE"), std::env::var_os("NETWORKS"))
+    else {
+        println!("RAW_FILE or NETWORKS not set, skipped");
+        return;
+    };
+    let raw = PathBuf::from(raw);
+    let folder = Folder::new("skin-real");
+    let photo = folder.0.join(raw.file_name().unwrap());
+    fs::copy(&raw, &photo).unwrap();
+    let name = raw.file_stem().unwrap().to_string_lossy().into_owned();
+    let save = |h: &mut Harness<'_, App>, what: &str| {
+        h.run_steps(5);
+        let file = format!("target/skin-{name}-{what}.png");
+        h.render().unwrap().save(file).unwrap();
+    };
+    let mut h = gpu_harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .enable_smart_masks(&ctx, &PathBuf::from(networks));
+    h.state_mut().open(&ctx, photo.clone());
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&photo)
+    });
+    h.run_steps(60);
+    let start = Instant::now();
+    choose_layer(&mut h, "Skin auto-detection");
+    let wait = |h: &mut Harness<'_, App>, is_done: &dyn Fn(&App) -> bool| {
+        while !is_done(h.state()) {
+            assert_eq!(h.state().warning, None);
+            assert!(start.elapsed() < Duration::from_secs(50), "timeout");
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+    };
+    wait(&mut h, &|app| {
+        app.chooser.is_some() || !app.layers.is_empty()
+    });
+    println!("Faces: {:.2?}", start.elapsed());
+    if let Some(chooser) = &h.state().chooser {
+        println!("{:?}", chooser.faces);
+        let size = h.state().photo_size().unwrap();
+        let area = canvas(&h).shrink(16.0);
+        let scale = (area.size() / size).min_elem();
+        let shown = Rect::from_center_size(area.center(), size * scale);
+        let places = match std::env::var("SELECT") {
+            Ok(places) => {
+                let v: Vec<f32> = places.split(',').map(|v| v.parse().unwrap()).collect();
+                [vec2(v[0], v[1]), vec2(v[2], v[3])]
+            }
+            Err(_) => {
+                let [x, y] = chooser.faces[0].middle();
+                [vec2(x / size.x, y / size.y); 2]
+            }
+        };
+        let [from, to] = places.map(|place| shown.lerp_inside(place));
+        h.hover_at(from);
+        save(&mut h, "faces");
+        button(&mut h, from, true, Modifiers::NONE);
+        h.step();
+        h.hover_at(to);
+        h.step();
+        button(&mut h, to, false, Modifiers::NONE);
+        h.step();
+        wait(&mut h, &|app| !app.layers.is_empty());
+    }
+    println!("Skin: {:.2?}", start.elapsed());
+    h.hover_at(pos2(5.0, 5.0));
+    save(&mut h, "mask");
+    let id = h.state().selected;
+    let (corners, _) = strokes(&h, id).cells_of_part([1, 1]).unwrap();
+    let place = [0, 1].map(|i| (corners[0][i] + corners[1][i]) / 2.0);
+    let detail = |h: &mut Harness<'_, App>, what: &str| {
+        h.state_mut().view.set_zoom(0.35);
+        h.state_mut()
+            .view
+            .move_to(vec2(place[0] as f32, place[1] as f32));
+        save(h, what);
+        h.state_mut().view.fit();
+    };
+    detail(&mut h, "mask-detail");
+    h.state_mut().tools.open_for(Picking::Color);
+    h.run_steps(5);
+    h.get_by_label("Pick skin").click();
+    let edits = |app: &App| app.selected_values().color_edits.get().to_vec();
+    wait_until(&mut h, |app| edits(app).len() == 1);
+    println!("{:?}", edits(h.state())[0]);
+    detail(&mut h, "before");
+    h.state_mut().change_selected(|values| {
+        let edit = &mut values.color_edits.get_mut()[0];
+        (edit.even_hue, edit.even_saturation) = (80.0, 80.0);
+    });
+    detail(&mut h, "even");
+
+    let crate::layers::Shape::Brush(all) = &h.state().layers.get()[0].mask.shape else {
+        panic!("no strokes");
+    };
+    let place = all.face().unwrap()[0];
+    println!("{:?}", all.face());
+    println!("Face size: {}", h.state().selected_values()[SMOOTH_SIZE]);
+    for (what, zoom) in [("", 0.35), ("-near", 1.0)] {
+        for (name, setting, value) in [
+            ("original", SMOOTHNESS, 0.0),
+            ("smooth-60", SMOOTHNESS, 60.0),
+            ("smooth-100", SMOOTHNESS, 100.0),
+            ("texture", TEXTURE, -100.0),
+            ("wrinkles-50", WRINKLES, 50.0),
+            ("wrinkles-100", WRINKLES, 100.0),
+        ] {
+            h.state_mut().change_selected(|values| {
+                values.color_edits = UNEDITED.color_edits;
+                (values[SMOOTHNESS], values[TEXTURE], values[WRINKLES]) = (0.0, 0.0, 0.0);
+                values[setting] = value;
+            });
+            h.state_mut().view.set_zoom(zoom);
+            h.state_mut().view.move_to(vec2(place[0], place[1]));
+            save(&mut h, &format!("{name}{what}"));
+        }
+    }
+}
+
+/// The same for the eyes of the largest face. Writes target/eyes-*.png.
+/// `RAW_FILE=photo.arw NETWORKS=~/.local/share/raw-power/models cargo test
+/// the_eyes_of_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn the_eyes_of_a_real_photo() {
+    let (Some(raw), Some(networks)) = (std::env::var_os("RAW_FILE"), std::env::var_os("NETWORKS"))
+    else {
+        println!("RAW_FILE or NETWORKS not set, skipped");
+        return;
+    };
+    let raw = PathBuf::from(raw);
+    let folder = Folder::new("eyes-real");
+    let photo = folder.0.join(raw.file_name().unwrap());
+    fs::copy(&raw, &photo).unwrap();
+    let name = raw.file_stem().unwrap().to_string_lossy().into_owned();
+    let save = |h: &mut Harness<'_, App>, what: &str| {
+        h.run_steps(5);
+        let file = format!("target/eyes-{name}-{what}.png");
+        h.render().unwrap().save(file).unwrap();
+    };
+    let mut h = gpu_harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .enable_smart_masks(&ctx, &PathBuf::from(networks));
+    h.state_mut().open(&ctx, photo.clone());
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&photo)
+    });
+    h.run_steps(60);
+    let start = Instant::now();
+    choose_layer(&mut h, "Eyes auto-detection");
+    while h.state().layers.is_empty() {
+        assert_eq!(h.state().warning, None);
+        assert!(start.elapsed() < Duration::from_secs(50), "timeout");
+        if h.state().chooser.is_some() {
+            h.state_mut().chooser = None;
+            h.state_mut().wanted_skin = Some(crate::people::Who::Person(0));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+    println!("{:.2?}", start.elapsed());
+    let layers = h.state().layers.get().to_vec();
+    let mut middle = [0.5; 2];
+    for layer in &layers {
+        let used = (SETTINGS.iter().zip(layer.values.settings)).filter(|(_, v)| *v != 0.0);
+        let used: Vec<_> = used.map(|(s, v)| (s.name, v)).collect();
+        println!("{}: {used:?}", layer.name);
+        let crate::layers::Shape::Brush(strokes) = &layer.mask.shape else {
+            panic!("{:?}", layer.mask);
+        };
+        let found = strokes.iter().next().unwrap().found.as_ref().unwrap();
+        let [from, to] = found.corners();
+        middle = [0, 1].map(|i| (from[i] + to[i]) / 2.0);
+    }
+    h.state_mut().view.set_zoom(1.0);
+    (h.state_mut().view).move_to(vec2(middle[0] as f32, middle[1] as f32));
+    h.hover_at(pos2(5.0, 5.0));
+    save(&mut h, "after");
+    for (i, layer) in layers.iter().enumerate() {
+        h.state_mut().selected = layer.id;
+        h.state_mut().show_mask = true;
+        save(&mut h, &format!("mask-{i}"));
+    }
+    h.state_mut().show_mask = false;
+    for layer in &layers {
+        let strong = |layer: &mut crate::layers::Layer| layer.opacity = 100.0;
+        h.state_mut().layers.change(layer.id, strong);
+    }
+    save(&mut h, "strong");
+    h.state_mut().compare = true;
+    save(&mut h, "before");
+}
+
+#[test]
+#[ignore]
+fn people_are_chosen_in_the_photo() {
+    use crate::people::{Chooser, Face, Who};
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let size = h.state().photo_size().unwrap();
+    let face = |x: f32, half: f32| {
+        let middle = vec2(x, 0.4) * size;
+        let half = half * size.y;
+        Face::new(
+            [middle.x - half, middle.y - half],
+            [middle.x + half, middle.y + half],
+        )
+    };
+    let choose = |h: &mut Harness<'_, App>| {
+        h.state_mut().wanted_skin = None;
+        h.state_mut().chooser = Some(Chooser::new(vec![face(0.3, 0.1), face(0.7, 0.1)]));
+        h.run_steps(60);
+    };
+    // Keeps it, as there is no network here that would take it.
+    let wanted = |h: &Harness<'_, App>| h.state().wanted_skin;
+    let at = |h: &Harness<'_, App>, x: f32, y: f32| canvas(h).lerp_inside(vec2(x, y));
+    choose(&mut h);
+    let place = at(&h, 0.7, 0.4);
+    h.hover_at(place);
+    h.run_steps(3);
+    h.render().unwrap().save("target/skin-chooser.png").unwrap();
+    let view = h.state().view;
+    click(&mut h, place);
+    assert_eq!(wanted(&h), Some(Who::Person(1)));
+    assert!(h.state().chooser.is_none());
+    // Next to them, nobody is chosen.
+    choose(&mut h);
+    let place = at(&h, 0.5, 0.8);
+    click(&mut h, place);
+    assert!(wanted(&h).is_none() && h.state().chooser.is_some());
+    // A rectangle around the left one, which moves nothing.
+    let (from, to) = (at(&h, 0.15, 0.2), at(&h, 0.45, 0.9));
+    drag(&mut h, from, to, Modifiers::NONE);
+    let Some(Who::Inside([min, max])) = wanted(&h) else {
+        panic!("{:?}", wanted(&h));
+    };
+    assert!(min[0] < 0.25 && min[1] < 0.3 && max[0] > 0.35 && max[0] < 0.5 && max[1] > 0.8);
+    assert_eq!(h.state().view, view);
+    choose(&mut h);
+    h.get_by_label("Everyone").click();
+    h.run();
+    assert_eq!(wanted(&h), Some(Who::Everyone));
+    for leave in [Key::Escape, Key::P, Key::R] {
+        choose(&mut h);
+        press(&mut h, leave);
+        assert!(
+            h.state().chooser.is_none() && wanted(&h).is_none(),
+            "{leave:?}"
+        );
+        press(&mut h, Key::Escape);
+    }
+}
+
+#[test]
+#[ignore]
+fn eyes_are_layers_with_a_strength() {
+    use crate::{brush::Found, layers::MAX_LAYERS, smart::EyeLayer};
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let layer = |name: &'static str, columns: std::ops::Range<usize>| {
+        let mask: Vec<u8> = (0..60 * 40)
+            .map(|i| if columns.contains(&(i % 60)) { 255 } else { 0 })
+            .collect();
+        let mut values = UNEDITED;
+        values[crate::tools::EXPOSURE] = 2.0;
+        EyeLayer {
+            name,
+            found: std::sync::Arc::new(Found::new(&mask, [60, 40]).unwrap()),
+            values,
+        }
+    };
+    let layers = || vec![layer("Dark circles", 0..20), layer("Irises", 40..60)];
+    let names = |h: &Harness<'_, App>| {
+        let layers = h.state().layers.get();
+        layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+    };
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    let levels = |h: &mut Harness<'_, App>| [0.2, 0.5, 0.85].map(|x| pixel(h, x, 0.5)[0]);
+    let before = levels(&mut h);
+    h.state_mut().add_eyes(layers());
+    h.run();
+    assert_eq!(names(&h), ["Dark circles", "Irises"]);
+    assert_eq!(h.state().selected, h.state().layers.get()[1].id);
+    let usual = levels(&mut h);
+    assert!(usual[0] > before[0] + 10 && usual[2] > before[2] + 10);
+    assert_eq!(usual[1], before[1]);
+    // Both ways are possible.
+    let id = h.state().selected;
+    (h.state_mut().layers).change(id, |layer| layer.opacity = 100.0);
+    h.run();
+    let strong = levels(&mut h);
+    assert!(strong[2] > usual[2] + 10 && strong[0] == usual[0]);
+    // One step for each of these.
+    for count in [2, 0] {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run();
+        assert_eq!(h.state().layers.get().len(), count);
+    }
+    // For several people, until there is no space.
+    for _ in 0..=MAX_LAYERS / 2 {
+        assert_eq!(h.state().warning, None);
+        h.state_mut().add_eyes(layers());
+    }
+    assert_eq!(h.state().layers.get().len(), MAX_LAYERS);
+    assert_eq!(names(&h)[2..4], ["Dark circles 2", "Irises 2"]);
+    assert!(h.state().warning.is_some());
+}
+
+#[test]
+#[ignore]
+fn parts_of_skin_can_be_turned_off() {
+    use crate::{
+        brush::{Found, Part, Stroke},
+        smart::Smart,
+    };
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let part = |part: Part, columns: std::ops::Range<usize>, hidden: bool| {
+        let mask: Vec<u8> = (0..60 * 40)
+            .map(|i| if columns.contains(&(i % 60)) { 255 } else { 0 })
+            .collect();
+        let found = std::sync::Arc::new(Found::new(&mask, [60, 40]).unwrap());
+        Stroke::from_part(found, false, Some(part), hidden)
+    };
+    let parts = [
+        part(Part::Face, 0..20, false),
+        part(Part::Body, 20..40, true),
+    ];
+    h.state_mut()
+        .add_smart_layer(Smart::Skin, parts.into_iter().collect());
+    let id = h.state().selected;
+    assert_eq!(h.state().layers.get()[0].name, "Skin");
+    h.run();
+    h.get_by_label("Layers").click();
+    h.run();
+    h.state_mut().change_selected(|values| values[0] = 2.0);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    let bright = |h: &mut Harness<'_, App>| [0.2, 0.5, 0.85].map(|x| pixel(h, x, 0.5)[0] > 100);
+    assert_eq!(bright(&mut h), [true, false, false]);
+    h.get_by_label("Body").click();
+    h.run();
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    assert_eq!(bright(&mut h), [true, true, false]);
+    h.get_by_label("Face").click();
+    h.run();
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    assert_eq!(bright(&mut h), [false, true, false]);
+    assert_eq!(strokes(&h, id).shows(Part::Face), Some(false));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(strokes(&h, id).shows(Part::Face), Some(true));
+
+    // The color of the skin starts a color edit, without a click in the photo.
+    h.state_mut().tools.open_for(Picking::Color);
+    h.run_steps(5);
+    h.get_by_label("Pick skin").click();
+    let edits = |app: &App| app.selected_values().color_edits.get().to_vec();
+    wait_until(&mut h, |app| edits(app).len() == 1);
+    let edit = edits(h.state())[0];
+    // 2 stops brighter than 0.05.
+    assert!(
+        (edit.light - 0.2_f64.log2() + 0.18_f64.log2()).abs() < 0.2,
+        "{edit:?}"
+    );
+    assert!(h.state().values.color_edits.get().is_empty());
+    h.state_mut().selected = BACKGROUND;
+    h.run_steps(5);
+    assert!(h.query_by_label("Pick skin").is_none());
 }
 
 /// The same for the sky. Writes target/smart-sky.png, and smart-sky-detail.png around `AT=x,y`.
@@ -8887,7 +9599,7 @@ fn pointing_at_a_style_shows_it() {
         assert!(shown[0] > original[0] + 20, "{shown:?}, {original:?}");
         assert!(!seen.contains(&shown), "{shown:?}");
         seen.push(shown);
-        assert_eq!(h.state().values, UNEDITED);
+        assert_eq!(h.state().values, raw_start());
     }
     // Nothing stays when the pointer leaves, or after Esc.
     let corner = canvas(&h).right_bottom() - vec2(20.0, 20.0);
@@ -8896,7 +9608,7 @@ fn pointing_at_a_style_shows_it() {
     assert_eq!(pixel(&mut h, 0.5, 0.7), original);
     press(&mut h, Key::Escape);
     assert!(h.query_by_label(STYLES[0].name).is_none());
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     // With the keyboard, and also while comparing.
     h.state_mut().compare = true;
@@ -9508,7 +10220,7 @@ fn exported_files_have_no_spots() {
         softness: 20.0,
         strength: 100.0,
         method: Method::Heal,
-        found: false,
+        found: None,
         fill: None,
     });
     h.state_mut().retouch = spots;
@@ -9523,6 +10235,130 @@ fn exported_files_have_no_spots() {
             assert_eq!(pixel, before.get_pixel(x, y), "{x} {y}");
         }
     }
+}
+
+/// Frames around the faces replace the spots until somebody is chosen, and Esc only ends that.
+#[test]
+#[ignore]
+fn blemishes_are_searched_for_a_chosen_person() {
+    use crate::{
+        people::{Chooser, Face},
+        retouch::{Removing, Search},
+    };
+    let mut h = gpu_app(&grey_photo(|_, _| 0.05));
+    let place = canvas(&h).lerp_inside(vec2(0.7, 0.4));
+    open_retouch(&mut h);
+    open_section(&mut h, "Skin blemishes");
+    // There is no network here.
+    h.get_by_label("Not available on this computer");
+    let size = h.state().photo_size().unwrap();
+    let face = |x: f32| {
+        let (middle, half) = (vec2(x, 0.4) * size, 0.1 * size.y);
+        Face::new(
+            [middle.x - half, middle.y - half],
+            [middle.x + half, middle.y + half],
+        )
+    };
+    let choose = |h: &mut Harness<'_, App>| {
+        let state = h.state_mut();
+        state.retouch_tool.people = Removing::Ready { slow: false };
+        state.retouch_tool.search_blemishes = Search::Choosing(2);
+        state.chooser = Some(Chooser::for_blemishes(vec![face(0.3), face(0.7)]));
+        h.run_steps(5);
+    };
+    let search = |h: &Harness<'_, App>| h.state().retouch_tool.search_blemishes;
+    choose(&mut h);
+    click(&mut h, place);
+    h.run_steps(3);
+    assert!(h.state().chooser.is_none() && h.state().retouch.is_empty());
+    assert_eq!(search(&h), Search::Skin);
+    assert_eq!(h.state().wanted_skin, Some(crate::people::Who::Person(1)));
+
+    choose(&mut h);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().chooser.is_none() && h.state().retouch_tool.is_open);
+    choose(&mut h);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().chooser.is_none());
+    assert_eq!(search(&h), Search::Idle);
+    // Without the tool, there is nothing to choose for.
+    choose(&mut h);
+    h.key_press(Key::H);
+    h.run_steps(3);
+    assert!(h.state().chooser.is_none() && !h.state().retouch_tool.is_open);
+}
+
+/// Writes target/blemishes-*.png. `RAW_FILE=photo.arw NETWORKS=~/.local/share/raw-power/models
+/// cargo test the_blemishes_of_a_real_photo -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn the_blemishes_of_a_real_photo() {
+    use crate::retouch::Search;
+    let (Some(raw), Some(networks)) = (std::env::var_os("RAW_FILE"), std::env::var_os("NETWORKS"))
+    else {
+        println!("RAW_FILE or NETWORKS not set, skipped");
+        return;
+    };
+    let raw = PathBuf::from(raw);
+    let folder = Folder::new("blemishes-real");
+    let photo = folder.0.join(raw.file_name().unwrap());
+    fs::copy(&raw, &photo).unwrap();
+    let name = raw.file_stem().unwrap().to_string_lossy().into_owned();
+    let mut h = gpu_harness(None);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .enable_smart_masks(&ctx, &PathBuf::from(networks));
+    h.state_mut().open(&ctx, photo.clone());
+    wait_until(&mut h, |app| {
+        app.loader.as_ref().unwrap().is_complete(&photo)
+    });
+    h.run_steps(60);
+    open_retouch(&mut h);
+    open_section(&mut h, "Skin blemishes");
+    let find = |h: &mut Harness<'_, App>| {
+        let start = Instant::now();
+        h.get_by_label("Find blemishes").click();
+        h.run_steps(2);
+        while h.state().retouch_tool.search_blemishes != Search::Idle {
+            assert_eq!(h.state().warning, None);
+            assert!(start.elapsed() < Duration::from_secs(50), "timeout");
+            if h.state().chooser.is_some() {
+                h.get_by_label("Everyone").click();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            h.step();
+        }
+        let found = h.state().retouch.len();
+        println!("{found} found in {:.2?}", start.elapsed());
+        h.run_steps(2);
+        wait_for_spots(h);
+    };
+    find(&mut h);
+    let spots = h.state().retouch.clone();
+    let middle = |i: usize| {
+        let all = spots.get().iter().map(|spot| spot.path()[0][i]);
+        (all.sum::<f64>() / spots.len().max(1) as f64) as f32
+    };
+    let size = h.state().photo_size().unwrap();
+    let middle = vec2(middle(0), middle(1)) * size.max_elem() / size;
+    h.state_mut().view.set_zoom(0.5);
+    h.state_mut().view.move_to(middle);
+    h.hover_at(pos2(5.0, 5.0));
+    let save = |h: &mut Harness<'_, App>, what: &str| {
+        h.run_steps(5);
+        wait_for_spots(h);
+        let file = format!("target/blemishes-{name}-{what}.png");
+        h.render().unwrap().save(file).unwrap();
+    };
+    save(&mut h, "marks");
+    // The same spots are not found again.
+    find(&mut h);
+    h.key_press(Key::H);
+    save(&mut h, "after");
+    h.state_mut().retouch = Default::default();
+    save(&mut h, "before");
 }
 
 /// The same with a real photo: RAW_FILE=/path/photo.arw cargo test --release -- --ignored
@@ -9939,7 +10775,7 @@ fn luts_are_chosen_saved_and_removed() {
     h.hover_at(at);
     h.run_steps(3);
     assert_eq!(h.state().shown_stack().background.lut, film);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
     h.hover_at(pos2(500.0, 500.0));
     h.run_steps(3);
     assert_eq!(h.state().shown_stack().background.lut, None);
@@ -9964,7 +10800,7 @@ fn luts_are_chosen_saved_and_removed() {
     assert!(h.query_by_label(missing).is_some());
     h.get_by_label("None").click();
     h.run_steps(5);
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 }
 
 #[test]
@@ -10311,7 +11147,7 @@ fn a_focus_stack_is_sharp_everywhere() {
     wait_until(&mut h, |app| app.library.photo_count() == 4);
     h.run_steps(3);
     assert_eq!(current(&h), "a-Focus.rawpower");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     let path = folder.0.join("a-Focus.rawpower");
     let recipe = Recipe::read(&path).unwrap();
@@ -10430,7 +11266,7 @@ fn stars_are_merged_over_a_sharp_ground() {
     wait_until(&mut h, |app| app.library.photo_count() == 6);
     h.run_steps(3);
     assert_eq!(current(&h), "a-Stars.rawpower");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     let path = folder.0.join("a-Stars.rawpower");
     let recipe = Recipe::read(&path).unwrap();
@@ -10530,7 +11366,7 @@ fn photos_side_by_side_become_a_panorama() {
     wait_until(&mut h, |app| app.library.photo_count() == 4);
     h.run_steps(3);
     assert_eq!(current(&h), "a-Panorama.rawpower");
-    assert_eq!(h.state().values, UNEDITED);
+    assert_eq!(h.state().values, raw_start());
 
     let path = folder.0.join("a-Panorama.rawpower");
     let recipe = Recipe::read(&path).unwrap();

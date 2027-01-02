@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 
 use crate::{
-    brush::{Brush, Raster, Strokes},
+    brush::{Brush, Part, Raster, Strokes},
     color_editor::{self, ColorEdit},
     crop::{Crop, rotate},
     slider::SettingSlider,
@@ -159,7 +159,7 @@ impl Shape {
             return None;
         };
         (colors.len() < MAX_COLORS).then(|| {
-            colors.push(ColorEdit::around(color));
+            colors.push(ColorEdit::around(color).only_range());
             colors.len() - 1
         })
     }
@@ -360,14 +360,19 @@ impl Layers {
 
     /// The same for one that a neural network makes.
     pub fn add_smart(&mut self, smart: Smart, strokes: Strokes) -> Option<LayerId> {
-        let id = self.add_named(Shape::Brush(strokes), |number| match number {
-            1 => smart.name().to_owned(),
-            _ => format!("{} {number}", smart.name()),
-        })?;
+        let id = self.add_found(smart.name(), strokes)?;
         self.change(id, |layer| {
             layer.mask.inverted = smart == Smart::Surroundings;
         });
         Some(id)
+    }
+
+    /// With this name, or a number after it if there is already one.
+    pub fn add_found(&mut self, name: &str, strokes: Strokes) -> Option<LayerId> {
+        self.add_named(Shape::Brush(strokes), |number| match number {
+            1 => name.to_owned(),
+            _ => format!("{name} {number}"),
+        })
     }
 
     /// Takes the first name that is free.
@@ -457,7 +462,7 @@ impl Stack {
 pub struct Place {
     /// Of the cropped photo.
     rect: Rect,
-    size: Vec2,
+    pub size: Vec2,
     crop: Crop,
 }
 
@@ -884,80 +889,86 @@ impl Painting {
 impl Painting {
     /// Notes clicks on objects, and rectangles around them.
     fn select(&mut self, ui: &Ui, response: &Response, place: &Place, layer: LayerId) {
-        let (moves_photo, erase, origin) = ui.input(|i| {
-            let origin = i.pointer.press_origin();
+        let (moves_photo, erase) = ui.input(|i| {
             // As it was when the button was released, if that is now.
             let modifiers = i.events.iter().rev().find_map(|event| match event {
                 Event::PointerButton { modifiers, .. } => Some(*modifiers),
                 _ => None,
             });
             let modifiers = modifiers.unwrap_or(i.modifiers);
-            (moves_photo(i), modifiers.command, origin)
+            (moves_photo(i), modifiers.command)
         });
-        if response.drag_started_by(PointerButton::Primary) && !moves_photo {
-            self.corner = origin;
+        let corners = select_corners(ui, response, place, &mut self.corner);
+        if erase && !moves_photo && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         }
-        let pointer = response.interact_pointer_pos().or(response.hover_pos());
-        let Some(pointer) = pointer else {
-            self.corner = None;
-            return;
-        };
-        ui.ctx().set_cursor_icon(match (moves_photo, erase) {
-            (true, _) => CursorIcon::Grab,
-            (_, true) => CursorIcon::NotAllowed,
-            _ => CursorIcon::Crosshair,
-        });
-        let limited = |at: [f64; 2]| at.map(|v| v.clamp(0.0, 1.0));
-        let corners = if let Some(corner) = self.corner {
-            let rect = Rect::from_two_pos(corner, pointer);
-            if !response.drag_stopped() {
-                let painter = ui.painter_at(response.rect);
-                for (width, color) in [
-                    (3.5_f32, Color32::from_black_alpha(90)),
-                    (1.5_f32, theme::ON_PHOTO),
-                ] {
-                    let stroke = Stroke::new(width, color);
-                    painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
-                }
-                return;
-            }
-            self.corner = None;
-            // The photo may be rotated.
-            let places = [
-                rect.left_top(),
-                rect.right_top(),
-                rect.left_bottom(),
-                rect.right_bottom(),
-            ]
-            .map(|at| limited(place.to_photo(at)));
-            let edge = |pick: fn(f64, f64) -> f64| {
-                [0, 1].map(|i| {
-                    places
-                        .iter()
-                        .map(|at| at[i])
-                        .reduce(pick)
-                        .unwrap_or_default()
-                })
-            };
-            let (min, max) = (edge(f64::min), edge(f64::max));
-            // Next to the photo.
-            if min[0] >= max[0] || min[1] >= max[1] {
-                return;
-            }
-            [min, max]
-        } else {
-            let at = place.to_photo(pointer);
-            if !response.clicked() || moves_photo || at != limited(at) {
-                return;
-            }
-            [at; 2]
-        };
-        self.click = Some(Click {
-            layer,
-            corners,
-            erase,
-        });
+        if let Some(corners) = corners {
+            self.click = Some(Click {
+                layer,
+                corners,
+                erase,
+            });
+        }
     }
+}
+
+/// Two corners in the photo, from 0 to 1, once the user has drawn a rectangle. The same place twice
+/// if it was a click. `corner` is where the rectangle starts.
+pub fn select_corners(
+    ui: &Ui,
+    response: &Response,
+    place: &Place,
+    start: &mut Option<Pos2>,
+) -> Option<[[f64; 2]; 2]> {
+    let (moves_photo, origin) = ui.input(|i| (moves_photo(i), i.pointer.press_origin()));
+    if response.drag_started_by(PointerButton::Primary) && !moves_photo {
+        *start = origin;
+    }
+    let pointer = response.interact_pointer_pos().or(response.hover_pos());
+    let Some(pointer) = pointer else {
+        *start = None;
+        return None;
+    };
+    ui.ctx().set_cursor_icon(match moves_photo {
+        true => CursorIcon::Grab,
+        false => CursorIcon::Crosshair,
+    });
+    let limited = |at: [f64; 2]| at.map(|v| v.clamp(0.0, 1.0));
+    let Some(corner) = *start else {
+        let at = place.to_photo(pointer);
+        let is_click = response.clicked() && !moves_photo && at == limited(at);
+        return is_click.then_some([at; 2]);
+    };
+    let rect = Rect::from_two_pos(corner, pointer);
+    if !response.drag_stopped() {
+        let painter = ui.painter_at(response.rect);
+        for (width, color) in [
+            (3.5_f32, Color32::from_black_alpha(90)),
+            (1.5_f32, theme::ON_PHOTO),
+        ] {
+            let stroke = Stroke::new(width, color);
+            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
+        }
+        return None;
+    }
+    *start = None;
+    // The photo may be rotated.
+    let places = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.left_bottom(),
+        rect.right_bottom(),
+    ]
+    .map(|at| limited(place.to_photo(at)));
+    let edge = |pick: fn(f64, f64) -> f64| {
+        [0, 1].map(|i| {
+            let values = places.iter().map(|at| at[i]);
+            values.reduce(pick).unwrap_or_default()
+        })
+    };
+    let (min, max) = (edge(f64::min), edge(f64::max));
+    // Otherwise, it is next to the photo.
+    (min[0] < max[0] && min[1] < max[1]).then_some([min, max])
 }
 
 /// Whether a drag moves the photo, although the brush is selected.
@@ -1185,6 +1196,8 @@ pub fn smart_status(ui: &mut Ui, status: Status) -> bool {
     };
     let text = match smart {
         Smart::Sky => "Finding the sky…",
+        Smart::Skin => "Finding the skin…",
+        Smart::Eyes => "Finding the eyes…",
         _ => "Finding the subject…",
     };
     let cancel = ui.horizontal(|ui| {
@@ -1216,6 +1229,33 @@ pub struct Picks<'a> {
     pub problem: Option<&'static str>,
     /// The same for selecting objects.
     pub smart_problem: Option<&'a str>,
+}
+
+/// What the user does about the people in the photo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Choice {
+    Everyone,
+    Cancel,
+}
+
+/// While the user has to choose one of several people in the photo. `faces` is how many there are,
+/// and `everyone` tells what happens if all of them are chosen.
+pub fn choose_person(ui: &mut Ui, faces: usize, everyone: &str) -> Option<Choice> {
+    let text = match faces {
+        0 => "No face was found. Drag a rectangle around the skin.",
+        _ => "Click a face, or drag a rectangle around a face or a whole person.",
+    };
+    ui.label(RichText::new(text).color(theme::text_dim()));
+    ui.horizontal(|ui| {
+        let everyone = ui
+            .add_enabled(faces > 0, Button::new("Everyone"))
+            .on_hover_text(everyone);
+        if everyone.clicked() {
+            return Some(Choice::Everyone);
+        }
+        ui.button("Cancel").clicked().then_some(Choice::Cancel)
+    })
+    .inner
 }
 
 /// What belongs to the layer itself, and not to one of its tools. `photo` is its
@@ -1280,6 +1320,15 @@ pub fn settings(
         }
         match &mut layer.mask.shape {
             Shape::Brush(strokes) => {
+                ui.horizontal(|ui| {
+                    for part in Part::ALL {
+                        if let Some(mut shown) = strokes.shows(part)
+                            && ui.checkbox(&mut shown, part.name()).changed()
+                        {
+                            strokes.show(part, shown);
+                        }
+                    }
+                });
                 if brush_settings(ui, &mut painting.brush, None, strokes, smart_problem) {
                     wanted = Some(Clicks::SelectObjects);
                 }

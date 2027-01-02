@@ -18,8 +18,8 @@ If your camera causes problems, please
 ### Colors
 
 RAW files contain a small JPEG made by the camera. Raw Power compares the photo with it, and
-starts with nearly the same brightness and colors. This way, picture styles of the camera
-also have an effect. There are some exceptions:
+starts with nearly the same colors. This way, picture styles of the camera also have an effect.
+The contrast is that of the app, see [the look of RAW photos](../guide/light.md#raw-look). There are some exceptions:
 
 - If the JPEG is black and white, the photo starts in color, as the RAW data has all colors.
 - If the camera has brightened only parts of the JPEG, those can look darker.

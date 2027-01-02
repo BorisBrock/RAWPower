@@ -25,7 +25,29 @@ impl ToneCurve {
         let value = value.clamp(0.0, 1.0);
         (self.middle * value / (1.0 + self.middle - value)).powf(1.0 / self.power)
     }
+
+    /// `NATURAL` for a photo that the camera shows with this curve. The same for most photos, so
+    /// that those of a series fit together. Some cameras expose less to protect the highlights,
+    /// and brighten the photo later, which this has to do as well.
+    pub fn natural(self) -> Self {
+        let stops = (NATURAL.invert(0.18) / self.invert(0.18)).log2();
+        let missing = stops - stops.clamp(0.0, USUALLY_BRIGHTER);
+        Self {
+            middle: NATURAL.middle * (-missing * NATURAL.power).exp2(),
+            ..NATURAL
+        }
+    }
 }
+
+/// The look that RAW photos start with: more contrast and deeper shadows than most cameras give
+/// their JPEGs. Fitted to what Capture One makes of unedited photos.
+const NATURAL: ToneCurve = ToneCurve {
+    power: 1.5,
+    middle: 0.125,
+};
+/// Cameras show their photos up to that many stops brighter than `NATURAL`, also because they
+/// brighten shadows in some of them.
+const USUALLY_BRIGHTER: f32 = 0.6;
 
 struct Camera {
     /// Start of the manufacturer's name; upper and lower case are the same.
@@ -37,13 +59,13 @@ struct Camera {
 }
 
 const CAMERAS: &[Camera] = &[
-    // Fitted to JPEGs with the creative style "Standard".
+    // The average of many JPEGs with the creative style "Standard".
     Camera {
         make: "Sony",
         model: "ILCE-7M3",
         curve: ToneCurve {
-            power: 1.55,
-            middle: 0.1,
+            power: 1.6,
+            middle: 0.07,
         },
     },
 ];
@@ -184,6 +206,21 @@ mod tests {
         assert_eq!(power("Canon", "Canon EOS R6"), None);
         assert_eq!(tone_curve("", ""), DEFAULT_CURVE);
         assert!(find_camera(CAMERAS, "SONY", "ILCE-7M3").is_some());
+    }
+
+    #[test]
+    fn the_natural_look_only_follows_unusual_cameras() {
+        for (power, middle) in [(1.55, 0.1), (1.6, 0.07), (1.46, 0.092), (1.61, 0.049)] {
+            assert_eq!(ToneCurve { power, middle }.natural(), NATURAL);
+        }
+        // Two stops darker in the RAW file.
+        let darker = ToneCurve {
+            power: 1.6,
+            middle: 0.07 / 2_f32.powf(2.0 * 1.6),
+        };
+        let gain = NATURAL.invert(0.18) / darker.natural().invert(0.18);
+        assert!((1.3..2.0).contains(&gain.log2()), "{gain}");
+        assert!((darker.natural().apply(1.0) - 1.0).abs() < 1e-6);
     }
 
     #[test]

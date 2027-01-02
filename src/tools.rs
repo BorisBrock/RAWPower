@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     ops::{Index, IndexMut},
-    path::PathBuf,
+    path::{Path, PathBuf},
     slice::SliceIndex,
 };
 
@@ -19,7 +19,8 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::{
-    color_editor::{self, ColorEdits},
+    brush::Part,
+    color_editor::{self, ColorEdits, Pick},
     crop::{Crop, CropTool},
     curve::{self, Curve, Curves},
     denoise::Status,
@@ -29,7 +30,10 @@ use crate::{
     heal::Spots,
     histogram::{self, Clipping, Counts},
     info::{Info, Row},
-    layers::{self, Added, BACKGROUND, Clicks, LayerId, Layers, List, Painting, Picks, Stack},
+    jpeg,
+    layers::{
+        self, Added, BACKGROUND, Choice, Clicks, LayerId, Layers, List, Painting, Picks, Stack,
+    },
     lens::Source,
     lut::{LutName, Luts},
     picker::Picking,
@@ -326,11 +330,18 @@ impl Setting {
             Some(Track::Many(colors)) => Some(*colors),
             None => None,
         };
-        self.show_colored(ui, value, unit, colors);
+        self.show_colored(ui, value, unit, colors, 0.0);
     }
 
-    /// `colors` are those of the track.
-    fn show_colored(&self, ui: &mut Ui, value: &mut f64, unit: &str, colors: Option<&[Color32]>) {
+    /// `colors` are those of the track, and `start` is what resetting it returns to.
+    fn show_colored(
+        &self,
+        ui: &mut Ui,
+        value: &mut f64,
+        unit: &str,
+        colors: Option<&[Color32]>,
+        start: f64,
+    ) {
         if matches!(self.kind, Kind::Correction | Kind::Effect) {
             let on_at_zero = self.kind == Kind::Correction;
             let mut on = (*value == 0.0) == on_at_zero;
@@ -344,7 +355,8 @@ impl Setting {
             let mut slider = SettingSlider::new(value, self.lowest..=self.limit, self.name)
                 .unit(unit)
                 .step(self.step)
-                .decimals(self.decimals);
+                .decimals(self.decimals)
+                .default(start);
             if let Some(colors) = colors {
                 slider = slider.colors(colors);
             }
@@ -435,8 +447,8 @@ pub const BRIGHTNESS: usize = 1;
 pub const CONTRAST: usize = 2;
 pub const HIGHLIGHTS: usize = 3;
 pub const SHADOWS: usize = 4;
-const TEMPERATURE: usize = 5;
-const TINT: usize = 6;
+pub const TEMPERATURE: usize = 5;
+pub const TINT: usize = 6;
 pub const VIBRANCE: usize = 7;
 pub const SATURATION: usize = 8;
 pub const WHITES: usize = 9;
@@ -468,6 +480,16 @@ pub const TEXTURE: usize = 72;
 pub const GLOW: usize = 73;
 pub const TONE_MAPPING: usize = 74;
 pub const TONE_DETAIL: usize = 75;
+pub const SMOOTHNESS: usize = 76;
+pub const SMOOTH_SIZE: usize = 77;
+pub const WRINKLES: usize = 78;
+/// What `SHARPENING` starts with for RAW photos, which are soft, as the sensor has a filter
+/// against moiré.
+pub const RAW_SHARPENING: f64 = 50.0;
+/// The size of a face without `SMOOTH_SIZE`, as a part of the long edge of the photo, and how many
+/// times larger it is at the end of the slider. Also in the shader.
+const FACE: f64 = 0.25;
+const FACE_RANGE: f64 = 8.0;
 const GRADING_SETTINGS: [usize; 14] = [
     53,
     54,
@@ -501,7 +523,7 @@ pub const NEW_HDR: f64 = 75.0;
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 76] = [
+pub const SETTINGS: [Setting; 79] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -636,6 +658,17 @@ pub const SETTINGS: [Setting; 76] = [
     Setting::amount("glow", "Intensity", ""),
     Setting::amount("tone_mapping", "Strength", "compress range"),
     Setting::percent("tone_mapping_detail", "Details", "local contrast structure"),
+    Setting::amount(
+        "smoothness",
+        "Smoothness",
+        "face portrait blotches even natural soft",
+    ),
+    Setting::percent("smoothness_size", "Face size", "scale"),
+    Setting::amount(
+        "wrinkles",
+        "Soften wrinkles",
+        "face portrait lines folds age younger forehead eyes",
+    ),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -648,42 +681,9 @@ pub struct Values {
     pub color_edits: ColorEdits,
     /// Only for the whole photo.
     pub lut: Option<LutName>,
-    /// The tools in `IMPROVED` work as in this version, which keeps the look of photos that
-    /// were edited with earlier ones.
-    pub version: u8,
 }
 
-pub const NEWEST_VERSION: u8 = 3;
-/// Settings that have another effect than in earlier versions, and the last version that
-/// changed it.
-const IMPROVED: [(usize, u8); 5] = [
-    (HIGHLIGHTS, 3),
-    (SHADOWS, 3),
-    (TEMPERATURE, 2),
-    (TINT, 2),
-    (VIBRANCE, 2),
-];
-
 impl Values {
-    pub fn uses_improved_tools(&self) -> bool {
-        IMPROVED.iter().any(|(setting, _)| self[*setting] != 0.0)
-    }
-
-    /// Whether a setting is used that works as in an earlier version.
-    fn is_outdated(&self, setting: usize) -> bool {
-        let is_old = |(improved, version): &(usize, u8)| {
-            *improved == setting && self.version < *version && self[setting] != 0.0
-        };
-        IMPROVED.iter().any(is_old)
-    }
-
-    /// Uses the new tools once there is no look to keep any more.
-    pub fn forget_version(&mut self) {
-        if !(0..SETTINGS.len()).any(|setting| self.is_outdated(setting)) {
-            self.version = NEWEST_VERSION;
-        }
-    }
-
     /// With its full effect, unless the user has already chosen how strong it is.
     pub fn set_lut(&mut self, lut: Option<LutName>) {
         self.lut = lut;
@@ -700,8 +700,16 @@ pub const UNEDITED: Values = Values {
     curves: curve::UNEDITED,
     color_edits: ColorEdits::NONE,
     lut: None,
-    version: NEWEST_VERSION,
 };
+
+/// What a photo starts with. Layers and JPEGs start with `UNEDITED`.
+pub fn unedited(photo: &Path) -> Values {
+    let mut values = UNEDITED;
+    if !jpeg::is_jpeg(photo) {
+        values[SHARPENING] = RAW_SHARPENING;
+    }
+    values
+}
 
 impl<I: SliceIndex<[f64]>> Index<I> for Values {
     type Output = I::Output;
@@ -715,6 +723,12 @@ impl<I: SliceIndex<[f64]>> IndexMut<I> for Values {
     fn index_mut(&mut self, index: I) -> &mut I::Output {
         &mut self.settings[index]
     }
+}
+
+/// `SMOOTH_SIZE` for a face, whose size is a part of the long edge of the photo.
+pub fn smooth_size(face: f32) -> f64 {
+    let size = 100.0 * (f64::from(face.max(1e-6)) / FACE).log(FACE_RANGE);
+    size.round().clamp(-100.0, 100.0)
 }
 
 pub fn shader_values(values: &Values) -> [f32; SETTINGS.len()] {
@@ -928,7 +942,7 @@ impl Tool {
             Content::Retouch => !photo.retouch.is_empty(),
             // The other values are kept for when it is turned on again.
             Content::BlackWhite(_) => photo.values[BLACK_WHITE] != 0.0,
-            _ => !self.is_same(photo.values, &UNEDITED),
+            _ => !self.is_same(photo.values, &photo.start()),
         }
     }
 
@@ -947,7 +961,7 @@ impl Tool {
         if matches!(self.content, Content::Retouch) {
             *photo.retouch = Spots::default();
         }
-        self.clear(photo.values);
+        self.copy(&photo.start(), photo.values);
     }
 
     /// What a search shows of it; `None` if nothing.
@@ -988,7 +1002,7 @@ const VIBRANCE_AND_SATURATION: &str = "Vibrance & saturation";
 /// layout of the panel.
 const RENAMED: [(&str, &str); 1] = [("Color", VIBRANCE_AND_SATURATION)];
 
-const TOOLS: [Tool; 23] = [
+const TOOLS: [Tool; 24] = [
     Tool::new(
         "Tone",
         Tab::Light,
@@ -1071,6 +1085,14 @@ const TOOLS: [Tool; 23] = [
         "dehaze fog mist local contrast structure",
         Content::Settings(&[TEXTURE, CLARITY, DEHAZE]),
     ),
+    Tool::new(
+        "Smooth skin",
+        Tab::Detail,
+        true,
+        "face portrait retouch beauty blemish pimple redness complexion",
+        Content::Settings(&[SMOOTHNESS, WRINKLES, SMOOTH_SIZE]),
+    )
+    .hint("Evens out blotches and softens wrinkles, but keeps pores. Best in a layer for skin"),
     Tool::new(
         "Sharpening",
         Tab::Detail,
@@ -1169,41 +1191,29 @@ const TOOLS: [Tool; 23] = [
     ),
 ];
 
-/// The names of all tools whose edits can be copied, and whether these values have any.
-pub fn copied_tools(values: &Values) -> Vec<(&'static str, bool)> {
+/// The names of all tools whose edits can be copied, and whether these values have any. `start` are
+/// those without edits.
+pub fn copied_tools(values: &Values, start: &Values) -> Vec<(&'static str, bool)> {
     let has_values = |tool: &&Tool| {
         matches!(tool.content, Content::Curve | Content::ColorEditor) || !tool.settings().is_empty()
     };
     let tools = TOOLS.iter().filter(has_values);
     tools
-        .map(|tool| (tool.name, !tool.is_same(values, &UNEDITED)))
+        .map(|tool| (tool.name, !tool.is_same(values, start)))
         .collect()
 }
 
 /// `to` with the edits of these tools from `from`.
 pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
-    let mut kept = *to;
     let mut result = *to;
     for tool in TOOLS.iter().filter(|tool| names.contains(&tool.name)) {
-        tool.clear(&mut kept);
         tool.copy(from, &mut result);
     }
-    // This is the same for all tools, so those that were not chosen decide, unless they work
-    // the same in both versions.
-    let (low, high) = (to.version.min(from.version), to.version.max(from.version));
-    let differs = |(setting, version): &(usize, u8)| {
-        kept[*setting] != 0.0 && (low + 1..=high).contains(version)
-    };
-    result.version = match IMPROVED.iter().any(differs) {
-        true => to.version,
-        false => from.version,
-    };
-    result.forget_version();
     result
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 24] = [
+const AGENT_NOTES: [(&str, &str); 28] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1226,6 +1236,18 @@ const AGENT_NOTES: [(&str, &str); 24] = [
         "Only fine details; negative smooths skin, best in a layer",
     ),
     ("clarity", "Local contrast; negative is softer"),
+    (
+        "smoothness",
+        "Evens out blotches of skin, but keeps pores and wrinkles. Only in a layer for skin",
+    ),
+    (
+        "smoothness_size",
+        "Set by the app for the size of the face. Only with smoothness or wrinkles",
+    ),
+    (
+        "wrinkles",
+        "Makes wrinkles less deep, but never removes them. Only in a layer for skin",
+    ),
     ("dehaze", "Positive removes haze"),
     (
         "denoise",
@@ -1250,6 +1272,7 @@ const AGENT_NOTES: [(&str, &str); 24] = [
         "Brings very bright and very dark areas together. For merged HDR photos, 75 is usual",
     ),
     ("tone_mapping_detail", "Only with tone_mapping"),
+    ("sharpening", "RAW photos start with 50, all others with 0"),
 ];
 
 /// All settings by tool, for AI agents.
@@ -1289,6 +1312,8 @@ pub struct PanelPhoto<'a> {
     /// Whether the photo is shown with the mask of the selected layer.
     pub show_mask: &'a mut bool,
     pub painting: &'a mut Painting,
+    /// What the background has without edits, see `unedited`.
+    pub unedited: Values,
     /// All values the photo is shown with.
     pub shown: Stack,
     pub crop: &'a mut Option<Crop>,
@@ -1314,6 +1339,8 @@ pub struct PanelPhoto<'a> {
     pub luts: &'a Luts,
     /// Why there can be no smart masks at the moment.
     pub smart_problem: Option<&'static str>,
+    /// While the user has to choose a person in the photo: how many faces there are.
+    pub choosing: Option<usize>,
     /// What the user is picking in the photo.
     pub picking: Option<Picking>,
     /// Why no color can be picked at the moment.
@@ -1337,15 +1364,11 @@ impl PanelPhoto<'_> {
         result
     }
 
-    /// For the whole photo, as layers build on the background.
-    fn update_tools(&mut self) {
-        self.values.version = NEWEST_VERSION;
-        if let Some(background) = self.background.as_deref_mut() {
-            background.version = NEWEST_VERSION;
-        }
-        let ids: Vec<LayerId> = self.layers.get().iter().map(|layer| layer.id).collect();
-        for id in ids {
-            (self.layers).change(id, |layer| layer.values.version = NEWEST_VERSION);
+    /// What `values` are without edits.
+    fn start(&self) -> Values {
+        match self.layer == BACKGROUND {
+            true => self.unedited,
+            false => UNEDITED,
         }
     }
 
@@ -1384,8 +1407,7 @@ const MORE_MAGENTA: f64 = -0.5;
 const MAX_MIRED: f64 = 200.0;
 
 /// For a color in linear light, before the white balance. `None` if it is too dark to tell.
-/// `version` is that of `Values`.
-pub fn balance(color: [f32; 3], version: u8) -> Option<Balance> {
+pub fn balance(color: [f32; 3]) -> Option<Balance> {
     let highest = color.into_iter().fold(0.0, f32::max);
     if highest < 1e-4 {
         return None;
@@ -1396,13 +1418,6 @@ pub fn balance(color: [f32; 3], version: u8) -> Option<Balance> {
         (value * 100.0).round().clamp(-100.0, 100.0) + 0.0
     };
     // The inverse of `balance_light` in `develop.wgsl`.
-    if version < 2 {
-        let [r, g, b] = color.map(f64::log2);
-        return Some(Balance {
-            temperature: slider((b - r) / 2.0 / 0.4),
-            tint: slider((g - (r + b) / 2.0) / 0.4),
-        });
-    }
     let [l, m, s] = TO_CONES.map(|row| {
         let cone: f64 = row.iter().zip(color).map(|(a, b)| a * b).sum();
         cone.log2()
@@ -1439,6 +1454,10 @@ pub enum Request {
     /// Needs a neural network, and maybe a download.
     Smart(Smart),
     CancelSmart,
+    /// A layer for the skin of all people.
+    Everyone,
+    /// Pick the typical color of the skin in the selected layer.
+    PickSkin,
     /// Choose files first.
     ImportLuts,
 }
@@ -1776,6 +1795,14 @@ impl ToolsPanel {
             if layers::smart_status(ui, photo.smart) {
                 request = Some(Request::CancelSmart);
             }
+            if let Some(faces) = photo.choosing {
+                let everyone = "The same layers for all people";
+                match layers::choose_person(ui, faces, everyone) {
+                    Some(Choice::Everyone) => request = Some(Request::Everyone),
+                    Some(Choice::Cancel) => request = Some(Request::CancelSmart),
+                    None => {}
+                }
+            }
             if !self.layers_open {
                 return;
             }
@@ -1917,6 +1944,13 @@ impl ToolsPanel {
                 curve_content(ui, &mut photo.values.curves, &mut self.curve_color);
             }
             (Content::ColorEditor, Shown::All) => {
+                let layer = photo.layers.find(photo.layer);
+                let has_skin = layer.is_some_and(|layer| match &layer.mask.shape {
+                    layers::Shape::Brush(strokes) => {
+                        Part::ALL.iter().any(|part| strokes.shows(*part).is_some())
+                    }
+                    _ => false,
+                });
                 let editor = color_editor::Tool {
                     edits: &mut photo.values.color_edits,
                     selected: &mut self.color_edit,
@@ -1924,9 +1958,12 @@ impl ToolsPanel {
                     picking: photo.picking == Some(Picking::Color),
                     problem: photo.pick_problem,
                     names: &MIXER_COLORS,
+                    has_skin,
                 };
-                if editor.ui(ui) {
-                    return Some(Request::Pick(Picking::Color));
+                match editor.ui(ui) {
+                    Some(Pick::Click) => return Some(Request::Pick(Picking::Color)),
+                    Some(Pick::Skin) => return Some(Request::PickSkin),
+                    None => {}
                 }
             }
             (Content::Lut(_), Shown::All) => {
@@ -2496,21 +2533,9 @@ fn rows(ui: &mut Ui, photo: &PanelPhoto, choose: fn(&Info) -> &Vec<Row>, missing
 }
 
 fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
-    if (settings.iter()).any(|setting| photo.values.is_outdated(*setting)) {
-        ui.horizontal(|ui| {
-            let text = RichText::new("Works as in earlier versions").size(11.0);
-            ui.label(text.color(theme::text_dim()));
-            let hint = "Use the improved tools. This changes the look of the photo";
-            if ui.small_button("Update").on_hover_text(hint).clicked() {
-                photo.update_tools();
-            }
-        });
-    }
     // Layers only change what the background has left over.
     let light = match photo.picture {
-        Picture::Photo(loaded) if photo.layer == BACKGROUND && photo.values.version > 1 => {
-            loaded.kelvin()
-        }
+        Picture::Photo(loaded) if photo.layer == BACKGROUND => loaded.kelvin(),
         _ => None,
     };
     // Nothing brings the colors back above a background without any.
@@ -2523,6 +2548,7 @@ fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
         .flatten()
         .any(|values| values[BLACK_WHITE] != 0.0);
     let unused = |i: usize| gray && matches!(i, VIBRANCE | SATURATION);
+    let start = photo.start();
     for &i in settings {
         if MIXER_SETTINGS.contains(&i) {
             show_mixer_slider(ui, photo.values, i);
@@ -2534,6 +2560,9 @@ fn show_settings(ui: &mut Ui, settings: &[usize], photo: &mut PanelPhoto) {
                 Some(light) if i == TEMPERATURE => {
                     let unit = kelvin(light, *value);
                     SETTINGS[i].show_with(ui, value, &unit);
+                }
+                _ if i == SHARPENING => {
+                    SETTINGS[i].show_colored(ui, value, "", None, start[i]);
                 }
                 _ => SETTINGS[i].show(ui, value),
             }
@@ -2655,7 +2684,7 @@ fn mixer_content(ui: &mut Ui, values: &mut Values, selected: &mut usize) {
 fn show_mixer_slider(ui: &mut Ui, values: &mut Values, i: usize) {
     let setting = &SETTINGS[i];
     match mixer_track(values, i) {
-        Some(colors) => setting.show_colored(ui, &mut values[i], setting.unit, Some(&colors)),
+        Some(colors) => setting.show_colored(ui, &mut values[i], setting.unit, Some(&colors), 0.0),
         None => setting.show(ui, &mut values[i]),
     }
 }

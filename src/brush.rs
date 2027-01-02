@@ -32,6 +32,8 @@ pub struct Found {
     pixels: Vec<u8>,
     /// The pixels as a PNG file in Base64.
     text: String,
+    /// See `ellipse`.
+    ellipse: [[u32; 2]; 2],
 }
 
 impl std::fmt::Debug for Found {
@@ -68,6 +70,7 @@ impl Found {
         Some(Self {
             whole,
             area,
+            ellipse: ellipse(&pixels, area),
             pixels,
             text: STANDARD.encode(file),
         })
@@ -99,12 +102,20 @@ impl Found {
         }
         let mut pixels = vec![0; size[0] * size[1]];
         reader.next_frame(&mut pixels).ok()?;
+        let area = Area { min, max };
         Some(Self {
             whole,
-            area: Area { min, max },
+            area,
+            ellipse: ellipse(&pixels, area),
             pixels,
             text: text.to_owned(),
         })
+    }
+
+    /// The middle of an ellipse around it, and how far it reaches to the right and down, as parts of
+    /// the whole mask. A few pixels elsewhere do not matter.
+    fn ellipse(&self) -> [[f32; 2]; 2] {
+        (self.ellipse).map(|v| [0, 1].map(|i| v[i] as f32 / 16.0 / self.whole[i] as f32))
     }
 
     fn at(&self, x: isize, y: isize) -> f32 {
@@ -115,6 +126,33 @@ impl Found {
         }
         let [x, y] = [0, 1].map(|i| place[i] - self.area.min[i]);
         f32::from(self.pixels[y * self.area.width() + x])
+    }
+
+    /// The corners of the part with pixels, as parts of the whole mask.
+    pub fn corners(&self) -> [[f64; 2]; 2] {
+        let corner = |at: [usize; 2]| [0, 1].map(|i| at[i] as f64 / self.whole[i] as f64);
+        [corner(self.area.min), corner(self.area.max)]
+    }
+
+    /// Divides that part into this many columns and rows, and tells how much of each is covered,
+    /// from 0 to 1.
+    fn cells(&self, [columns, rows]: [usize; 2]) -> Vec<f32> {
+        let size = [self.area.width(), self.area.height()];
+        let cell = |i: usize| {
+            let range = |at: usize, count: usize, size: usize| {
+                let start = at * size / count;
+                start..((at + 1) * size / count).max(start + 1)
+            };
+            let across = range(i % columns, columns, size[0]);
+            let sum = |y: usize| {
+                let row = &self.pixels[y * size[0]..][across.clone()];
+                row.iter().map(|v| f32::from(*v)).sum::<f32>()
+            };
+            let down = range(i / columns, rows, size[1]);
+            let count = (across.len() * down.len()) as f32;
+            down.map(sum).sum::<f32>() / count / 255.0
+        };
+        (0..columns * rows).map(cell).collect()
     }
 
     /// The pixel of a mask with another size.
@@ -128,6 +166,43 @@ impl Found {
         let [right, down] = at.map(|v| v - v.floor());
         let row = |y| self.at(x, y) * (1.0 - right) + self.at(x + 1, y) * right;
         (row(y) * (1.0 - down) + row(y + 1) * down + 0.5) as u8
+    }
+}
+
+/// The middle and the reach in 16ths of a pixel.
+fn ellipse(pixels: &[u8], area: Area) -> [[u32; 2]; 2] {
+    let (mut count, mut sum, mut squares) = (0.0_f64, [0.0; 2], [0.0; 2]);
+    for (i, _) in pixels.iter().enumerate().filter(|(_, v)| **v > 127) {
+        let at = [i % area.width(), i / area.width()].map(|v| v as f64 + 0.5);
+        count += 1.0;
+        for i in 0..2 {
+            sum[i] += at[i];
+            squares[i] += at[i] * at[i];
+        }
+    }
+    let count = count.max(1.0);
+    let middle = sum.map(|sum| sum / count);
+    // It reaches twice as far as the standard deviation.
+    let reach = [0, 1].map(|i| 2.0 * (squares[i] / count - middle[i] * middle[i]).max(0.0).sqrt());
+    let middle = [0, 1].map(|i| middle[i] + area.min[i] as f64);
+    [middle, reach].map(|v| v.map(|v| (16.0 * v).round() as u32))
+}
+
+/// What a found area is, if a layer has several that can be turned off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Face,
+    Body,
+}
+
+impl Part {
+    pub const ALL: [Self; 2] = [Self::Face, Self::Body];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Face => "Face",
+            Self::Body => "Body",
+        }
     }
 }
 
@@ -145,6 +220,9 @@ pub struct Stroke {
     pub erase: bool,
     /// Then there are no points.
     pub found: Option<Arc<Found>>,
+    pub part: Option<Part>,
+    /// Has no effect, until the user turns it on.
+    pub hidden: bool,
 }
 
 /// The first point, and the way from each one to the next. Much shorter than JSON.
@@ -210,6 +288,8 @@ impl Stroke {
             strength,
             erase,
             found: None,
+            part: None,
+            hidden: false,
         };
         stroke.limited()
     }
@@ -222,6 +302,17 @@ impl Stroke {
             strength: 100.0,
             erase,
             found: Some(found),
+            part: None,
+            hidden: false,
+        }
+    }
+
+    /// The same for a part of a person.
+    pub fn from_part(found: Arc<Found>, erase: bool, part: Option<Part>, hidden: bool) -> Self {
+        Self {
+            part,
+            hidden,
+            ..Self::from_found(found, erase)
         }
     }
 
@@ -269,6 +360,37 @@ impl Strokes {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Whether a part is on; `None` if it does not exist.
+    pub fn shows(&self, part: Part) -> Option<bool> {
+        let stroke = self.iter().find(|stroke| stroke.part == Some(part));
+        stroke.map(|stroke| !stroke.hidden)
+    }
+
+    pub fn show(&mut self, part: Part, shown: bool) {
+        let strokes = Arc::make_mut(&mut self.0).iter_mut();
+        for stroke in strokes.filter(|stroke| stroke.part == Some(part)) {
+            Arc::make_mut(stroke).hidden = !shown;
+        }
+    }
+
+    /// An ellipse around the face, if the mask has one that is shown: its middle and its reach, from 0
+    /// to 1.
+    pub fn face(&self) -> Option<[[f32; 2]; 2]> {
+        let is_face = |stroke: &&Stroke| stroke.part == Some(Part::Face) && !stroke.hidden;
+        Some(self.iter().find(is_face)?.found.as_ref()?.ellipse())
+    }
+
+    /// The corners of a part, from 0 to 1, and how much it covers of these columns and rows in
+    /// between. Rather of the face, as its color matters most.
+    pub fn cells_of_part(&self, count: [usize; 2]) -> Option<([[f64; 2]; 2], Vec<f32>)> {
+        let found = |part: Part| {
+            let stroke = self.iter().find(|stroke| stroke.part == Some(part));
+            stroke?.found.as_ref()
+        };
+        let found = Part::ALL.into_iter().find_map(found)?;
+        Some((found.corners(), found.cells(count)))
     }
 
     pub fn push(&mut self, stroke: Stroke) {
@@ -343,6 +465,8 @@ impl Brush {
             strength: self.strength,
             erase,
             found: None,
+            part: None,
+            hidden: false,
         });
     }
 }
@@ -526,6 +650,9 @@ impl Raster {
 
     /// What a stroke can reach from this point on; `None` if that is outside.
     fn area(&self, stroke: &Stroke, first: usize) -> Option<Area> {
+        if stroke.hidden {
+            return None;
+        }
         if let Some(found) = &stroke.found {
             let scale = |i: usize| self.size[i] as f32 / found.whole[i] as f32;
             // Pixels in between are mixed, so it reaches a bit further.
@@ -643,6 +770,29 @@ fn combine(below: u8, cover: u8, stroke: &Stroke) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ellipse_is_around_most_of_it() {
+        let is_inside = |x: f32, y: f32| ((x - 60.0) / 20.0).hypot((y - 50.0) / 30.0) < 1.0;
+        let mut mask: Vec<u8> = (0..200 * 100)
+            .map(|i| is_inside((i % 200) as f32 + 0.5, (i / 200) as f32 + 0.5))
+            .map(|inside| if inside { 255 } else { 0 })
+            .collect();
+        // Something faint far away.
+        mask[20 * 200 + 190] = 100;
+        let found = Found::new(&mask, [200, 100]).unwrap();
+        let expected = [[0.3, 0.5], [0.1, 0.3]];
+        for (found, expected) in found
+            .ellipse()
+            .iter()
+            .flatten()
+            .zip(expected.iter().flatten())
+        {
+            assert!((found - expected).abs() < 0.005, "{found} {expected}");
+        }
+        let again = Found::parse(found.text(), found.place()).unwrap();
+        assert_eq!(again, found);
+    }
     use eframe::egui::vec2;
 
     const PHOTO: Vec2 = vec2(6000.0, 4000.0);
@@ -902,5 +1052,45 @@ mod tests {
         }
         assert!(parse("2000000000 1 2000000000 1").is_some());
         assert_eq!(Stroke::parse("1 1", f64::NAN, 0.0, 0.0, false), None);
+    }
+
+    #[test]
+    fn hidden_parts_have_no_effect() {
+        let part = |columns: std::ops::Range<usize>, part: Part, hidden: bool| {
+            let mask: Vec<u8> = (0..60 * 40)
+                .map(|i| if columns.contains(&(i % 60)) { 255 } else { 0 })
+                .collect();
+            let found = Arc::new(Found::new(&mask, [60, 40]).unwrap());
+            Stroke::from_part(found, false, Some(part), hidden)
+        };
+        let parts = [
+            part(0..20, Part::Face, false),
+            part(20..60, Part::Body, true),
+        ];
+        let mut strokes: Strokes = parts.into_iter().collect();
+        let mut raster = Raster::new(vec2(60.0, 40.0), 60);
+        let mut shown = |strokes: &Strokes| {
+            raster.update(strokes);
+            let pixels = raster.pixels(raster.whole());
+            [10, 40].map(|x| pixels[20 * 60 + x] > 0)
+        };
+        assert_eq!(shown(&strokes), [true, false]);
+        strokes.show(Part::Body, true);
+        assert_eq!(shown(&strokes), [true, true]);
+        assert!(strokes.face().is_some());
+        strokes.show(Part::Face, false);
+        assert!(strokes.face().is_none());
+        assert_eq!(shown(&strokes), [false, true]);
+        strokes.show(Part::Body, false);
+        assert_eq!(shown(&strokes), [false, false]);
+        assert_eq!(strokes.shows(Part::Face), Some(false));
+        assert_eq!(Strokes::default().shows(Part::Face), None);
+
+        // The face is 20 pixels wide and 40 high.
+        let (corners, cells) = strokes.cells_of_part([4, 4]).unwrap();
+        assert_eq!(corners, [[0.0, 0.0], [20.0 / 60.0, 1.0]]);
+        assert_eq!(cells, [1.0; 16]);
+        let found = Found::new(&[255, 0, 0, 0, 0, 255], [3, 2]).unwrap();
+        assert_eq!(found.cells([3, 2]), [1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
     }
 }

@@ -9,7 +9,6 @@ use eframe::{
     wgpu,
 };
 use half::f16;
-use image::RgbaImage;
 use rawler::imgop::matrix::pseudo_inverse;
 use rayon::prelude::*;
 
@@ -24,7 +23,7 @@ use std::{
 
 use crate::{
     brush::{Raster, Strokes},
-    color_editor::{MAX_EDITS, RANGE_VALUES, SHADER_TABLE},
+    color_editor::{MAX_EDITS, RANGE_VALUES, SHADER_TABLE, SHADER_VALUES},
     curve::{self, STEPS},
     denoise::Image,
     heal::{History, Pixels},
@@ -34,6 +33,7 @@ use crate::{
     local::{self, GAINS, Haze, Surroundings},
     lut::{LutName, Luts},
     picker::Area,
+    preview::Large,
     profile::ToneCurve,
     raw::Photo,
     resize::{Picture, to_linear},
@@ -42,17 +42,13 @@ use crate::{
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// For `Surroundings::fine_guides`.
-const FINE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The shader gets linear light from this one, too.
 const PREVIEW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Space for the settings in the shader.
 const MAX_SETTINGS: usize = 80;
-/// Tells the shader about `Values::version`.
-const VERSION: usize = 79;
-const _: () = assert!(SETTINGS.len() <= VERSION && VERSION < MAX_SETTINGS);
-/// Orientation, visible part, background, frame, haze, what else there is to draw, and the
-/// size of the frame.
+const _: () = assert!(SETTINGS.len() <= MAX_SETTINGS);
+/// Orientation, visible part, background, frame, haze, what else there is to draw, the size of
+/// the frame, and the curve of the camera.
 const PLACE: usize = 36;
 /// Where that size is in `Input::params`.
 const FRAME_SIZE: usize = MAX_SETTINGS + 32;
@@ -76,7 +72,8 @@ const MASK_COLORS: usize = MAX_COLORS * RANGE_VALUES;
 pub const MASK_SIZE: usize = 2048;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
-const _: () = assert!(SHADER_TABLE == MAX_EDITS * 12 && MAX_COLORS == 8 && RANGE_VALUES == 8);
+const _: () = assert!(SHADER_VALUES == 16 && SHADER_TABLE == MAX_EDITS * SHADER_VALUES);
+const _: () = assert!(MAX_COLORS == 8 && RANGE_VALUES == 8);
 /// Size of the small copy that is read back for the histogram. If it was much smaller, small
 /// white areas would be mixed with what is around them. Its rows need no filling up, see
 /// `row_bytes`.
@@ -94,7 +91,7 @@ const EXPORT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Size of the area whose average is the picked color. Its rows need no filling up.
-const PICKED: [u32; 2] = [16, 16];
+pub const PICKED: [u32; 2] = [16, 16];
 /// Size of the small copy for `Renderer::measure`. Its rows need no filling up either.
 pub const MEASURED: [u32; 2] = [64, 48];
 
@@ -415,7 +412,7 @@ impl Renderer {
 
         let texture = self.upload_pixels(&photo.pixels, photo.width);
         let size = vec2(width as f32, height as f32);
-        let curve = (photo.curve, photo.has_curve);
+        let curve = (photo.curve, photo.has_curve, photo.is_raw);
         let flips = photo.orientation.to_flips();
         let lens = photo.lens.clone();
         let light = Light {
@@ -629,7 +626,9 @@ impl Renderer {
 
     /// Prepares an upright preview, which is shown as if it had the `size` of
     /// the photo.
-    pub fn upload_preview(&self, image: &RgbaImage, size: [u32; 2], curve: ToneCurve) -> GpuPhoto {
+    pub fn upload_preview(&self, preview: &Large) -> GpuPhoto {
+        let Large { image, curve, .. } = preview;
+        let size = preview.size;
         let texture = self.texture(image.width(), image.height(), PREVIEW_FORMAT);
         self.write_rows(&texture, 0, image.as_raw());
         let size = vec2(size[0] as f32, size[1] as f32);
@@ -652,7 +651,14 @@ impl Renderer {
         };
         let around = local::measure(pixels, average, None);
         let textures = (&texture, &around);
-        let photo = self.finish(textures, flips, size, (curve, true), lens, Ok(()));
+        let photo = self.finish(
+            textures,
+            flips,
+            size,
+            (*curve, true, preview.is_raw),
+            lens,
+            Ok(()),
+        );
         GpuPhoto {
             is_preview: true,
             ..photo
@@ -943,13 +949,13 @@ impl Renderer {
     }
 
     /// `size` is the one before rotation. The curve comes with whether the camera
-    /// has already applied it.
+    /// has already applied it, and whether this is a RAW photo.
     fn finish(
         &self,
         (texture, around): (&wgpu::Texture, &Surroundings),
         flips: (bool, bool, bool),
         size: Vec2,
-        (curve, has_curve): (ToneCurve, bool),
+        (curve, has_curve, is_raw): (ToneCurve, bool, bool),
         lens: Result<Lens, &'static str>,
         can_denoise: Result<(), &'static str>,
     ) -> GpuPhoto {
@@ -986,6 +992,7 @@ impl Renderer {
             flips: [transpose, flip_x, flip_y],
             curve,
             has_curve,
+            is_raw,
             is_preview: false,
             kelvin: None,
             lens_params: Arc::new(lens_params(lens.as_ref().ok())),
@@ -1015,7 +1022,7 @@ impl Renderer {
         let fine_size = [width, around.fine_guides.len() / width];
         [
             upload(around.guides.as_flattened(), size, FORMAT),
-            upload(around.fine_guides.as_flattened(), fine_size, FINE_FORMAT),
+            upload(around.fine_guides.as_flattened(), fine_size, FORMAT),
             upload(glow.as_flattened(), size, FORMAT),
         ]
     }
@@ -1522,9 +1529,11 @@ pub struct GpuPhoto {
     can_denoise: Result<(), &'static str>,
     id: u64,
     flips: [bool; 3],
+    /// That of the camera.
     curve: ToneCurve,
     /// The camera has already applied the curve.
     has_curve: bool,
+    is_raw: bool,
     is_preview: bool,
     kelvin: Option<f32>,
     lens: Result<Arc<Lens>, &'static str>,
@@ -1574,8 +1583,12 @@ impl GpuPhoto {
         self.can_denoise
     }
 
+    /// What the photo is shown with.
     pub fn curve(&self) -> ToneCurve {
-        self.curve
+        match self.is_raw {
+            true => self.curve.natural(),
+            false => self.curve,
+        }
     }
 
     /// See `Surroundings`.
@@ -1765,12 +1778,15 @@ impl GpuPhoto {
         if lut.is_none() {
             params[LUT_STRENGTH] = 0.0;
         }
-        params[FRAME_SIZE..][..2].copy_from_slice(&[in_frame.size.x, in_frame.size.y]);
+        let [width, height] = in_frame.size.into();
+        let own = [width, height, self.curve.power, self.curve.middle];
+        params[FRAME_SIZE..][..4].copy_from_slice(&own);
         let rest = &mut params[MAX_SETTINGS..];
         rest[..3].copy_from_slice(&self.flips.map(f32::from));
         rest[3] = f32::from(self.has_curve);
         rest[4..10].copy_from_slice(&[corner[0], corner[1], right[0], right[1], down[0], down[1]]);
-        rest[10..12].copy_from_slice(&[self.curve.power, self.curve.middle]);
+        let curve = self.curve();
+        rest[10..12].copy_from_slice(&[curve.power, curve.middle]);
         let background = theme::canvas().to_array().map(|c| f32::from(c) / 255.0);
         rest[12..16].copy_from_slice(&background);
         let (min, size) = (in_frame.part.min, in_frame.part.size());
@@ -1874,7 +1890,17 @@ impl GpuPhoto {
                     let kind = f32::from(!distance.is_radial);
                     (x, y, (1.0 - distance.feather) as f32, kind)
                 }
-                None => ([place(0).unwrap_or(0.0), 0.0, 0.0], [0.0; 3], 0.0, 2.0),
+                None => {
+                    let place = place(0).unwrap_or(0.0);
+                    let face = match &layer.mask.shape {
+                        Shape::Brush(strokes) => strokes.face(),
+                        _ => None,
+                    };
+                    let [middle, reach] = face.unwrap_or_default();
+                    // In the order of `factors` and `offsets`.
+                    let (x, y) = ([place, middle[0], reach[1]], [middle[1], reach[0], 0.0]);
+                    (x, y, 0.0, 2.0)
+                }
             };
             let opacity = if layer.visible {
                 layer.opacity as f32 / 100.0
@@ -1909,7 +1935,6 @@ impl GpuPhoto {
     fn settings(&self, values: &Values) -> [f32; MAX_SETTINGS] {
         let mut settings = [0.0; MAX_SETTINGS];
         settings[..SETTINGS.len()].copy_from_slice(&shader_values(values));
-        settings[VERSION] = f32::from(values.version);
         if self.is_preview {
             // Its pixels are bigger, and the camera has already sharpened them.
             settings[SHARPENING] = 0.0;

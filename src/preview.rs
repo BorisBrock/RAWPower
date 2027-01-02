@@ -52,6 +52,8 @@ pub struct Large {
     /// Size of the photo itself.
     pub size: [u32; 2],
     pub curve: ToneCurve,
+    /// Whether it is the preview of a RAW photo.
+    pub is_raw: bool,
 }
 
 pub fn large(path: &Path) -> Option<Large> {
@@ -68,7 +70,12 @@ pub fn large(path: &Path) -> Option<Large> {
         // Some previews have black bars, or show only a part of the photo.
         let aspect = |width: u32, height: u32| width as f32 / height as f32;
         let ratio = aspect(image.width(), image.height()) / aspect(size[0], size[1]);
-        ((ratio - 1.0).abs() < 0.01).then_some(Large { image, size, curve })
+        ((ratio - 1.0).abs() < 0.01).then_some(Large {
+            image,
+            size,
+            curve,
+            is_raw: !jpeg::is_jpeg(path),
+        })
     })
     .ok()
     .flatten()
