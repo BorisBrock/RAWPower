@@ -92,21 +92,16 @@ pub fn find(
             own.map(|lens| lens.lens_name.as_str()),
         ];
         let make = exif.lens_make.as_deref();
-        match lensfun::database() {
-            Some(database) => {
-                let camera = (metadata.make.as_str(), metadata.model.as_str());
-                match database.find(camera, make, &names) {
-                    Some((camera, found)) => {
-                        found.correct(camera, &shot, &mut lens);
-                        problem = "The lens database has no data for this photo";
-                    }
-                    None if names.iter().flatten().any(|name| !name.trim().is_empty()) => {
-                        problem = "This lens is not in the lens database";
-                    }
-                    None => {}
-                }
+        let camera = (metadata.make.as_str(), metadata.model.as_str());
+        match lensfun::databases().find_map(|database| database.find(camera, make, &names)) {
+            Some((camera, found)) => {
+                found.correct(camera, &shot, &mut lens);
+                problem = "The lens database has no data for this photo";
             }
-            None => problem = "The lens database “lensfun” is not installed",
+            None if names.iter().flatten().any(|name| !name.trim().is_empty()) => {
+                problem = "This lens is not in the lens database";
+            }
+            None => {}
         }
     }
     if tags.sony_corners {
@@ -132,7 +127,8 @@ pub fn film_focal(source: &RawSource, metadata: &RawMetadata) -> Option<f64> {
         return Some(f64::from(focal));
     }
     let focal = metadata.exif.focal_length.as_ref()?;
-    let factor = lensfun::database()?.crop_factor(&metadata.make, &metadata.model)?;
+    let factor = lensfun::databases()
+        .find_map(|database| database.crop_factor(&metadata.make, &metadata.model))?;
     (focal.n > 0 && focal.d != 0).then(|| f64::from(focal.n) / f64::from(focal.d) * factor)
 }
 

@@ -1,17 +1,21 @@
-//! Reads the lens database of the lensfun project, if it is installed.
+//! Reads the lens database of the lensfun project: the one that is installed, and
+//! the one that is part of this app.
 //!
-//! Its data is licensed under CC BY-SA 3.0 and is not part of this app. The
-//! formulas are described at <https://lensfun.github.io/manual/latest/>.
+//! Its data is licensed under CC BY-SA 3.0, see
+//! licenses/lensfun-database-CC-BY-SA-3.0.txt. The formulas are described at <https://lensfun.github.io/manual/latest/>.
 //!
 //! Matching of names and interpolation are based on LightCraft,
 //! see licenses/LightCraft-MIT.txt.
 
 use std::{
     fs,
+    io::Read,
+    iter,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
 
+use flate2::read::GzDecoder;
 use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::lens::{Lens, fill, knots};
@@ -19,13 +23,16 @@ use crate::lens::{Lens, fill, knots};
 /// Corners are never made brighter than this.
 const MAX_GAIN: f64 = 16.0;
 
-/// `None` if it is not installed. Loaded when it is needed for the first time.
-pub fn database() -> Option<&'static Database> {
-    static DATABASE: LazyLock<Option<Database>> = LazyLock::new(|| {
+/// The installed one, if there is one, and then our own, which may know more lenses.
+/// Each is loaded when it is needed for the first time.
+pub fn databases() -> impl Iterator<Item = &'static Database> {
+    static INSTALLED: LazyLock<Option<Database>> = LazyLock::new(|| {
         let mut databases = folders().into_iter().map(|folder| Database::load(&folder));
         databases.find(|database| !database.lenses.is_empty())
     });
-    DATABASE.as_ref()
+    static OWN: LazyLock<Database> = LazyLock::new(Database::own);
+    let installed = iter::once_with(|| INSTALLED.as_ref()).flatten();
+    installed.chain(iter::once_with(|| &*OWN))
 }
 
 /// Where it may be, the best one first.
@@ -166,6 +173,19 @@ impl Database {
             if let Ok(text) = fs::read_to_string(file) {
                 database.add(&text);
             }
+        }
+        database
+    }
+
+    /// The one that `tools/update-lensfun.sh` has made.
+    fn own() -> Self {
+        let mut text = String::new();
+        GzDecoder::new(&include_bytes!("../assets/lensfun.gz")[..])
+            .read_to_string(&mut text)
+            .expect("our own database is valid");
+        let mut database = Self::default();
+        for file in text.split_terminator('\0') {
+            database.add(file);
         }
         database
     }
@@ -594,6 +614,24 @@ mod tests {
                 .is_some()
         );
         assert!(database.find_camera("Nikon", "D700").is_none());
+    }
+
+    #[test]
+    fn own_database_knows_common_lenses() {
+        let database = Database::own();
+        // Every file can be read.
+        assert!(database.lenses.len() > 1500, "{}", database.lenses.len());
+        assert!(database.cameras.len() > 1000, "{}", database.cameras.len());
+        for (camera, name) in [
+            (("SONY", "ILCE-7M3"), "FE 24-70mm F2.8 GM"),
+            (("Canon", "Canon EOS R6"), "RF24-105mm F4 L IS USM"),
+            (("NIKON CORPORATION", "NIKON Z 6"), "NIKKOR Z 24-70mm f/4 S"),
+        ] {
+            let (camera, profile) = database.find(camera, None, &[Some(name)]).expect(name);
+            assert!(camera.is_some(), "{name}");
+            let mut data = profile.calibrations.iter();
+            assert!(data.any(|data| !data.distortion.is_empty()), "{name}");
+        }
     }
 
     fn correct(name: &str, shot: Shot) -> Lens {

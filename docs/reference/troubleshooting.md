@@ -75,11 +75,8 @@ The file with the edits is probably no longer next to the photo. See
 
 ## The lens is not corrected
 
-"The lens database “lensfun” is not installed"
-:   [Install it](../guide/lens.md#install-the-lens-database), and restart the app.
-
 "This lens is not in the lens database"
-:   A newer version of the database may include it.
+:   A [newer version of the database](../guide/lens.md#use-newer-data) may include it.
 
 "This photo does not tell its lens"
 :   This is normal for old lenses without electronic contacts.

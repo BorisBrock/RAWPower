@@ -28,37 +28,31 @@ The text next to each correction tells you its source:
 | no data | This cannot be corrected for this photo |
 
 The data from the camera is used for the distortion of photos from the Sony A7 III
-and A7R IVA. For everything else, you need the lens database.
+and A7R IVA. Everything else comes from the lens database. It is part of Raw Power, so
+you do not need to install anything.
 
 If "Shading Comp." was on in a Sony camera, it has already corrected the dark corners
 in the RAW photo.
 
-## Install the lens database
+JPEGs are not corrected, as cameras have usually done that already.
 
-It is not part of Raw Power.
+## Use newer data
 
-=== "Debian and Ubuntu"
+Each release of Raw Power can only know the lenses that were in the database at that time. If
+yours is missing, newer data may include it:
 
-    ```sh
-    sudo apt install liblensfun-data-v1
-    ```
-
-=== "Fedora"
-
-    ```sh
-    sudo dnf install lensfun
-    ```
-
-=== "Other systems"
-
-    Copy the XML files from
-    [`data/db`](https://github.com/lensfun/lensfun/tree/master/data/db) of lensfun
-    to this folder:
+1.  Download the XML files from
+    [`data/db`](https://github.com/lensfun/lensfun/tree/master/data/db) of lensfun.
+2.  Copy them to this folder:
 
     - Linux: `~/.config/raw-power/lensfun`
     - Windows: `%APPDATA%\raw-power\lensfun`
     - macOS: `~/Library/Application Support/raw-power/lensfun`
 
-Restart Raw Power afterwards.
+3.  Restart Raw Power.
 
-JPEGs are not corrected, as cameras have usually done that already.
+If lensfun is installed on your computer, Raw Power finds its data too. Installed data is used first.
+For lenses that it does not know, Raw Power uses its own.
+
+The database is made by the [lensfun](https://lensfun.github.io) project, under the license
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).

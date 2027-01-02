@@ -23,6 +23,15 @@ with a changelog from the commits since the last release, and updates the AUR.
 - To try the packages without a release, start the workflow by hand under Actions > Release.
   The files are then attached to the run.
 
+## Lens database
+
+The app contains a copy of the data of [lensfun](https://lensfun.github.io). Renew it from time to
+time, so that it knows new lenses, and commit the result:
+
+```sh
+tools/update-lensfun.sh && cargo test lensfun
+```
+
 ## Build the packages yourself
 
 They are written to `.build/linux/packages` and `.build\windows\packages`:

@@ -154,7 +154,9 @@ The lens correction, clarity, haze removal and the search for dust are partly ba
 [LightCraft](licenses/LightCraft-MIT.txt), which is licensed under the MIT license.
 The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written
-by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The downloaded neural networks
+by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The lens database is from
+[lensfun](https://lensfun.github.io), under
+[CC BY-SA 3.0](licenses/lensfun-database-CC-BY-SA-3.0.txt). The downloaded neural networks
 are not part of Raw Power, and have their own licenses: the GPL 3.0 for AI noise reduction, MIT and
 Meta's DINOv3 License for finding the subject, Apache 2.0 and Meta's SAM License for finding the sky,
 Apache 2.0 and MIT for finding skin and eyes,

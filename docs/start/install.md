@@ -36,9 +36,6 @@ AI noise reduction, automatic masks and AI object removal need a processor with 
 processors since about 2013 have it. Without it, the rest of the app still works, also noise reduction
 with the method "Classic".
 
-The lens database is not included. Without it, most lenses
-[cannot be corrected](../guide/lens.md).
-
 !!! note "Tested on Linux and Windows"
 
     The app may also work on macOS, but nobody has tested that so far.
@@ -82,19 +79,18 @@ newer.
 You also need [CMake](https://cmake.org) and a C++ compiler, for the library that
 writes JPEG XL files, and `curl`, which Windows already has.
 
-On Linux, you also need the development files of OpenSSL. The lens database is
-optional, but without it most lenses [cannot be corrected](../guide/lens.md).
+On Linux, you also need the development files of OpenSSL.
 
 === "Debian and Ubuntu"
 
     ```sh
-    sudo apt install cmake curl g++ libssl-dev liblensfun-data-v1
+    sudo apt install cmake curl g++ libssl-dev
     ```
 
 === "Fedora"
 
     ```sh
-    sudo dnf install cmake curl gcc-c++ openssl-devel lensfun
+    sudo dnf install cmake curl gcc-c++ openssl-devel
     ```
 
 === "Windows"
