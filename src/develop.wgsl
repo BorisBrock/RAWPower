@@ -159,9 +159,7 @@ const SMOOTHNESS = 76u;
 const SMOOTH_SIZE = 77u;
 const WRINKLES = 78u;
 
-// How much more visible structures become for each stop that shadows are brightened.
-const SHADOW_STRUCTURE = 0.5;
-// The same for each stop that highlights are darkened.
+// How much more visible structures become for each stop that highlights are darkened.
 const HIGHLIGHT_STRUCTURE = 0.6;
 // How much the tone mapping brightens dark areas, for each stop below middle grey.
 const SHADOW_MAPPING = 0.4;
@@ -1207,24 +1205,24 @@ fn highlight_change(area: f32) -> f32 {
     return 1.5 * value(HIGHLIGHTS) * smoothstep(0.55, 1.0, tone(vec3f(exp2(area))));
 }
 
-// The same for shadows. `own` is the brightness of the place itself.
-fn shadow_change(area: f32, own: f32) -> f32 {
-    let mask = 1.0 - smoothstep(0.0, 0.6, tone(vec3f(exp2(area))));
-    let change = 1.5 * value(SHADOWS) * mask;
-    // Black stays black, or it would look like grey haze.
-    return select(change, change * smoothstep(-10.5, -6.0, own), change > 0.0);
+// The same for shadows. Brightens all dark tones evenly, like more light. Less for the darkest
+// ones would make them look harsh, and would hide dark colours such as a red wall. Fitted to
+// Capture One.
+fn shadow_change(area: f32) -> f32 {
+    let mask = 1.0 - smoothstep(0.05, 0.75, tone(vec3f(exp2(area))));
+    return select(1.5, 2.0, value(SHADOWS) > 0.0) * value(SHADOWS) * mask;
 }
 
-// Highlights and shadows: up to 1.5 stops, on their part of the tones only, as they appear
+// Highlights and shadows: up to 1.5 or 2 stops, on their part of the tones only, as they appear
 // on the screen. The surroundings tell which part that is.
 fn change_ranges(color: vec3f) -> vec3f {
     let own = log2(luminance(color));
-    let highlights = highlight_change(own - bright_detail);
-    let shadows = shadow_change(own - detail, own - finest);
+    let shadows = shadow_change(own - detail);
+    // After the shadows, as both together could make a tone darker than those below it.
+    let highlights = highlight_change(own + shadows - bright_detail);
     white += highlight_change(white);
     // The curve of the camera has less contrast for brighter tones, and noise needs none.
-    let clearer = SHADOW_STRUCTURE * max(shadows, 0.0) * structure
-        + HIGHLIGHT_STRUCTURE * max(-highlights, 0.0) * bright_structure;
+    let clearer = HIGHLIGHT_STRUCTURE * max(-highlights, 0.0) * bright_structure;
     return color * exp2(highlights + shadows + clearer);
 }
 
@@ -1251,7 +1249,7 @@ fn map_tones(color: vec3f) -> vec3f {
     let own = log2(luminance(color));
     var change = tone_mapping_change(own - detail);
     if change > 0.0 {
-        // Black stays black, as for the shadows.
+        // Black stays black, or it would look like grey haze.
         change *= smoothstep(-13.0, -8.0, own - finest);
     }
     white += tone_mapping_change(white);

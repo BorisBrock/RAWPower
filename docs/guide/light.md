@@ -99,8 +99,9 @@ very light gray.
 
 ### Shadows
 
-Changes the dark areas only. Their details become clearer when you drag it to the right, while black
-stays black. To make black brighter as well, use "Blacks".
+Changes the dark areas only. When you drag it to the right, they look as if there had been more
+light: up to 2 stops, also in the darkest places. If these become too bright or noisy, drag "Blacks"
+to the left.
 
 <figure class="rp-compare" markdown>
 ![A dark beach bar with the bright sea behind it](../images/edit/shadows-before.webp){ width="800" height="533" loading="lazy" }

@@ -8002,12 +8002,20 @@ fn highlights_and_shadows_keep_the_order_of_tones() {
     };
     let shown = steps(0.0);
     let (before, new) = (shown(0.0, 0.0), shown(-100.0, 100.0));
-    // White becomes a very light gray with visible texture, and black stays.
+    // White becomes a very light gray with visible texture, and the darkest tone stays dark.
     assert!((215.0..245.0).contains(&new[0]), "{new:?}");
-    assert!(new[9] < before[9] + 8.0, "{before:?} {new:?}");
+    assert!(new[9] < 25.0, "{before:?} {new:?}");
     // What is between still changes.
     assert!(new[2] < before[2] - 20.0 && new[5] > before[5] + 20.0);
     assert!(new.is_sorted_by(|a, b| a > b), "{new:?}");
+
+    // All dark tones get the same light, also the darkest ones.
+    let new = shown(0.0, 100.0);
+    let light = |v: f32| DEFAULT_CURVE.invert(crate::resize::to_linear(v / 255.0));
+    for i in 6..10 {
+        let change = (light(new[i]) / light(before[i])).log2();
+        assert!((1.8..2.05).contains(&change), "{i}: {change}");
+    }
 
     // What was brighter than white becomes visible.
     let shown = steps(1.0);
