@@ -298,6 +298,8 @@ struct App {
     selected: LayerId,
     /// Whether the photo is shown with its mask.
     show_mask: bool,
+    /// The layer whose mask the user does not want to see, even if it has no edits yet.
+    hidden_mask: Option<LayerId>,
     painting: Painting,
     /// Copied edits, and their photo. The crop is not among them,
     /// as it rarely fits another photo, and neither are the layers and removed spots.
@@ -425,6 +427,7 @@ impl App {
             retouch: Spots::default(),
             selected: BACKGROUND,
             show_mask: false,
+            hidden_mask: None,
             painting: Painting::default(),
             copied: None,
             paste_dialog: None,
@@ -881,9 +884,12 @@ impl App {
             self.painting.leave_layer();
             self.picking.take_if(|picking| *picking == Picking::Mask);
         }
+        // A new layer may get the same ID.
+        let layers = &self.layers;
+        self.hidden_mask.take_if(|id| layers.find(*id).is_none());
         let edits = self.current_edits();
         let (compare, hidden) = (self.compare, self.hidden.clone());
-        let (selected, show_mask) = (self.selected, self.show_mask);
+        let (selected, shows_mask) = (self.selected, self.shows_mask());
         let mut clipping = self.clipping;
         let pointed_lut = self.tools.pointed_lut.take();
         let pointed_style = self.pointed_style.take();
@@ -935,7 +941,7 @@ impl App {
             || self.compare != compare
             || self.hidden != hidden
             || self.selected != selected
-            || self.show_mask != show_mask
+            || self.shows_mask() != shows_mask
             || self.view != view
             || self.tools.pointed_lut != pointed_lut
             || self.pointed_style != pointed_style
@@ -1100,6 +1106,8 @@ impl App {
         let shown = self.shown_stack();
         let unedited = self.unedited();
         let layer = self.selected;
+        let shows_mask = self.shows_mask();
+        let mut show_mask = shows_mask;
         // The panel can also change the list of layers.
         let mut layer_values = self.layers.find(layer).map(|layer| layer.values);
         let (values, background) = match &mut layer_values {
@@ -1114,7 +1122,7 @@ impl App {
             layers: &mut self.layers,
             selected: &mut self.selected,
             layer,
-            show_mask: &mut self.show_mask,
+            show_mask: &mut show_mask,
             painting: &mut self.painting,
             shown,
             crop: &mut self.crop,
@@ -1143,6 +1151,9 @@ impl App {
         let request = self.tools.ui(ui, &mut photo);
         if let Some(values) = layer_values {
             self.layers.change(layer, |layer| layer.values = values);
+        }
+        if show_mask != shows_mask {
+            self.set_show_mask(show_mask);
         }
         // Before the request, which may be about the new layer.
         if self.selected != layer {
@@ -2672,7 +2683,7 @@ impl App {
                 self.clipping.toggle();
             }
             if key(MASK) {
-                self.show_mask = !self.show_mask && self.selected != BACKGROUND;
+                self.set_show_mask(!self.shows_mask() && self.selected != BACKGROUND);
             }
             if self.can_paint() {
                 let brush = &mut self.painting.brush;
@@ -2894,6 +2905,7 @@ impl App {
         }
         self.selected = BACKGROUND;
         self.show_mask = false;
+        self.hidden_mask = None;
         // The view stays, to compare the same place in similar photos.
         self.current = selected;
         self.picking = None;
@@ -3258,6 +3270,28 @@ impl App {
         is_painted && !is_choosing && !self.compare && is_free
     }
 
+    /// Whether the photo shows the mask of the selected layer, unless it is compared or retouched.
+    fn shows_mask(&self) -> bool {
+        let Some(layer) = self.layers.find(self.selected) else {
+            return false;
+        };
+        // Without any edits, nobody could see what they are painting or choosing.
+        let is_neutral = layer.values == UNEDITED
+            && (self.can_paint() || !layer.mask.shape.colors().is_empty())
+            && self.hidden_mask != Some(layer.id);
+        // The colors to pick would be hidden.
+        (self.show_mask || is_neutral) && self.picking != Some(Picking::Mask)
+    }
+
+    fn set_show_mask(&mut self, show: bool) {
+        self.show_mask = show;
+        self.hidden_mask = (!show).then_some(self.selected);
+        if show {
+            // Otherwise, nothing would happen.
+            self.picking.take_if(|picking| *picking == Picking::Mask);
+        }
+    }
+
     /// Shown instead of a photo. Returns true if the user wants to open a folder.
     fn start_hint(&mut self, ui: &mut Ui, area: Rect, can_open: bool) -> bool {
         if self.library.is_reading() {
@@ -3327,17 +3361,8 @@ impl App {
             .filter(|_| !self.retouch_tool.is_open)
             .and_then(|values| self.tools.shown_color_edit(values));
         let can_paint = self.can_paint();
-        let mask = self.layers.find(self.selected).map(|layer| &layer.mask);
-        let has_colors = mask.is_some_and(|mask| !mask.shape.colors().is_empty());
-        // Without any edits, nobody could see what they are painting or choosing.
-        let is_neutral = (can_paint || has_colors) && *self.selected_values() == UNEDITED;
         let retouching = self.retouch_tool.is_open;
-        let show_mask = (self.show_mask || is_neutral)
-            && !self.compare
-            && !retouching
-            // The colors would be hidden.
-            && self.picking != Some(Picking::Mask)
-            && self.selected != BACKGROUND;
+        let show_mask = self.shows_mask() && !self.compare && !retouching;
         let time = ui.input(|i| i.time);
         match self.loader.as_ref().and_then(|loader| loader.get(current)) {
             Some(Ok(photo)) => {

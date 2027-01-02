@@ -9323,10 +9323,26 @@ fn colors_are_picked_for_a_mask_and_corrected() {
     };
     assert!((hue(&h, 0) - 29.0).abs() < 1.0);
 
-    // All else is darker until the layer is used.
+    // All else is darker until the layer is used, or the user turns that off.
     h.hover_at(pos2(5.0, 5.0));
     h.run();
     let shown = pixel(&mut h, 0.6, 0.45)[1];
+    assert!(h.state().shows_mask());
+    h.get_by_label("Show mask").click();
+    h.run();
+    let hidden = pixel(&mut h, 0.6, 0.45)[1];
+    assert!(shown < hidden / 2, "{shown} {hidden}");
+    // Showing it again ends picking, which needs the colors.
+    h.get_by_label("Pick mask color").click();
+    h.run_steps(5);
+    assert!(!h.state().shows_mask());
+    h.get_by_label("Show mask").click();
+    h.run_steps(5);
+    assert_eq!(h.state().picking, None);
+    h.hover_at(pos2(5.0, 5.0));
+    h.run();
+    assert_eq!(pixel(&mut h, 0.6, 0.45)[1], shown);
+    h.state_mut().show_mask = false;
     h.state_mut().change_selected(|values| values[0] = 0.5);
     h.run();
     let usual = pixel(&mut h, 0.6, 0.45)[1];

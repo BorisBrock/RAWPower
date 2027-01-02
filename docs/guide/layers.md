@@ -64,7 +64,8 @@ and leave the rest as it is.
 
 A new layer changes nothing until you use a tool. "Show mask", or ++m++, paints
 the part it covers in red. For a mask of colors, everything else is dark and gray instead.
-With a brush, a color range or a mask that the app has found, you see this until you use a tool.
+With a brush, a color range or a mask that the app has found, you see this until you use a tool
+or turn off "Show mask".
 
 ## Let the app find the mask
 
