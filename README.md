@@ -81,14 +81,14 @@ is free and open source.
 You can edit a photo from start to finish without AI. Light, color, crop, healing, gradients and brushes
 are normal algorithms.
 
-Five tools use neural networks: "Auto adjust", noise reduction, automatic masks, object selection and object
+Five tools can use neural networks: "Auto adjust", noise reduction, automatic masks, object selection and object
 removal. The one for "Auto adjust" is tiny and part of the app. It only sets the normal sliders.
 
 - **Nothing without your consent:** the app asks before it downloads a network
 - **On your computer:** the networks run locally, and you need no account or subscription
 - **Only one tool invents things:** object removal. To stay with what the camera saw, do not use it
 
-Without AI, there is no noise reduction yet. An
+Noise reduction also has a classic method without AI, which works on any computer. An
 [AI agent](https://borisbrock.github.io/RawPower/guide/ai-agents/) can only edit your photos if you set it
 up yourself. It then sends small pictures to its provider, unless its model runs on your computer.
 
@@ -146,7 +146,7 @@ or [report it](https://github.com/BorisBrock/RawPower/issues).
 
 Raw Power is free software under the [GNU AGPL 3.0](LICENSE): you may use, change and share it, but if
 you share a changed version, or let others use it over a network, you must offer them its source under the
-same license. The crates in `demosaic`, `jxl` and `merge` are under the
+same license. The crates in `demosaic`, `denoise`, `jxl` and `merge` are under the
 [MIT license](licenses/RawPower-crates-MIT.txt), so that other projects can use them more freely. Versions up to
 0.6.0 were released under the MIT license.
 
@@ -155,7 +155,7 @@ The lens correction, clarity, haze removal and the search for dust are partly ba
 The rawler library is licensed under the LGPL 2.1, which has
 additional conditions if you distribute compiled versions. JPEG XL files are written
 by [libjxl](https://github.com/libjxl/libjxl), under the BSD license. The downloaded neural networks
-are not part of Raw Power, and have their own licenses: the GPL 3.0 for noise reduction, MIT and
+are not part of Raw Power, and have their own licenses: the GPL 3.0 for AI noise reduction, MIT and
 Meta's DINOv3 License for finding the subject, Apache 2.0 and Meta's SAM License for finding the sky,
 Apache 2.0 and MIT for finding skin and eyes,
 Apache 2.0 for selecting objects, and the CreativeML Open RAIL++-M for removing them.

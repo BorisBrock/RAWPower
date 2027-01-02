@@ -3644,6 +3644,7 @@ dependencies = [
  "pollster",
  "ravif",
  "raw-power-demosaic",
+ "raw-power-denoise",
  "raw-power-jxl",
  "raw-power-merge",
  "rawler",
@@ -3662,6 +3663,13 @@ dependencies = [
 
 [[package]]
 name = "raw-power-demosaic"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
+name = "raw-power-denoise"
 version = "0.1.0"
 dependencies = [
  "rayon",

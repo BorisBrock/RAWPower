@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::{
     crop::Crop,
-    denoise::ExportDenoiser,
+    denoise::{ExportDenoiser, Image, Method},
     encode::{Format, encode},
     file_name,
     gpu::Renderer,
@@ -750,10 +750,11 @@ impl Task<'_> {
         drop(pixels);
         let stack = edits.stack();
         if stack.uses(DENOISE) && loaded.can_denoise().is_ok() {
-            let mut image = self.denoised(photo)?;
+            let method = stack.denoise_method();
+            let mut image = self.denoised(photo, method)?;
             heal::apply(&mut image.pixels, image.width, &edits.retouch);
             let denoised = self.renderer.upload_denoised(&image);
-            self.renderer.add_denoised(&mut loaded, denoised);
+            self.renderer.add_denoised(&mut loaded, denoised, method);
         }
         let photo_size = loaded.size();
         let (crop, size) = edits.crop.unwrap_or(Crop::WHOLE).to_pixels(photo_size);
@@ -810,10 +811,10 @@ impl Task<'_> {
         Ok(Done::Written(file))
     }
 
-    fn denoised(&self, photo: &Path) -> Result<crate::denoise::Image, String> {
+    fn denoised(&self, photo: &Path, method: Method) -> Result<Image, String> {
         let denoiser = self.denoiser.ok_or("Noise reduction is not available")?;
         let (shared, job) = (self.shared.clone(), self.job);
-        denoiser.denoise(photo, move |progress| {
+        denoiser.denoise(photo, method, move |progress| {
             shared.update(|status| status.denoising = Some(progress));
             !shared.should_stop(job)
         })

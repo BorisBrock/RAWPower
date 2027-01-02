@@ -100,13 +100,14 @@ The file with the edits is probably no longer next to the photo. See
 
 It takes very long
 :   If the graphics card cannot be used, the processor does the work. Updating the
-    driver of your graphics card may help.
+    driver of your graphics card may help. The method "Classic" is much faster.
 
 ## AI features need a newer processor
 
 "AI features need a newer processor, with AVX2"
-:   Noise reduction, automatic masks and object removal use instructions that your processor does
-    not have, such as an Intel Core of the third generation or older. Everything else works.
+:   AI noise reduction, automatic masks and object removal use instructions that your processor does
+    not have, such as an Intel Core of the third generation or older. Everything else works. To
+    remove noise, choose the method "Classic".
 
 ## The app does not find a mask
 
@@ -132,9 +133,9 @@ Only a part of the object is selected
 
 ## The export does not work
 
-"Download the model for noise reduction first"
-:   You have used noise reduction on this photo, but the network is missing on this
-    computer. Open the photo and click "Download…" in the tab "Detail".
+"Download the model for noise reduction first, or choose “Classic”"
+:   You have used the method "AI" on this photo, but the network is missing on this
+    computer. Open the photo, and click "Download…" or "Classic" in the tab "Detail".
 
 "Could not write the file"
 :   The folder may be read-only, or the disk may be full. Choose another folder.
@@ -182,8 +183,9 @@ well, it waits and shows nothing. Press ++ctrl+c++ to end it.
 "Left alone, as the user has edited this photo"
 :   The agent protects your edits. Tell it if you want them to be replaced.
 
-"“denoise” needs a network that the user has to download first"
-:   Open a photo in the app, and click "Download…" in the tab "Detail".
+"Without “denoise_classic”, “denoise” needs a network that the user has to download first"
+:   Open a photo in the app, click "Denoise" and then "AI" in the tab "Detail". Or tell the agent to use
+    the classic method.
 
 "The graphics card cannot be used"
 :   The agent may run where it has no access to your graphics card, such as in a container.

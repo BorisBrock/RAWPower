@@ -18,6 +18,7 @@ use crate::{
     color_editor::{self, ColorEdit},
     crop::{Crop, rotate},
     curve::Curve,
+    denoise::Method,
     slider::SettingSlider,
     smart::{Click, Smart, Status},
     theme,
@@ -487,6 +488,11 @@ impl Stack {
         let is_shown = |layer: &&Layer| layer.visible && layer.opacity > 0.0;
         let mut layers = self.layers.get().iter().filter(is_shown);
         self.background[setting] > 0.0 || layers.any(|layer| layer.values[setting] > 0.0)
+    }
+
+    /// The same for the whole photo, as the amounts of all layers are added up.
+    pub fn denoise_method(&self) -> Method {
+        self.background.denoise_method()
     }
 }
 

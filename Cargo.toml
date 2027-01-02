@@ -20,6 +20,7 @@ png = "0.18"
 pollster = "0.4"
 ravif = { version = "0.13", default-features = false, features = ["threading"] } # "asm" needs nasm.
 raw-power-demosaic = { path = "demosaic" }
+raw-power-denoise = { path = "denoise" }
 raw-power-jxl = { path = "jxl" }
 raw-power-merge = { path = "merge" }
 rawler = "=0.8.0" # Its API may change between minor versions.
@@ -72,6 +73,8 @@ opt-level = 3
 [profile.dev.package.rav1e]
 opt-level = 3
 [profile.dev.package.raw-power-demosaic]
+opt-level = 3
+[profile.dev.package.raw-power-denoise]
 opt-level = 3
 [profile.dev.package.raw-power-jxl]
 opt-level = 3

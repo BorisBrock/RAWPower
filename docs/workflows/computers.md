@@ -54,7 +54,7 @@ Before you move a folder to or from the archive, open another one on the other c
 - **The library, the archive and all settings.** Set them up on each one.
 - **Your [LUTs](../guide/effects.md#luts).** Import the same ones everywhere. Otherwise, photos that use them look
   different.
-- **The networks** for noise reduction, masks and removing objects. Each computer downloads them once.
+- **The networks** for AI noise reduction, masks and removing objects. Each computer downloads them once.
 - **Folders that are not in the archive.** The others cannot see them.
 
 Use the same version of Raw Power everywhere. An older one may

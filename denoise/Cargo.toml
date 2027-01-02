@@ -1,0 +1,11 @@
+[package]
+name = "raw-power-denoise"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Removes the noise of a sensor without a neural network"
+license = "MIT"
+publish = false
+
+[dependencies]
+rayon = "1.10"

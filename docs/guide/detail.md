@@ -71,21 +71,31 @@ adds haze.
 
 ## Remove noise
 
-Photos taken in dim light often look grainy. A neural network removes this noise
-and keeps the details.
+Photos taken in dim light often look grainy. Raw Power can remove this noise in two ways.
 
 <figure class="rp-compare" markdown>
 ![The head of an egret, full of colored noise](../images/edit/egret-before.webp){ width="800" height="534" loading="lazy" }
 ![The same egret, clean and with fine feathers](../images/edit/egret-after.webp){ width="800" height="534" loading="lazy" }
-<figcaption>A part of a photo at ISO 8000. Left: original. Right: with noise reduction.</figcaption>
+<figcaption>A part of a photo at ISO 8000. Left: original. Right: with the method "AI".</figcaption>
 </figure>
 
 1.  Open a RAW photo and click "Denoise".
-2.  The first time, the app asks before it downloads the network (117 MB). Click
-    "Download".
-3.  Go on editing while it works. A 24-megapixel photo takes about 15 seconds on
-    a Radeon 880M, a graphics card for laptops.
-4.  Zoom to 100%, and lower "Amount" if the photo looks too smooth.
+2.  Go on editing while it works.
+3.  Zoom to 100%, and lower "Amount" if the photo looks too smooth.
+4.  If you like, choose another "Method":
+
+| | Classic | AI |
+|---|---|---|
+| How it works | Normal algorithm, without AI | Neural network |
+| Result | Good, but fine details get softer, and dark areas can stay a bit blotchy | Best |
+| Needs | Nothing | A download of 117 MB, and a processor with AVX2 |
+| Time for 24 megapixels | A few seconds | About 15 seconds on a Radeon 880M, a graphics card for laptops |
+
+"Denoise" starts with "Classic". Once you have downloaded the network, it starts with "AI". The app
+asks before it downloads anything.
+
+The method is saved with the photo, and is the same for all its [layers](layers.md). The amount can
+differ.
 
 The slider reacts at once, as the photo is only denoised once. The result is kept
 on your disk, so the photo also opens quickly next time.
@@ -99,10 +109,10 @@ on your disk, so the photo also opens quickly next time.
 
 - It only works with RAW photos, not with JPEGs.
 - If the app says "Takes longer, as the graphics card does not support it", the
-  processor does the work. This takes a few times longer.
+  processor does the work. This takes a few times longer, so "Classic" may be the better choice.
 - Denoised photos use up to 4 GB of disk space. You can delete them in the
   [settings](../reference/settings.md#storage).
-- The network is [Okeinla 1.0](https://github.com/AyedaOk/okeinla), which has its
+- The network of "AI" is [Okeinla 1.0](https://github.com/AyedaOk/okeinla), which has its
   own license, the GPL 3.0.
 
 ## Sharpen

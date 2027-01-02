@@ -23,7 +23,7 @@ use crate::{
     auto::{self, STYLES},
     crop::{ASPECTS, Crop, MAX_ANGLE},
     curve::Curve,
-    denoise::{Denoiser, Status},
+    denoise::{Denoiser, Method, Status},
     encode::Format,
     export::{Choice, Existing, Exporter, Job, LONG_EDGES, Metadata, Options, Sharpening},
     gpu::{GpuPhoto, Renderer},
@@ -40,7 +40,7 @@ use crate::{
     resize::limited,
     sidecar::{self, Author, Edits, MAX_STARS, Mark},
     thumbnails,
-    tools::{self, DENOISE, SETTINGS},
+    tools::{self, DENOISE, DENOISE_CLASSIC, SETTINGS},
     variants,
 };
 
@@ -530,6 +530,8 @@ impl Agent {
             edits.values = tools::unedited(&path);
             edits.crop = None;
         }
+        let was_denoised = edits.values[DENOISE] != 0.0;
+        let mut has_method = false;
         for (key, value) in object(arguments, "settings")? {
             let index = SETTINGS.iter().position(|setting| setting.key == key);
             let index = index.ok_or_else(|| {
@@ -542,6 +544,7 @@ impl Agent {
             if let Some(problem) = SETTINGS[index].problem(value) {
                 return Err(problem);
             }
+            has_method |= index == DENOISE_CLASSIC;
             edits.values[index] = value;
         }
         for (key, value) in object(arguments, "curves")? {
@@ -572,7 +575,13 @@ impl Agent {
             }
         }
         if edits.values[DENOISE] != 0.0 {
-            self.check_denoise(&path)?;
+            if !was_denoised && !has_method {
+                let method = self.denoiser()?.usual_method();
+                edits.values.set_denoise_method(method);
+            }
+            self.check_denoise(&path, edits.values.denoise_method())?;
+        } else if !tools::has_denoise(&edits.values, &edits.layers) {
+            edits.values[DENOISE_CLASSIC] = 0.0;
         }
         match arguments.get("crop") {
             None => {}
@@ -606,15 +615,18 @@ impl Agent {
             .collect()
     }
 
-    fn check_denoise(&mut self, path: &Path) -> Result<(), String> {
+    fn check_denoise(&mut self, path: &Path, method: Method) -> Result<(), String> {
         if !library::is_raw(path) {
             return Err("“denoise” only works with RAW photos".to_owned());
         }
+        if method == Method::Classic {
+            return Ok(());
+        }
         crate::network::check_processor()?;
-        match self.denoiser()?.status(path, false) {
+        match self.denoiser()?.status(path, method, false) {
             Status::NoModel(_) => Err(
-                "“denoise” needs a network that the user has to download first: in Raw Power, in \
-                 the tab “Detail”"
+                "Without “denoise_classic”, “denoise” needs a network that the user has to download \
+                 first: in Raw Power, in the tab “Detail”"
                     .to_owned(),
             ),
             _ => Ok(()),
@@ -646,6 +658,7 @@ impl Agent {
             edits.values = values;
             if !library::is_raw(path) {
                 edits.values[DENOISE] = 0.0;
+                edits.values[DENOISE_CLASSIC] = 0.0;
             }
             agent.save(path, &edits)?;
             Ok(json!({"copied": true}))

@@ -75,6 +75,8 @@ pub struct Mosaic {
     pub width: usize,
     pub height: usize,
     pub values: Vec<f32>,
+    /// Those of the white balance. The values are without them.
+    pub gains: [f32; 3],
     /// Place of its first pixel in the active area.
     offset: (usize, usize),
 }
@@ -146,6 +148,7 @@ impl Mosaic {
             width,
             height,
             values,
+            gains: [1.0; 3],
             offset: (0, 0),
         }
     }
@@ -270,6 +273,7 @@ fn mosaic(raw: &RawImage) -> Result<Mosaic, String> {
         width,
         height,
         values,
+        gains: gains(raw),
         offset,
     })
 }

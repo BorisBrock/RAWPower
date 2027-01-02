@@ -185,8 +185,8 @@ finding the best of a series. They are less sure with fine colors.
 - **Some tools.** It cannot use layers, the color editor and the perspective, or remove spots.
   What you did with them stays.
 
-Noise reduction works once you have
-[downloaded the network](detail.md#remove-noise) in the app.
+Noise reduction uses the method "AI" once you have
+[downloaded the network](detail.md#remove-noise) in the app, and "Classic" before.
 
 ## Take it back
 

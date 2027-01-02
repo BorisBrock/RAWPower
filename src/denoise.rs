@@ -1,7 +1,8 @@
-//! Removes noise from RAW photos with a neural network.
+//! Removes noise from RAW photos, with a neural network or without.
 //!
 //! The network is Okeinla, a NAFNet for sensor data, which also does the
-//! interpolation. It is downloaded once the user agrees. The result is kept on
+//! interpolation. It is downloaded once the user agrees. The other method is in the crate
+//! `raw-power-denoise`, and works on any computer. The result is kept on
 //! disk, and mixed with the original on the GPU, so the slider reacts at once.
 
 use std::{
@@ -22,7 +23,7 @@ use rayon::prelude::*;
 
 use crate::{
     gpu::Renderer,
-    network::{Download, Engine, Model, Runner, Source},
+    network::{Download, Engine, Model, Runner, Source, check_processor},
     raw::{self, Mosaic},
     thumbnails::{cache_name, prune},
 };
@@ -35,7 +36,8 @@ const MODEL: Source = Source {
 pub const MODEL_FILE: &str = "okeinla-1.0.onnx";
 
 /// Increase when the result changes.
-const CACHE_VERSION: u32 = 5;
+const AI_VERSION: u32 = 5;
+const CLASSIC_VERSION: u32 = 1001;
 /// Roughly 50 photos.
 const MAX_CACHE_BYTES: u64 = 4 << 30;
 
@@ -45,6 +47,27 @@ const TILE: usize = 512;
 const OVERLAP: usize = 96;
 /// Distance of the places where the average colour is kept, in groups of 2 × 2 pixels.
 const CELL: usize = 64;
+
+/// How to remove noise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// Without a network: fast and always available, but it loses more details.
+    Classic,
+    Ai,
+}
+
+impl Method {
+    /// For the names in the cache, so different for all.
+    fn version(self) -> u32 {
+        match self {
+            Self::Classic => CLASSIC_VERSION,
+            Self::Ai => AI_VERSION,
+        }
+    }
+}
+
+/// A photo, and how to remove its noise.
+type Wanted = (PathBuf, Method);
 
 /// What the tools panel shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -66,18 +89,17 @@ pub enum Status {
 }
 
 struct State {
-    /// The photo to work on.
-    wanted: Option<PathBuf>,
+    wanted: Option<Wanted>,
     progress: f32,
     slow: bool,
-    failed: Option<(PathBuf, String)>,
+    failed: Option<(Wanted, String)>,
     /// A photo for the export, which comes after the one on the screen.
     export: Option<Export>,
     closed: bool,
 }
 
 struct Export {
-    photo: PathBuf,
+    wanted: Wanted,
     /// Gets values from 0 to 1, and returns false to stop.
     progress: Box<dyn Fn(f32) -> bool + Send>,
     result: mpsc::Sender<Result<Image, String>>,
@@ -99,9 +121,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn is_wanted(&self, photo: &Path) -> bool {
+    fn is_wanted(&self, wanted: &Wanted) -> bool {
         let state = self.lock();
-        !state.closed && state.wanted.as_deref() == Some(photo)
+        !state.closed && state.wanted.as_ref() == Some(wanted)
+    }
+
+    fn is_ready(&self, method: Method) -> bool {
+        method == Method::Classic || self.network.is_ready()
     }
 
     fn set_progress(&self, progress: f32, slow: bool) {
@@ -112,7 +138,7 @@ impl Shared {
     }
 }
 
-type Finished = (PathBuf, wgpu::TextureView);
+type Finished = (PathBuf, Method, wgpu::TextureView);
 
 pub struct Denoiser {
     shared: Arc<Shared>,
@@ -163,7 +189,7 @@ impl Denoiser {
 
     /// Sets the photo to work on, and stops working on any other. Returns what
     /// has been finished; the caller must not ask for that again.
-    pub fn request(&self, photo: Option<&Path>) -> Option<Finished> {
+    pub fn request(&self, wanted: Option<(&Path, Method)>) -> Option<Finished> {
         // Results are sent under the same lock, so none is made twice.
         let mut state = self.shared.lock();
         if let Ok(finished) = self.results.try_recv() {
@@ -172,10 +198,11 @@ impl Denoiser {
             self.shared.ctx.request_repaint();
             return Some(finished);
         }
-        let failed = state.failed.as_ref().map(|failed| failed.0.as_path());
-        let photo = photo.filter(|photo| failed != Some(photo));
-        if state.wanted.as_deref() != photo {
-            state.wanted = photo.map(Path::to_owned);
+        let wanted = wanted.map(|(photo, method)| (photo.to_owned(), method));
+        let failed = state.failed.as_ref().map(|failed| &failed.0);
+        let wanted = wanted.filter(|wanted| failed != Some(wanted));
+        if state.wanted != wanted {
+            state.wanted = wanted;
             state.progress = 0.0;
             self.shared.wake.notify_all();
         }
@@ -183,20 +210,32 @@ impl Denoiser {
     }
 
     /// `wanted` tells whether this photo should be denoised, but is not yet.
-    pub fn status(&self, photo: &Path, wanted: bool) -> Status {
+    pub fn status(&self, photo: &Path, method: Method, wanted: bool) -> Status {
         let state = self.shared.lock();
-        match self.shared.network.model() {
-            Model::Missing(reason) => return Status::NoModel(reason),
-            Model::Downloading(progress) => return Status::Downloading(progress),
-            Model::Ready => {}
+        if method == Method::Ai {
+            match self.shared.network.model() {
+                Model::Missing(reason) => return Status::NoModel(reason),
+                Model::Downloading(progress) => return Status::Downloading(progress),
+                Model::Ready => {}
+            }
         }
         match &state.failed {
             _ if !wanted => Status::Idle,
-            Some((failed, error)) if failed == photo => Status::Failed(error.clone()),
+            Some(((failed, with), error)) if failed == photo && *with == method => {
+                Status::Failed(error.clone())
+            }
             _ => Status::Working {
                 progress: state.progress,
                 slow: state.slow,
             },
+        }
+    }
+
+    /// What to start with: the network if the user has downloaded it, as it is better.
+    pub fn usual_method(&self) -> Method {
+        match self.shared.network.is_ready() && check_processor().is_ok() {
+            true => Method::Ai,
+            false => Method::Classic,
         }
     }
 
@@ -247,6 +286,7 @@ impl ExportDenoiser {
     pub fn denoise(
         &self,
         photo: &Path,
+        method: Method,
         progress: impl Fn(f32) -> bool + Send + 'static,
     ) -> Result<Image, String> {
         let (result, receiver) = mpsc::channel();
@@ -254,11 +294,15 @@ impl ExportDenoiser {
         if state.closed {
             return Err(CANCELLED.to_owned());
         }
-        if !self.0.network.is_ready() {
-            return Err("Download the model for noise reduction first, in the tab “Detail”".into());
+        if !self.0.is_ready(method) {
+            return Err(
+                "Download the model for noise reduction first, or choose “Classic”, in \
+                 the tab “Detail”"
+                    .into(),
+            );
         }
         state.export = Some(Export {
-            photo: photo.to_owned(),
+            wanted: (photo.to_owned(), method),
             progress: Box::new(progress),
             result,
         });
@@ -285,28 +329,29 @@ fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer, e
                     state.export = None;
                     return;
                 }
-                if shared.network.is_ready() {
-                    if let Some(photo) = &state.wanted {
-                        break Ok(photo.clone());
-                    }
-                    if let Some(export) = state.export.take() {
-                        break Err(export);
-                    }
+                if let Some(wanted) = &state.wanted
+                    && shared.is_ready(wanted.1)
+                {
+                    break Ok(wanted.clone());
+                }
+                // It was ready when the export asked for it.
+                if let Some(export) = state.export.take() {
+                    break Err(export);
                 }
                 state = shared.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
         };
         // Some unusual files make rawler panic; that must not end this thread.
-        let mut process = |photo: &Path, progress: &dyn Fn(f32, bool) -> bool| {
+        let mut process = |wanted: &Wanted, progress: &dyn Fn(f32, bool) -> bool| {
             catch_unwind(AssertUnwindSafe(|| {
-                process(shared, &mut runtime, photo, progress)
+                process(shared, &mut runtime, wanted, progress)
             }))
             .unwrap_or_else(|_| Err("This photo could not be denoised".to_owned()))
         };
-        let photo = match job {
-            Ok(photo) => photo,
+        let wanted = match job {
+            Ok(wanted) => wanted,
             Err(export) => {
-                let result = process(&export.photo, &|progress, _| {
+                let result = process(&export.wanted, &|progress, _| {
                     !shared.lock().closed && (export.progress)(progress)
                 });
                 runtime.close();
@@ -325,33 +370,33 @@ fn work(shared: &Shared, sender: &mpsc::Sender<Finished>, renderer: &Renderer, e
                 continue;
             }
         };
-        let result = process(&photo, &|progress, slow| {
-            let wanted = shared.is_wanted(&photo);
-            if wanted {
+        let result = process(&wanted, &|progress, slow| {
+            let goes_on = shared.is_wanted(&wanted);
+            if goes_on {
                 shared.set_progress(progress, slow);
             }
-            wanted
+            goes_on
         });
         // Frees the memory of the graphics card.
         runtime.close();
         let (pixels, file) = match result {
-            Ok((image, file)) if shared.is_wanted(&photo) => {
+            Ok((image, file)) if shared.is_wanted(&wanted) => {
                 let view = renderer.upload_denoised(&image);
                 let mut state = shared.lock();
-                if sender.send((photo.clone(), view)).is_err() {
+                if sender.send((wanted.0.clone(), wanted.1, view)).is_err() {
                     return;
                 }
-                if state.wanted.as_ref() == Some(&photo) {
+                if state.wanted.as_ref() == Some(&wanted) {
                     state.wanted = None;
                 }
                 (image, file)
             }
             // The user has moved on, or turned it off.
-            _ if !shared.is_wanted(&photo) => continue,
+            _ if !shared.is_wanted(&wanted) => continue,
             Ok(_) => continue,
             Err(error) => {
                 let mut state = shared.lock();
-                state.failed = Some((photo, error));
+                state.failed = Some((wanted, error));
                 state.wanted = None;
                 drop(state);
                 shared.ctx.request_repaint();
@@ -378,12 +423,12 @@ pub struct Image {
 fn process(
     shared: &Shared,
     runtime: &mut Runner,
-    photo: &Path,
+    (photo, method): &Wanted,
     progress: &dyn Fn(f32, bool) -> bool,
 ) -> Result<(Image, Option<PathBuf>), String> {
     let (width, height) = raw::size(photo).ok_or("This photo could not be read")?;
     let file = shared.cache.as_ref().and_then(|cache| {
-        let name = cache_name(photo, CACHE_VERSION)?;
+        let name = cache_name(photo, method.version())?;
         Some(cache.join(format!("{name}.bin")))
     });
     if let Some(file) = &file
@@ -392,18 +437,35 @@ fn process(
     {
         return Ok((image, None));
     }
-    let pixels = raw::denoised(photo, |mosaic| {
-        denoise(mosaic, |tile, done| {
+    let pixels = raw::denoised(photo, |mosaic| match method {
+        Method::Classic => classic(mosaic, &|done| progress(done, false)),
+        Method::Ai => denoise(mosaic, |tile, done| {
             if !progress(done, runtime.slow) {
                 return Err(CANCELLED.to_owned());
             }
             clean(runtime, &shared.model, tile)
-        })
+        }),
     })?;
     if pixels.len() != width * height {
         return Err("The photo has an unexpected size".to_owned());
     }
     Ok((Image { width, pixels }, file))
+}
+
+/// Without the network. Returns the colours of the sensor for each pixel.
+fn classic(mosaic: &Mosaic, progress: &dyn Fn(f32) -> bool) -> Result<Vec<[f32; 3]>, String> {
+    let (width, height) = (mosaic.width, mosaic.height);
+    let values = raw_power_denoise::denoise(&mosaic.values, width, progress).ok_or(CANCELLED)?;
+    let clean = raw_power_demosaic::Mosaic {
+        values: &values,
+        width,
+        columns: [0, width],
+        rows: [0, height],
+        red: (0, 0),
+    };
+    let mut pixels = clean.interpolate(mosaic.gains, [0, 0], [width, height]);
+    keep_colors(mosaic, &mut pixels);
+    Ok(pixels)
 }
 
 /// Red, two greens and blue of a tile become red, green and blue with twice the width and
@@ -872,6 +934,37 @@ mod tests {
         assert!(denoise(&mosaic, |_, _| Err("no".to_owned())).is_err());
     }
 
+    #[test]
+    fn the_classic_method_keeps_the_colors() {
+        let (width, height) = (600, 400);
+        // Random enough, as it must not look like a pattern (SplitMix64).
+        let noise = |i: usize| {
+            let mixed = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (mixed >> 40) as f32 / (1_u64 << 24) as f32 - 0.5
+        };
+        let value = |i: usize| {
+            let (x, y) = (i % width, i / width);
+            color(x)[x % 2 + y % 2] + 0.05 * noise(i)
+        };
+        let values = (0..width * height).map(value).collect();
+        let mut mosaic = Mosaic::new(width, height, values);
+        mosaic.gains = [2.0, 1.0, 1.5];
+        let clean = classic(&mosaic, &|_| true).unwrap();
+        assert_eq!(clean.len(), width * height);
+        let mut sum = 0.0;
+        for (i, pixel) in clean.iter().enumerate() {
+            for (value, expected) in pixel.iter().zip(color(i % width)) {
+                sum += (value - expected).powi(2);
+            }
+        }
+        // The noise is 0.014.
+        let error = (sum / (3 * clean.len()) as f32).sqrt();
+        assert!(error < 0.003, "{error}");
+        assert_eq!(classic(&mosaic, &|_| false).unwrap_err(), CANCELLED);
+    }
+
     fn folder(name: &str) -> PathBuf {
         let id = std::process::id();
         let folder = std::env::temp_dir().join(format!("raw-power-denoise-{name}-{id}"));
@@ -942,18 +1035,18 @@ mod tests {
     }
 
     /// Writes target/denoise-*.png with the original, the result, and both in
-    /// detail. Optionally with `CROP=x,y`, and `CPU=1` for the slow way.
+    /// detail. Optionally with `CROP=x,y`, and `CPU=1` for the slow way. Without `MODEL`, it uses
+    /// the classic method.
     /// `RAW_FILE=photo.arw MODEL=okeinla.onnx cargo test --release
     /// real_photo_is_denoised -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn real_photo_is_denoised() {
-        let (Some(photo), Some(model)) = (std::env::var_os("RAW_FILE"), std::env::var_os("MODEL"))
-        else {
-            println!("RAW_FILE or MODEL not set, skipped");
+        let Some(photo) = std::env::var_os("RAW_FILE").map(PathBuf::from) else {
+            println!("RAW_FILE not set, skipped");
             return;
         };
-        let (photo, model) = (PathBuf::from(photo), PathBuf::from(model));
+        let model = std::env::var_os("MODEL").map(PathBuf::from);
         let original = raw::load(&photo).unwrap();
         let width = original.width;
         let mut runtime = Runner::new(Engine::default(), std::env::var_os("CPU").is_some());
@@ -962,10 +1055,13 @@ mod tests {
         let mut tiles = 0;
         let mut shifts = [const { Vec::new() }; 3];
         let pixels = raw::denoised(&photo, |mosaic| {
-            let clean = denoise(mosaic, |tile, _| {
-                tiles += 1;
-                super::clean(&mut runtime, &model, tile)
-            })?;
+            let clean = match &model {
+                None => classic(mosaic, &|_| true)?,
+                Some(model) => denoise(mosaic, |tile, _| {
+                    tiles += 1;
+                    super::clean(&mut runtime, model, tile)
+                })?,
+            };
             println!("{tiles} tiles in {:?}", start.elapsed());
             compare_colors(mosaic, &clean, &mut shifts);
             Ok(clean)

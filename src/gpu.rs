@@ -25,7 +25,7 @@ use crate::{
     brush::{Raster, Strokes},
     color_editor::{MAX_EDITS, RANGE_VALUES, SHADER_TABLE, SHADER_VALUES},
     curve::{self, STEPS},
-    denoise::Image,
+    denoise::{Image, Method},
     heal::{History, Pixels},
     histogram::Clipping,
     layers::{BACKGROUND, Layer, LayerId, MAX_COLORS, MAX_LAYERS, Shape, Stack},
@@ -567,7 +567,7 @@ impl Renderer {
     }
 
     /// Lets the photo use its version without noise.
-    pub fn add_denoised(&self, photo: &mut GpuPhoto, denoised: wgpu::TextureView) {
+    pub fn add_denoised(&self, photo: &mut GpuPhoto, denoised: wgpu::TextureView, method: Method) {
         for target in [&mut photo.main, &mut photo.small] {
             target.bind_group = self.bind_group(
                 &photo.plane.view,
@@ -577,6 +577,7 @@ impl Renderer {
             );
         }
         photo.denoised = Some(Plane::new(denoised));
+        photo.denoised_with = Some(method);
         photo.changed();
     }
 
@@ -987,6 +988,7 @@ impl Renderer {
             haze: around.haze,
             white: around.white,
             denoised: None,
+            denoised_with: None,
             can_denoise,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             flips: [transpose, flip_x, flip_y],
@@ -1526,6 +1528,7 @@ pub struct GpuPhoto {
     haze: Haze,
     white: f32,
     denoised: Option<Arc<Plane>>,
+    denoised_with: Option<Method>,
     can_denoise: Result<(), &'static str>,
     id: u64,
     flips: [bool; 3],
@@ -1601,8 +1604,9 @@ impl GpuPhoto {
         self.kelvin
     }
 
-    pub fn is_denoised(&self) -> bool {
-        self.denoised.is_some()
+    /// Whether it has a version without noise, made with this method.
+    pub fn is_denoised(&self, method: Method) -> bool {
+        self.denoised_with == Some(method)
     }
 
     /// Different for each loaded photo, and once its pixels have changed.

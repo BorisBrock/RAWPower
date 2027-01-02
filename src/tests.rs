@@ -26,7 +26,7 @@ use crate::{
     color_editor::{ColorEdit, MAX_EDITS},
     crop::Crop,
     curve::{Curve, End},
-    denoise::Image,
+    denoise::{self, Image},
     encode::Format,
     export::{Existing, Metadata, Options, Sharpening},
     export_dialog::ExportDialog,
@@ -50,10 +50,10 @@ use crate::{
     sidecar,
     theme::{self, Accent, Look, Theme},
     tools::{
-        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEFRINGE, DEHAZE, DENOISE, DISTORTION_OFF, FILTER,
-        GLOW, GRADING, GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER, RAIL_WIDTH, RAW_SHARPENING,
-        REDNESS, SETTINGS, SHARPENING, SMOOTH_SIZE, SMOOTHNESS, TEXTURE, TONE_DETAIL, TONE_MAPPING,
-        Tab, ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
+        BLACK_WHITE, BRIGHTNESSES, CLARITY, DEFRINGE, DEHAZE, DENOISE, DENOISE_CLASSIC,
+        DISTORTION_OFF, FILTER, GLOW, GRADING, GRAIN, GRAIN_SIZE, Kind, LUT_STRENGTH, MIXER,
+        RAIL_WIDTH, RAW_SHARPENING, REDNESS, SETTINGS, SHARPENING, SMOOTH_SIZE, SMOOTHNESS,
+        TEXTURE, TONE_DETAIL, TONE_MAPPING, Tab, ToolsPanel, UNEDITED, Values, WIDTH, WRINKLES,
     },
     variants,
     workspace::{LIBRARY, TOOLS},
@@ -5095,7 +5095,7 @@ fn add_denoised(h: &mut Harness<'_, App>, pixel: [f32; 3]) {
     let denoised = renderer.upload_denoised(&image);
     let photo = app.current.clone().unwrap();
     let photo = app.loader.as_mut().unwrap().get_full(&photo).unwrap();
-    renderer.add_denoised(photo, denoised);
+    renderer.add_denoised(photo, denoised, denoise::Method::Ai);
 }
 
 #[test]
@@ -5147,7 +5147,18 @@ fn denoising_asks_before_downloading() {
     h.set_size(vec2(SIZE.x, 1100.0));
     h.state_mut().tools.tab = Tab::Detail;
     h.run();
+    // Works at once, without the network.
     h.get_by_label("Denoise").click();
+    h.run();
+    let mut classic = raw_start();
+    (classic[DENOISE], classic[DENOISE_CLASSIC]) = (100.0, 1.0);
+    assert_eq!(h.state().values, classic);
+    assert!(h.query_by_label("Download the denoise model?").is_none());
+    h.render()
+        .unwrap()
+        .save("target/denoise-method.png")
+        .unwrap();
+    h.get_by_label("AI").click();
     h.run();
     h.get_by_label("Download the denoise model?");
     h.render()
@@ -5157,7 +5168,28 @@ fn denoising_asks_before_downloading() {
     h.get_by_label("Cancel").click();
     h.run();
     assert!(h.query_by_label("Download the denoise model?").is_none());
+    assert_eq!(h.state().values, classic);
+
+    // A layer keeps the method, which is the one of the whole photo.
+    let id = add_layer(&mut h, linear([0.5, 0.4], [0.5, 0.6]));
+    h.state_mut().selected = id;
+    h.state_mut()
+        .change_selected(|values| values[DENOISE] = 50.0);
+    h.state_mut().values[DENOISE] = 0.0;
+    h.run();
+    h.get_by_label("Classic");
+    assert_eq!(h.state().values, {
+        let mut values = classic;
+        values[DENOISE] = 0.0;
+        values
+    });
+    // Without any noise reduction, the photo is not edited.
+    h.state_mut()
+        .change_selected(|values| values[DENOISE] = 0.0);
+    h.run();
+    assert!(h.query_by_label("Classic").is_none());
     assert_eq!(h.state().values, raw_start());
+    h.state_mut().selected = BACKGROUND;
 
     // Pasted edits can ask for it as well, but do not download on their own.
     h.state_mut().values[DENOISE] = 60.0;
@@ -5190,24 +5222,29 @@ fn photos_that_cannot_be_denoised_say_why() {
     assert!(!h.state().needs_denoise());
 }
 
-/// The whole way, from the button to the main view and the cache.
+/// The whole way, from the button to the main view and the cache. Without `MODEL`, it uses the
+/// classic method.
 /// `RAW_FILE=photo.arw MODEL=okeinla.onnx cargo test --release
 /// denoising_a_real_photo -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn denoising_a_real_photo() {
-    let (Some(raw), Some(model)) = (std::env::var_os("RAW_FILE"), std::env::var_os("MODEL")) else {
-        println!("RAW_FILE or MODEL not set, skipped");
+    let Some(raw) = std::env::var_os("RAW_FILE") else {
+        println!("RAW_FILE not set, skipped");
         return;
     };
-    let folder = Folder::new("denoise-real");
+    let folder = Folder::new("denoise-main");
+    let (method, model) = match std::env::var_os("MODEL") {
+        Some(model) => (denoise::Method::Ai, PathBuf::from(model)),
+        None => (denoise::Method::Classic, folder.0.join("missing.onnx")),
+    };
     let photo = folder.0.join("a.ARW");
     fs::copy(raw, &photo).unwrap();
     let cache = folder.0.join("cache");
     let start = |value: f64| {
         let mut h = gpu_harness(None);
         let ctx = h.ctx.clone();
-        let (model, cache) = (PathBuf::from(&model), Some(cache.clone()));
+        let (model, cache) = (model.clone(), Some(cache.clone()));
         h.state_mut().enable_denoise(&ctx, model, cache);
         h.set_size(vec2(SIZE.x, 1100.0));
         h.state_mut().tools.tab = Tab::Detail;
@@ -5222,7 +5259,7 @@ fn denoising_a_real_photo() {
     };
     let is_denoised = |app: &App| {
         let photo = app.loader.as_ref().unwrap().get(&photo);
-        photo.is_some_and(|photo| photo.unwrap().is_denoised())
+        photo.is_some_and(|photo| photo.unwrap().is_denoised(method))
     };
     let wait = |h: &mut Harness<'_, App>, done: &dyn Fn(&App) -> bool| {
         let start = Instant::now();
@@ -5233,8 +5270,8 @@ fn denoising_a_real_photo() {
         }
         start.elapsed()
     };
-    let progress = |app: &App| match app.denoiser.as_ref().unwrap().status(&photo, true) {
-        crate::denoise::Status::Working { progress, slow } => {
+    let progress = |app: &App| match app.denoiser.as_ref().unwrap().status(&photo, method, true) {
+        denoise::Status::Working { progress, slow } => {
             assert!(!slow, "the graphics card failed");
             progress
         }
@@ -8021,7 +8058,7 @@ fn layers_have_all_tools_of_the_background() {
         pixels: vec![[0.2, 0.3, 0.1]; 600 * 400],
     };
     let denoised = renderer.upload_denoised(&soft);
-    renderer.add_denoised(&mut photo, denoised);
+    renderer.add_denoised(&mut photo, denoised, denoise::Method::Ai);
     let unedited = develop(&renderer, &photo, &UNEDITED.into());
 
     let mut edits: Vec<(String, Values)> = SETTINGS
@@ -8153,7 +8190,7 @@ fn denoising_and_sharpening_can_be_in_a_layer_only() {
         pixels: vec![[0.5; 3]; 600 * 400],
     };
     let denoised = renderer.upload_denoised(&image);
-    renderer.add_denoised(&mut photo, denoised);
+    renderer.add_denoised(&mut photo, denoised, denoise::Method::Ai);
     let mut values = UNEDITED;
     values[DENOISE] = 100.0;
     let everywhere = develop(&renderer, &photo, &values.into());
@@ -10560,7 +10597,7 @@ fn the_version_without_noise_is_retouched_as_well() {
     });
     let path = app.current.clone().unwrap();
     let photo = app.loader.as_mut().unwrap().get_full(&path).unwrap();
-    renderer.add_denoised(photo, denoised);
+    renderer.add_denoised(photo, denoised, denoise::Method::Ai);
     app.values[DENOISE] = 100.0;
     h.run_steps(3);
     wait_for_spots(&mut h);
@@ -11142,7 +11179,7 @@ fn showcase() {
     let photo = folder.join("egret.nef");
     wait_until(&mut h, |app| {
         let photo = app.loader.as_ref().unwrap().get(&photo);
-        photo.is_some_and(|photo| photo.unwrap().is_denoised())
+        photo.is_some_and(|photo| photo.unwrap().is_denoised(denoise::Method::Ai))
     });
     let after = render(&mut h);
     let middle = (after.width() - 2 * 256) / 2;

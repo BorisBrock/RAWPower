@@ -22,7 +22,7 @@ use crate::{
     color_editor::{self, ColorEdits, Pick},
     crop::{Crop, CropTool},
     curve::{self, Curve, Curves, End},
-    denoise::Status,
+    denoise::{Method, Status},
     glide::Glide,
     gpu::GpuPhoto,
     grading,
@@ -484,6 +484,8 @@ pub const SMOOTH_SIZE: usize = 77;
 pub const WRINKLES: usize = 78;
 pub const DEFRINGE: usize = 79;
 pub const REDNESS: usize = 80;
+/// Without the network. Only the one of the background counts.
+pub const DENOISE_CLASSIC: usize = 81;
 /// What `SHARPENING` starts with for RAW photos, which are soft, as the sensor has a filter
 /// against moiré.
 pub const RAW_SHARPENING: f64 = 50.0;
@@ -524,7 +526,7 @@ pub const NEW_HDR: f64 = 75.0;
 pub const DENOISE_FULLY: f64 = 100.0;
 
 /// The order must match the constants above and in `develop.wgsl`.
-pub const SETTINGS: [Setting; 81] = [
+pub const SETTINGS: [Setting; 82] = [
     Setting {
         key: "exposure",
         name: "Exposure",
@@ -680,6 +682,7 @@ pub const SETTINGS: [Setting; 81] = [
         "Reduce redness",
         "face portrait red skin pimples acne rosacea couperose blotches spots cheeks nose",
     ),
+    Setting::effect("denoise_classic", "Noise reduction without AI", ""),
 ];
 
 /// What the tools do to a photo, except for its crop. The settings can be accessed
@@ -703,6 +706,17 @@ impl Values {
             Some(_) if self[LUT_STRENGTH] == 0.0 => self[LUT_STRENGTH] = 100.0,
             Some(_) => {}
         }
+    }
+
+    pub fn denoise_method(&self) -> Method {
+        match self[DENOISE_CLASSIC] == 0.0 {
+            true => Method::Ai,
+            false => Method::Classic,
+        }
+    }
+
+    pub fn set_denoise_method(&mut self, method: Method) {
+        self[DENOISE_CLASSIC] = f64::from(u8::from(method == Method::Classic));
     }
 }
 
@@ -916,6 +930,8 @@ impl Tool {
             Content::Curve => a.curves == b.curves,
             Content::ColorEditor => a.color_edits == b.color_edits,
             Content::Lut(_) if a.lut != b.lut => false,
+            // The method changes nothing on its own.
+            Content::Denoise(_) if a[DENOISE] == 0.0 && b[DENOISE] == 0.0 => true,
             _ => self.settings().iter().all(|i| a[*i] == b[*i]),
         }
     }
@@ -974,7 +990,12 @@ impl Tool {
         if matches!(self.content, Content::Retouch) {
             *photo.retouch = Spots::default();
         }
+        let method = photo.values[DENOISE_CLASSIC];
         self.copy(&photo.start(), photo.values);
+        if matches!(self.content, Content::Denoise(_)) {
+            // Layers may still need it.
+            photo.values[DENOISE_CLASSIC] = method;
+        }
     }
 
     /// What a search shows of it; `None` if nothing.
@@ -997,6 +1018,8 @@ impl Tool {
             Content::Grading(_) => Some(Shown::All),
             // Its slider only appears with a LUT.
             Content::Lut(_) => Some(Shown::All),
+            // Its slider needs the method.
+            Content::Denoise(_) => Some(Shown::All),
             _ => Some(Shown::Only(found)),
         }
     }
@@ -1108,8 +1131,8 @@ const TOOLS: [Tool; 25] = [
         "Noise reduction",
         Tab::Detail,
         true,
-        "denoise noisy grainy iso",
-        Content::Denoise(&[DENOISE]),
+        "denoise noisy grainy iso classic ai method",
+        Content::Denoise(&[DENOISE, DENOISE_CLASSIC]),
     ),
     Tool::new(
         "Sharpening",
@@ -1241,7 +1264,7 @@ pub fn with_tools(to: &Values, from: &Values, names: &[&str]) -> Values {
 }
 
 /// What the names of the settings do not tell an AI agent.
-const AGENT_NOTES: [(&str, &str); 29] = [
+const AGENT_NOTES: [(&str, &str); 30] = [
     ("exposure", "One step is twice as much light"),
     ("brightness", "Midtones only; black and white stay"),
     (
@@ -1284,6 +1307,11 @@ const AGENT_NOTES: [(&str, &str); 29] = [
     (
         "denoise",
         "For RAW photos. 100 is usual. Slow, and only done during the export",
+    ),
+    (
+        "denoise_classic",
+        "0 uses a neural network, which keeps more details, but the user has to download it first. \
+         Left out, the best available method is used",
     ),
     ("black_white_filter", "Only with black_white"),
     ("grading_blending", "How much the three ranges overlap"),
@@ -1369,6 +1397,8 @@ pub struct PanelPhoto<'a> {
     /// Whether there is a photo at all.
     pub is_open: bool,
     pub denoise: Status,
+    /// How to remove noise if the user has not chosen it.
+    pub usual_method: Method,
     pub smart: smart::Status,
     pub luts: &'a Luts,
     /// Why there can be no smart masks at the moment.
@@ -1408,11 +1438,28 @@ impl PanelPhoto<'_> {
         }
     }
 
+    /// Those of the whole photo, whichever layer is selected.
+    fn background(&mut self) -> &mut Values {
+        self.background.as_deref_mut().unwrap_or(self.values)
+    }
+
+    /// Whether the background or any layer removes noise, even if it is hidden.
+    fn is_denoised(&self) -> bool {
+        let background = self.background.as_deref().unwrap_or(self.values);
+        self.values[DENOISE] > 0.0 || has_denoise(background, self.layers)
+    }
+
     fn swap_background(&mut self) {
         if let Some(background) = self.background.as_deref_mut() {
             std::mem::swap(self.values, background);
         }
     }
+}
+
+/// Whether the background or any layer removes noise, even if it is hidden.
+pub fn has_denoise(background: &Values, layers: &Layers) -> bool {
+    let mut layers = layers.get().iter();
+    background[DENOISE] > 0.0 || layers.any(|layer| layer.values[DENOISE] > 0.0)
 }
 
 /// The white balance that makes a color gray.
@@ -2501,9 +2548,30 @@ fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         }
         _ => false,
     };
-    let value = &mut photo.values[DENOISE];
-    SETTINGS[DENOISE].show(ui, value);
+    let was_used = photo.is_denoised();
+    SETTINGS[DENOISE].show(ui, &mut photo.values[DENOISE]);
     // Below the slider, so that it does not move while dragging it.
+    if photo.values[DENOISE] == 0.0 {
+        let button = Button::new("Denoise");
+        if ui.add_enabled(is_loaded, button).clicked() {
+            photo.values[DENOISE] = DENOISE_FULLY;
+        }
+    }
+    if !was_used && photo.values[DENOISE] > 0.0 {
+        let usual = photo.usual_method;
+        photo.background().set_denoise_method(usual);
+    }
+    // Here or in another layer.
+    if !photo.is_denoised() {
+        return None;
+    }
+    if let Some(method) = choose_method(ui, photo.background().denoise_method()) {
+        // The network has to be there first. Until then, the other method stays.
+        if method == Method::Ai && photo.usual_method != Method::Ai {
+            return Some(Request::DownloadModel);
+        }
+        photo.background().set_denoise_method(method);
+    }
     match &photo.denoise {
         Status::Downloading(progress) => {
             let text = format!("Downloading… {:.0}%", progress * 100.0);
@@ -2515,32 +2583,20 @@ fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
             if let Some(reason) = reason {
                 ui.label(RichText::new(reason).color(theme::accent()));
             }
-            if *value > 0.0 {
-                ui.label(dim("Needs a model that has to be downloaded once"));
-            }
-            let button = Button::new(if *value > 0.0 {
-                "Download…"
-            } else {
-                "Denoise"
-            });
+            ui.label(dim("Needs a model that has to be downloaded once"));
+            let button = Button::new("Download…");
             if ui.add_enabled(is_loaded, button).clicked() {
                 return Some(Request::DownloadModel);
-            }
-        }
-        _ if *value == 0.0 => {
-            let button = Button::new("Denoise");
-            if ui.add_enabled(is_loaded, button).clicked() {
-                *value = DENOISE_FULLY;
             }
         }
         Status::Working { progress, slow } => {
             let text = format!("Denoising… {:.0}%", progress * 100.0);
             if progress_row(ui, *progress, text) {
-                *value = 0.0;
+                photo.values[DENOISE] = 0.0;
             }
             if *slow {
                 ui.label(dim(
-                    "Takes longer, as the graphics card does not support it",
+                    "Takes longer, as the graphics card does not support it. “Classic” is faster",
                 ));
             }
         }
@@ -2553,6 +2609,35 @@ fn denoise_content(ui: &mut Ui, photo: &mut PanelPhoto) -> Option<Request> {
         Status::Idle => {}
     }
     None
+}
+
+/// Returns what the user clicks.
+fn choose_method(ui: &mut Ui, method: Method) -> Option<Method> {
+    let methods = [
+        (
+            Method::Classic,
+            "Classic",
+            "Fast on any computer, without AI",
+        ),
+        (
+            Method::Ai,
+            "AI",
+            "Keeps more details. A neural network, which has to be downloaded once",
+        ),
+    ];
+    // With a fixed height, the label is in line with the buttons.
+    let size = vec2(ui.available_width(), 24.0);
+    let layout = Layout::left_to_right(Align::Center);
+    let row = ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.label("Method");
+        let clicked = methods.map(|(choice, name, hint)| {
+            let button = Button::new(name).selected(method == choice);
+            let clicked = ui.add(button).on_hover_text(hint).clicked();
+            (clicked && method != choice).then_some(choice)
+        });
+        clicked.into_iter().flatten().next()
+    });
+    row.inner
 }
 
 /// Returns true if the user wants to cancel.

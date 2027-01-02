@@ -16,10 +16,10 @@ not need a GPU, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnin
 
 ## License
 
-Raw Power is under the [GNU AGPL 3.0](LICENSE), and the crates in `demosaic`, `jxl` and `merge` are
+Raw Power is under the [GNU AGPL 3.0](LICENSE), and the crates in `demosaic`, `denoise`, `jxl` and `merge` are
 under the [MIT license](licenses/RawPower-crates-MIT.txt). By contributing, you agree that your
 changes are under the license of the part they belong to. Do not copy code under the GPL or AGPL into
-the three crates.
+the four crates.
 
 ## Releases
 

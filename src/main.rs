@@ -94,7 +94,7 @@ use brush::{Brush, Stroke, Strokes};
 use color_editor::ColorEdit;
 use crop::{Action, Crop, CropTool};
 use curve::End;
-use denoise::Denoiser;
+use denoise::{Denoiser, Method};
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Event, FontId, Frame, Key,
     KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Sense, SidePanel, Spinner,
@@ -128,8 +128,8 @@ use sidecar::{Done, Edits, Mark, Saver};
 use smart::{EYES_OPACITY, EyeLayer, MaskFinder, Outcome, Smart, Wish};
 use symbols::{Symbol, SymbolButton};
 use tools::{
-    DENOISE, DENOISE_FULLY, DISTORTION_OFF, Hidden, NEW_HDR, PanelPhoto, Picture, Request,
-    SMOOTH_SIZE, TONE_MAPPING, ToolsPanel, UNEDITED, Values, smooth_size,
+    DENOISE, DENOISE_CLASSIC, DENOISE_FULLY, DISTORTION_OFF, Hidden, NEW_HDR, PanelPhoto, Picture,
+    Request, SMOOTH_SIZE, TONE_MAPPING, ToolsPanel, UNEDITED, Values, smooth_size,
 };
 use viewer::{Controls, View};
 
@@ -1095,9 +1095,15 @@ impl App {
     fn tools(&mut self, ui: &mut Ui, clipping: &mut Clipping) {
         let was_cropped = self.crop.is_some();
         let denoise = match (&self.denoiser, &self.current) {
-            (Some(denoiser), Some(path)) => denoiser.status(path, self.needs_denoise()),
+            (Some(denoiser), Some(path)) => {
+                denoiser.status(path, self.values.denoise_method(), self.needs_denoise())
+            }
             _ => Default::default(),
         };
+        let usual_method = self
+            .denoiser
+            .as_ref()
+            .map_or(Method::Ai, Denoiser::usual_method);
         let loaded = self
             .current
             .as_ref()
@@ -1148,6 +1154,7 @@ impl App {
             hidden: &mut self.hidden,
             is_open: self.current.is_some(),
             denoise,
+            usual_method,
             smart: (self.mask_finder.as_ref()).map_or_else(Default::default, MaskFinder::status),
             luts: &self.luts,
             smart_problem,
@@ -1469,7 +1476,9 @@ impl App {
             loader.get(path)?.ok().filter(|_| loader.is_complete(path))
         });
         self.stack().uses(DENOISE)
-            && photo.is_some_and(|photo| photo.can_denoise().is_ok() && !photo.is_denoised())
+            && photo.is_some_and(|photo| {
+                photo.can_denoise().is_ok() && !photo.is_denoised(self.values.denoise_method())
+            })
     }
 
     fn update_denoised(&mut self) {
@@ -1477,12 +1486,13 @@ impl App {
             return;
         };
         let photo = self.current.as_deref().filter(|_| self.needs_denoise());
-        if let Some((path, denoised)) = denoiser.request(photo)
+        let wanted = photo.map(|photo| (photo, self.values.denoise_method()));
+        if let Some((path, method, denoised)) = denoiser.request(wanted)
             && let (Some(loader), Some(renderer)) = (&mut self.loader, &self.renderer)
             // It may have been closed in the meantime.
             && let Some(photo) = loader.get_full(&path)
         {
-            renderer.add_denoised(photo, denoised);
+            renderer.add_denoised(photo, denoised, method);
         }
     }
 
@@ -2033,7 +2043,7 @@ impl App {
             self.confirm_download = false;
             return;
         }
-        let text = "Removing noise needs the model Okeinla 1.0. It is downloaded once from \
+        let text = "Removing noise with AI needs the model Okeinla 1.0. It is downloaded once from \
             huggingface.co (117 MB). After that, everything happens on your computer; your \
             photos are never uploaded.";
         let title = "Download the denoise model?";
@@ -2050,6 +2060,7 @@ impl App {
                     values[DENOISE] = DENOISE_FULLY;
                 }
             });
+            self.values.set_denoise_method(Method::Ai);
         }
         self.confirm_download = false;
     }
@@ -2113,6 +2124,10 @@ impl App {
 
     /// Notes what has changed since the last call, for `undo`.
     fn record_changes(&mut self) {
+        // On its own, it would only make the photo look edited.
+        if !tools::has_denoise(&self.values, &self.layers) {
+            self.values[DENOISE_CLASSIC] = 0.0;
+        }
         let edits = self.current_edits();
         if edits != self.settled {
             if let Some(path) = &self.current {
